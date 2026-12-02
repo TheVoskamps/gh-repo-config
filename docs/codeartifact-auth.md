@@ -159,6 +159,27 @@ The endpoint encodes the domain, the domain-owner account, and the
 region, so none of the three is configured separately. The `https://`
 scheme prefix and the trailing slash are both optional.
 
+### Routing one npm scope
+
+An optional third field, an npm scope, routes only that scope to the
+endpoint and leaves the default registry where it is:
+
+```text
+my_domain-111122223333.d.codeartifact.us-west-2.amazonaws.com/npm/releases/  arn:aws:iam::111122223333:role/gh-actions-ca-releases-read  @myorg
+```
+
+Use it when the org keeps only its own scope on CodeArtifact, with
+`@myorg:registry=` on developer machines and Dependabot's registry
+`scope:` field, so that CI resolves every other package from the same
+registry every other install of the lockfile does.
+
+The scope must match `^@[a-z0-9][a-z0-9._-]*$`; anything else fails the
+run, naming the value. Yarn Berry is not configured in this mode:
+routing one scope needs its `npmScopes` setting, an object that
+environment variables cannot express, and the step log says so. See
+[Coexisting with other registries](#coexisting-with-other-registries)
+for what the scoped mode writes.
+
 ### The organization variable's repository access is a hard requirement
 
 An organization variable created with **All repositories** access is
@@ -208,7 +229,7 @@ job-scoped and reached by environment variable:
 | Package manager | Mechanism |
 | --- | --- |
 | npm, pnpm | `$RUNNER_TEMP/.npmrc` (mode 600), with `NPM_CONFIG_USERCONFIG` exported through `$GITHUB_ENV` to point at it |
-| yarn Berry | `YARN_NPM_REGISTRY_SERVER` / `YARN_NPM_AUTH_TOKEN` in `$GITHUB_ENV`, no file at all |
+| yarn Berry | `YARN_NPM_REGISTRY_SERVER` / `YARN_NPM_AUTH_TOKEN` in `$GITHUB_ENV`, no file at all; not configured when a scope is set |
 
 `$RUNNER_TEMP` is created and wiped per job, so the token cannot be
 committed and does not outlive the run. You do **not** need to add
@@ -261,6 +282,14 @@ scope from (say) GitHub Packages keeps working. The path is the same one
 converge on one file instead of each pointing `NPM_CONFIG_USERCONFIG`
 somewhere different and winning by step order.
 
+With a scope (§4), the action owns the `@<scope>:registry=` line for
+that scope instead of the bare `registry=` line. It writes that line and
+the endpoint's `//<host><path>:_authToken=` line, writes no bare
+`registry=` line, and replaces only an existing line for the same scope.
+A bare `registry=` line already in the file, such as one
+`actions/setup-node` wrote, survives, and so does every other scope's
+`@<other>:registry=` line.
+
 ## Using the action from a repo-owned workflow
 
 Any workflow in a managed repo can call the same action. It must grant
@@ -282,9 +311,10 @@ jobs:
       - run: pnpm install --frozen-lockfile
 ```
 
-The action exposes two outputs: `enabled` (`'true'` when CodeArtifact
-was configured, `'false'` when it no-opped) and `registry` (the URL the
-package managers were pointed at).
+The action exposes three outputs: `enabled` (`'true'` when CodeArtifact
+was configured, `'false'` when it no-opped), `registry` (the URL the
+package managers were pointed at), and `scope` (the npm scope routed to
+that URL, empty when the default registry was).
 
 ## Threat model
 

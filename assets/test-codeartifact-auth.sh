@@ -22,6 +22,8 @@
 #     (k) malformed role ARN               -- fail
 #     (l) value containing a glob          -- field count is the operator's,
 #                                             not the working directory's
+#     (r) third field, a valid npm scope   -- scope parsed; no scope is empty
+#     (s) third field not an npm scope     -- fail, naming the value
 #   configure
 #     (m) happy path                       -- writes $RUNNER_TEMP/.npmrc, exports
 #                                             NPM_CONFIG_USERCONFIG + yarn env,
@@ -33,6 +35,11 @@
 #     (p) GITHUB_ENV unset                 -- fail, write nothing, no AWS call
 #     (q) run twice                        -- idempotent, unrelated lines kept,
 #                                             ANOTHER registry's credential kept
+#     (t) scoped                           -- writes @<scope>:registry= and the
+#                                             auth line, no bare registry=, and
+#                                             no yarn env, saying so
+#     (u) scoped over an existing file     -- bare registry= and another scope
+#                                             kept, the same scope replaced
 #
 # Exit codes:
 #   0 -- all cases pass
@@ -130,9 +137,9 @@ git_init_repo() {
 # Run `configure` with cwd `$1` and RUNNER_TEMP `$2`. Sets CONF_STATUS,
 # CONF_LOG, CONF_ENV_FILE and CONF_NPMRC. A third argument of `no-env`
 # runs with GITHUB_ENV unset, and a RUNNER_TEMP of `-` runs with
-# RUNNER_TEMP unset.
+# RUNNER_TEMP unset. A fourth argument is passed as CA_SCOPE.
 run_configure() {
-  local dir="$1" runner_temp="$2" mode="${3:-}" logfile
+  local dir="$1" runner_temp="$2" mode="${3:-}" scope="${4:-}" logfile
   logfile="$(mktemp "$TMP/conflog.XXXXXX")"
   CONF_ENV_FILE="$dir/github-env"
   : > "$CONF_ENV_FILE"
@@ -146,6 +153,7 @@ run_configure() {
     export CA_DOMAIN="my_domain"
     export CA_DOMAIN_OWNER="111122223333"
     export CA_REGION="us-west-2"
+    export CA_SCOPE="$scope"
     if [ "$runner_temp" = "-" ]; then
       unset RUNNER_TEMP
     else
@@ -199,6 +207,26 @@ expect_match() {
   esac
 }
 
+expect_no_match() {
+  local case_name="$1" haystack="$2" needle="$3"
+  case "$haystack" in
+    *"$needle"*) bad "$case_name" "expected output not to mention '$needle'; got: $haystack" ;;
+    *) ok "$case_name: does not mention '$needle'" ;;
+  esac
+}
+
+expect_equal() {
+  local case_name="$1" got="$2" want="$3"
+  if [ "$got" = "$want" ]; then
+    ok "$case_name"
+  else
+    bad "$case_name" "expected:
+$want
+got:
+$got"
+  fi
+}
+
 VALID_HOST="my_domain-111122223333.d.codeartifact.us-west-2.amazonaws.com"
 VALID_ARN="arn:aws:iam::111122223333:role/gh-actions-ca-releases-read"
 
@@ -242,6 +270,7 @@ assert_parsed "c: one entry" domain "my_domain"
 assert_parsed "c: one entry" domain_owner "111122223333"
 assert_parsed "c: one entry" region "us-west-2"
 assert_parsed "c: one entry" role_arn "$VALID_ARN"
+assert_parsed "c: one entry" scope ""
 
 # ---------------------------------------------------------------
 # (d) https:// prefixed endpoint parses identically
@@ -281,6 +310,7 @@ expect_match "g: two lines" "$PARSE_LOG" "names 2 endpoints"
 run_parse "$VALID_HOST/npm/releases/ $VALID_ARN $VALID_HOST/npm/candidates/ $VALID_ARN"
 expect_status "h: two pairs on one line" 1 "$PARSE_STATUS"
 expect_match "h: two pairs on one line" "$PARSE_LOG" "exactly one endpoint per repo"
+expect_match "h: two pairs on one line" "$PARSE_LOG" "$VALID_HOST/npm/candidates/"
 
 # ---------------------------------------------------------------
 # (i) Non-CodeArtifact host
@@ -321,6 +351,26 @@ expect_status "l: glob value" 1 "$GLOB_STATUS"
 expect_match "l: glob value" "$GLOB_LOG" "has 1 field(s)"
 
 # ---------------------------------------------------------------
+# (r) A third field that is a valid npm scope is parsed alongside the
+#     endpoint fields
+# ---------------------------------------------------------------
+run_parse "$VALID_HOST/npm/releases/ $VALID_ARN @my-org.core_pkgs"
+expect_status "r: scoped" 0 "$PARSE_STATUS"
+assert_parsed "r: scoped" enabled true
+assert_parsed "r: scoped" registry "https://$VALID_HOST/npm/releases/"
+assert_parsed "r: scoped" role_arn "$VALID_ARN"
+assert_parsed "r: scoped" scope "@my-org.core_pkgs"
+
+# ---------------------------------------------------------------
+# (s) A third field that is not an npm scope fails, naming the value
+# ---------------------------------------------------------------
+for s_scope in "myorg" "@MyOrg" "@" "@-org" "@my/org"; do
+  run_parse "$VALID_HOST/npm/releases/ $VALID_ARN $s_scope"
+  expect_status "s: bad scope '$s_scope'" 1 "$PARSE_STATUS"
+  expect_match "s: bad scope '$s_scope'" "$PARSE_LOG" "'$s_scope' is not an npm scope"
+done
+
+# ---------------------------------------------------------------
 # (m) configure: happy path -- job-scoped file, exported env, and an
 #     untouched working tree
 # ---------------------------------------------------------------
@@ -344,6 +394,13 @@ expect_match "m: happy path yarn env" "$(cat "$CONF_ENV_FILE")" \
   "YARN_NPM_REGISTRY_SERVER=https://$VALID_HOST/npm/releases/"
 expect_match "m: happy path yarn env" "$(cat "$CONF_ENV_FILE")" \
   "YARN_NPM_AUTH_TOKEN=$STUB_TOKEN"
+expect_equal "m: happy path: exact .npmrc" "$(cat "$CONF_NPMRC")" \
+  "registry=https://$VALID_HOST/npm/releases/
+//$VALID_HOST/npm/releases/:_authToken=$STUB_TOKEN"
+expect_equal "m: happy path: exact \$GITHUB_ENV lines" "$(cat "$CONF_ENV_FILE")" \
+  "NPM_CONFIG_USERCONFIG=$RT_M/.npmrc
+YARN_NPM_REGISTRY_SERVER=https://$VALID_HOST/npm/releases/
+YARN_NPM_AUTH_TOKEN=$STUB_TOKEN"
 expect_match "m: happy path masks the token" "$CONF_LOG" "::add-mask::$STUB_TOKEN"
 expect_match "m: happy path token is domain-scoped" "$(cat "$REPO_M/aws-calls.log")" \
   "get-authorization-token --domain my_domain --domain-owner 111122223333"
@@ -458,6 +515,50 @@ if [ "$q_env_lines" = "1" ]; then
 else
   bad "q: second run" "expected 1 NPM_CONFIG_USERCONFIG line, got $q_env_lines"
 fi
+
+# ---------------------------------------------------------------
+# (t) configure with a scope: only that scope is routed to CodeArtifact,
+#     and yarn Berry, whose per-scope setting no env var can express, is
+#     left unconfigured with a log line saying why
+# ---------------------------------------------------------------
+REPO_T="$TMP/repo-t"
+RT_T="$(new_runner_temp t)"
+git_init_repo "$REPO_T" "node_modules/"
+run_configure "$REPO_T" "$RT_T" "" "@myorg"
+expect_status "t: scoped" 0 "$CONF_STATUS"
+expect_equal "t: scoped: exact .npmrc" "$(cat "$RT_T/.npmrc")" \
+  "@myorg:registry=https://$VALID_HOST/npm/releases/
+//$VALID_HOST/npm/releases/:_authToken=$STUB_TOKEN"
+expect_equal "t: scoped: exact \$GITHUB_ENV lines" "$(cat "$CONF_ENV_FILE")" \
+  "NPM_CONFIG_USERCONFIG=$RT_T/.npmrc"
+expect_no_match "t: scoped: no yarn env" "$(cat "$CONF_ENV_FILE")" "YARN_NPM_"
+expect_match "t: scoped: says yarn Berry was skipped" "$CONF_LOG" "Did not configure yarn Berry"
+expect_match "t: scoped: masks the token" "$CONF_LOG" "::add-mask::$STUB_TOKEN"
+expect_clean_tree "t: scoped" "$REPO_T"
+
+# ---------------------------------------------------------------
+# (u) configure with a scope over an existing file: the bare registry=
+#     line and another scope's line are not this action's to touch; the
+#     same scope's line is, and is replaced rather than duplicated
+# ---------------------------------------------------------------
+REPO_U="$TMP/repo-u"
+RT_U="$(new_runner_temp u)"
+git_init_repo "$REPO_U" "node_modules/"
+cat > "$RT_U/.npmrc" <<'EOF'
+registry=https://registry.npmjs.org/
+@other:registry=https://npm.pkg.github.com/
+@myorg-two:registry=https://npm.pkg.github.com/
+@myorg:registry=https://stale.example.com/npm/
+EOF
+run_configure "$REPO_U" "$RT_U" "" "@myorg"
+run_configure "$REPO_U" "$RT_U" "" "@myorg"
+expect_status "u: scoped over existing" 0 "$CONF_STATUS"
+expect_equal "u: scoped over existing: exact .npmrc" "$(cat "$RT_U/.npmrc")" \
+  "registry=https://registry.npmjs.org/
+@other:registry=https://npm.pkg.github.com/
+@myorg-two:registry=https://npm.pkg.github.com/
+@myorg:registry=https://$VALID_HOST/npm/releases/
+//$VALID_HOST/npm/releases/:_authToken=$STUB_TOKEN"
 
 # ---------------------------------------------------------------
 # Summary

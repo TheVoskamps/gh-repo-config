@@ -23,6 +23,11 @@
 #
 #   my_domain-111122223333.d.codeartifact.us-west-2.amazonaws.com/npm/releases/  arn:aws:iam::111122223333:role/gh-actions-ca-releases-read
 #
+# An optional third field, an npm scope such as `@myorg`, routes only
+# that scope to the endpoint and leaves the default registry alone:
+#
+#   my_domain-111122223333.d.codeartifact.us-west-2.amazonaws.com/npm/releases/  arn:aws:iam::111122223333:role/gh-actions-ca-releases-read  @myorg
+#
 # Set it at ORGANIZATION level for the CodeArtifact repository most repos
 # consume; set it at REPOSITORY level on a repo that consumes a different
 # one. GitHub resolves a variable at the lowest level it is defined, so
@@ -63,7 +68,9 @@
 #   npm + pnpm  $RUNNER_TEMP/.npmrc, with NPM_CONFIG_USERCONFIG exported
 #               through $GITHUB_ENV to point at it.
 #   yarn Berry  YARN_NPM_REGISTRY_SERVER / YARN_NPM_AUTH_TOKEN in
-#               $GITHUB_ENV, no file at all.
+#               $GITHUB_ENV, no file at all. Not configured when a scope
+#               is set: a per-scope registry is an object setting, which
+#               an environment variable cannot express.
 #
 # WHY NOT THE REPO-ROOT `.npmrc` (the shape `aws codeartifact login`
 # produces locally): npm resolves a project `.npmrc` relative to the
@@ -91,8 +98,8 @@
 #              AWS and never writes credentials.
 #   configure  Mint a domain-scoped CodeArtifact authorization token and
 #              point npm/pnpm ($RUNNER_TEMP/.npmrc via
-#              NPM_CONFIG_USERCONFIG) and yarn Berry ($GITHUB_ENV) at
-#              the endpoint.
+#              NPM_CONFIG_USERCONFIG) and, without a scope, yarn Berry
+#              ($GITHUB_ENV) at the endpoint.
 #
 # Exit codes:
 #   0 -- success (including the unconfigured no-op)
@@ -116,7 +123,9 @@ Usage: codeartifact-auth.sh <parse|configure>
   configure  Mint a CodeArtifact token and configure npm/pnpm/yarn.
              Requires CA_HOST, CA_PATH, CA_REGISTRY, CA_DOMAIN,
              CA_DOMAIN_OWNER, and CA_REGION -- all emitted by `parse` --
-             plus the runner's own RUNNER_TEMP and GITHUB_ENV.
+             plus the runner's own RUNNER_TEMP and GITHUB_ENV. An
+             optional CA_SCOPE, also emitted by `parse`, routes only
+             that npm scope to the endpoint.
 EOF
   exit 1
 }
@@ -136,15 +145,15 @@ emit() {
 # parse
 # ---------------------------------------------------------------------
 #
-# Parses CODEARTIFACT_ROLE into an endpoint and a role ARN, then parses
-# the domain, domain-owner account, and region out of the endpoint HOST,
-# which encodes all three:
+# Parses CODEARTIFACT_ROLE into an endpoint, a role ARN, and an optional
+# npm scope, then parses the domain, domain-owner account, and region out
+# of the endpoint HOST, which encodes all three:
 #
 #   <domain>-<owner-account>.d.codeartifact.<region>.amazonaws.com/npm/<repo>/
 #
 # Nothing is configured separately that the endpoint already carries.
 cmd_parse() {
-  local raw trimmed count endpoint role_arn host path
+  local raw trimmed count endpoint role_arn scope host path
   raw="${CODEARTIFACT_ROLE:-}"
 
   # Strip surrounding whitespace from every line and drop blank ones, so
@@ -176,9 +185,9 @@ CODEARTIFACT_ROLE at the repository level to override the organization value."
   fi
 
   # Exactly one line: split it on whitespace. Anything other than an
-  # <endpoint> <role-arn> pair is malformed -- in particular, a second
-  # pair crammed onto the same line is the same "more than one endpoint"
-  # error as a second line.
+  # <endpoint> <role-arn> pair, optionally followed by an npm scope, is
+  # malformed -- in particular, a second pair crammed onto the same line
+  # is the same "more than one endpoint" error as a second line.
   #
   # `set -f` disables pathname expansion for the duration of the split:
   # word splitting is wanted, globbing is NOT. Without it a value
@@ -190,17 +199,23 @@ CODEARTIFACT_ROLE at the repository level to override the organization value."
   # shellcheck disable=SC2086
   set -- $trimmed
   set +f
-  if [ "$#" -gt 2 ]; then
-    fatal "CODEARTIFACT_ROLE line has $# whitespace-separated fields; expected exactly two
-(<endpoint> <role-arn>). A second endpoint/role pair is not a supported
-configuration -- exactly one endpoint per repo."
+  if [ "$#" -gt 3 ]; then
+    fatal "CODEARTIFACT_ROLE line has $# whitespace-separated fields; expected two or three
+(<endpoint> <role-arn> [@<scope>]): '$trimmed'. A second endpoint/role pair is
+not a supported configuration -- exactly one endpoint per repo."
   fi
-  if [ "$#" -ne 2 ]; then
-    fatal "CODEARTIFACT_ROLE must be '<endpoint> <role-arn>' but has $# field(s): '$trimmed'"
+  if [ "$#" -lt 2 ]; then
+    fatal "CODEARTIFACT_ROLE must be '<endpoint> <role-arn> [@<scope>]' but has $# field(s): '$trimmed'"
   fi
 
   endpoint="$1"
   role_arn="$2"
+  scope="${3:-}"
+
+  if [ -n "$scope" ] && [[ ! "$scope" =~ ^@[a-z0-9][a-z0-9._-]*$ ]]; then
+    fatal "CODEARTIFACT_ROLE third field '$scope' is not an npm scope (expected
+@<scope>, lowercase): '$trimmed'"
+  fi
 
   # The scheme is optional -- accept the form `aws codeartifact login`
   # prints (no scheme) as well as a fully qualified URL.
@@ -241,6 +256,9 @@ path, e.g. my_domain-111122223333.d.codeartifact.us-west-2.amazonaws.com/npm/rel
   echo "CodeArtifact endpoint: https://${host}${path}"
   echo "  domain=${domain} domain-owner=${domain_owner} region=${region}"
   echo "  role=${role_arn}"
+  if [ -n "$scope" ]; then
+    echo "  scope=${scope} (only this scope resolves from CodeArtifact)"
+  fi
 
   emit enabled true
   emit host "$host"
@@ -250,6 +268,7 @@ path, e.g. my_domain-111122223333.d.codeartifact.us-west-2.amazonaws.com/npm/rel
   emit domain_owner "$domain_owner"
   emit region "$region"
   emit role_arn "$role_arn"
+  emit scope "$scope"
 }
 
 # ---------------------------------------------------------------------
@@ -276,47 +295,55 @@ path, e.g. my_domain-111122223333.d.codeartifact.us-west-2.amazonaws.com/npm/rel
 # converge on one file rather than each pointing NPM_CONFIG_USERCONFIG
 # at a different one and silently winning by step order.
 #
-# Only the lines THIS action owns are replaced: the bare `registry=` line
-# and the `//<host><path>:` auth namespace for the configured endpoint.
-# The rest of the file survives, including another registry's own
-# `//<other-host>/:_authToken=` line -- stripping the whole `//`
-# namespace would leave a repo's `@scope:registry=` line pointing at a
-# host whose credential had just been deleted, i.e. a silent 401. Two
-# runs in one job therefore replace the credential instead of stacking
-# duplicates.
+# Only the lines THIS action owns are replaced: the registry line -- the
+# bare `registry=` line, or with a scope that scope's `@<scope>:registry=`
+# line alone -- and the `//<host><path>:` auth namespace for the
+# configured endpoint. The rest of the file survives, including another
+# registry's own `//<other-host>/:_authToken=` line -- stripping the
+# whole `//` namespace would leave a repo's `@scope:registry=` line
+# pointing at a host whose credential had just been deleted, i.e. a
+# silent 401. Two runs in one job therefore replace the credential
+# instead of stacking duplicates.
 write_npmrc() {
-  local host="$1" path="$2" registry="$3" token="$4"
-  local npmrc="$RUNNER_TEMP/.npmrc" tmp
+  local host="$1" path="$2" registry="$3" token="$4" scope="$5"
+  local npmrc="$RUNNER_TEMP/.npmrc" tmp registry_key="registry"
+  if [ -n "$scope" ]; then
+    registry_key="${scope}:registry"
+  fi
   # The scratch copy holds the token too, so it is built inside the same
   # job-scoped directory (mktemp gives it mode 600) rather than in a
   # shared TMPDIR -- which also makes the `mv` a same-filesystem rename.
   tmp="$(mktemp "$RUNNER_TEMP/.npmrc.XXXXXX")"
   if [ -f "$npmrc" ]; then
     # `index($0, prefix) == 1` is a literal prefix test, so neither the
-    # host nor the path needs regex escaping.
-    awk -v prefix="//${host}${path}:" '
-      /^registry=/ { next }
+    # host, the path, nor the scope needs regex escaping.
+    awk -v prefix="//${host}${path}:" -v key="${registry_key}=" '
+      index($0, key) == 1 { next }
       index($0, prefix) == 1 { next }
       { print }
     ' "$npmrc" > "$tmp" || true
   fi
   {
-    printf 'registry=%s\n' "$registry"
+    printf '%s=%s\n' "$registry_key" "$registry"
     printf '//%s%s:_authToken=%s\n' "$host" "$path" "$token"
   } >> "$tmp"
   mv "$tmp" "$npmrc"
   chmod 600 "$npmrc"
   printf 'NPM_CONFIG_USERCONFIG=%s\n' "$npmrc" >> "$GITHUB_ENV"
+  if [ -n "$scope" ]; then
+    echo "Routed only the npm scope $scope to CodeArtifact; the default registry is unchanged."
+  fi
   echo "Wrote CodeArtifact registry + auth token to $npmrc (mode 600) and"
   echo "exported NPM_CONFIG_USERCONFIG, so npm and pnpm read it from any"
   echo "working directory. Nothing was written into the working tree."
 }
 
 # yarn Berry accepts a YARN_ env override for most settings, so nothing is
-# written to a file and nothing depends on runner directory layout. (The
+# written to a file and nothing depends on runner directory layout. The
 # per-registry `npmRegistries` / `npmScopes` settings are OBJECTS, which
-# env vars cannot express -- but with exactly one endpoint they are not
-# needed.) A file was rejected on all three available paths: the project
+# env vars cannot express: an unscoped endpoint does not need them, and a
+# scoped one cannot be configured for yarn Berry at all, so
+# cmd_configure skips this function when a scope is set. A file was rejected on all three available paths: the project
 # .yarnrc.yml is tracked (token-commit risk), a home-level file is not
 # repo-local, and YARN_RC_FILENAME overrides the filename rather than the
 # path, so a subdirectory is never consulted. The npm/pnpm path above is
@@ -333,7 +360,7 @@ write_yarn_env() {
 cmd_configure() {
   local host="${CA_HOST:-}" path="${CA_PATH:-}" registry="${CA_REGISTRY:-}"
   local domain="${CA_DOMAIN:-}" domain_owner="${CA_DOMAIN_OWNER:-}"
-  local region="${CA_REGION:-}"
+  local region="${CA_REGION:-}" scope="${CA_SCOPE:-}"
 
   local missing=""
   [ -n "$host" ] || missing="$missing CA_HOST"
@@ -384,8 +411,13 @@ configuration to the steps that install."
   # Mask before the token can reach any later log line.
   echo "::add-mask::$token"
 
-  write_npmrc "$host" "$path" "$registry" "$token"
-  write_yarn_env "$registry" "$token"
+  write_npmrc "$host" "$path" "$registry" "$token" "$scope"
+  if [ -n "$scope" ]; then
+    echo "Did not configure yarn Berry: routing one scope needs its npmScopes setting,"
+    echo "an object that environment variables cannot express."
+  else
+    write_yarn_env "$registry" "$token"
+  fi
 }
 
 main() {
