@@ -6,12 +6,14 @@ import {
   renderDependabotYml,
   renderPrAutomationTemplate,
   DEPENDABOT_ECOSYSTEMS,
+  DEPENDABOT_REGISTRY_ECOSYSTEMS,
   DEFAULT_NAMED_DEPENDABOT_GROUPS,
   DEFAULT_PR_AUTOMATION_IDENTITY,
   NAMED_DEPENDABOT_GROUPS,
   PR_AUTOMATION_CONSTANTS,
   prAutomationIdentityTokens,
   renderNamedGroupsBlock,
+  renderRegistriesBlock,
 } from "../dist/index.js";
 import { readAssetText } from "../dist/index.js";
 
@@ -419,6 +421,128 @@ test("renderNamedGroupsBlock rejects a group with an empty pattern list rather t
     /empty pattern list: a, c/,
   );
   assert.doesNotMatch(renderNamedGroupsBlock({ b: ["x"] }), /patterns:\n(?!\s+- )/);
+});
+
+const ORG_REGISTRIES = {
+  "codeartifact-npm": {
+    type: "npm-registry",
+    url: "https://acme-111122223333.d.codeartifact.us-west-2.amazonaws.com/npm/releases/",
+    "aws-region": "us-west-2",
+    "account-id": "111122223333",
+    "role-name": "dependabot-ca-read",
+    domain: "acme",
+    "domain-owner": "111122223333",
+    "replaces-base": true,
+  },
+  "maven-internal": {
+    type: "maven-repository",
+    url: "https://maven.example.com",
+    password: "${{secrets.MAVEN_PASSWORD}}",
+  },
+  "npm-mirror": { type: "npm-registry", url: "https://npm.example.com", token: "${{secrets.T}}" },
+};
+
+const renderWithRegistries = (registries) =>
+  renderDependabotYml(readAssetText("dependabot.yml"), readAssetText("ecosystem-block.yml"), CTX, {
+    dependabotRegistries: registries,
+  });
+
+test("dependabot-registries renders a top-level registries block carrying each entry verbatim, between version and updates", () => {
+  const out = renderWithRegistries(ORG_REGISTRIES);
+  assert.doesNotThrow(() => assertNoUnresolvedTokens(out, "dependabot.yml"));
+  const expected = [
+    "version: 2",
+    "registries:",
+    '  "codeartifact-npm":',
+    '    type: "npm-registry"',
+    '    url: "https://acme-111122223333.d.codeartifact.us-west-2.amazonaws.com/npm/releases/"',
+    '    aws-region: "us-west-2"',
+    '    account-id: "111122223333"',
+    '    role-name: "dependabot-ca-read"',
+    '    domain: "acme"',
+    '    domain-owner: "111122223333"',
+    // A boolean renders bare: Dependabot reads replaces-base only as a
+    // real boolean, so a quoted "true" would be off.
+    "    replaces-base: true",
+    '  "maven-internal":',
+    '    type: "maven-repository"',
+    '    url: "https://maven.example.com"',
+    '    password: "${{secrets.MAVEN_PASSWORD}}"',
+    '  "npm-mirror":',
+    '    type: "npm-registry"',
+    '    url: "https://npm.example.com"',
+    '    token: "${{secrets.T}}"',
+    "updates:",
+  ].join("\n");
+  assert.ok(out.startsWith(`${expected}\n`), `unexpected head:\n${out.slice(0, 900)}`);
+  assert.equal((out.match(/^registries:$/gm) ?? []).length, 1);
+});
+
+test("dependabot-registries lists, in each ecosystem block, exactly the registries whose type serves it", () => {
+  const out = renderWithRegistries(ORG_REGISTRIES);
+  const listed = (eco) => {
+    const m = /\n {4}registries:\n((?: {6}- .+\n)+)/.exec(`${blockFor(out, eco)}\n`);
+    return m ? [...m[1].matchAll(/- "(.+)"/g)].map((x) => x[1]) : [];
+  };
+  const expected = {
+    gradle: ["maven-internal"],
+    maven: ["maven-internal"],
+    npm: ["codeartifact-npm", "npm-mirror"],
+  };
+  for (const eco of DEPENDABOT_ECOSYSTEMS) {
+    assert.deepEqual(listed(eco), expected[eco] ?? [], `${eco}: registries list`);
+  }
+  // The list sits right after target-branch, and nothing is left behind
+  // where an ecosystem has none.
+  assert.match(blockFor(out, "npm"), /target-branch: "main"\n {4}registries:\n/);
+  const whitespaceOnly = out.split("\n").filter((l) => l.length > 0 && l.trim() === "");
+  assert.deepEqual(whitespaceOnly, []);
+});
+
+test("every accepted registry type is served by an armed ecosystem", () => {
+  for (const [type, ecosystems] of Object.entries(DEPENDABOT_REGISTRY_ECOSYSTEMS)) {
+    assert.ok(ecosystems.length > 0, `${type}: serves no ecosystem`);
+    for (const eco of ecosystems) {
+      assert.ok(DEPENDABOT_ECOSYSTEMS.includes(eco), `${type}: ${eco} is not armed`);
+    }
+    const out = renderWithRegistries({ r: { type, url: "https://r.example.com" } });
+    for (const eco of DEPENDABOT_ECOSYSTEMS) {
+      assert.equal(
+        /\n {4}registries:\n {6}- "r"/.test(blockFor(out, eco)),
+        ecosystems.includes(eco),
+        `${type} in ${eco}`,
+      );
+    }
+  }
+});
+
+test("with dependabot-registries absent or empty, the rendered dependabot.yml carries no registries", () => {
+  const args = [readAssetText("dependabot.yml"), readAssetText("ecosystem-block.yml"), CTX];
+  const bare = renderDependabotYml(...args);
+  assert.equal(renderDependabotYml(...args, { dependabotRegistries: {} }), bare);
+  assert.doesNotMatch(bare, /registries/);
+  assert.ok(bare.startsWith("version: 2\nupdates:\n"));
+  const whitespaceOnly = bare.split("\n").filter((l) => l.length > 0 && l.trim() === "");
+  assert.deepEqual(whitespaceOnly, []);
+});
+
+test("renderRegistriesBlock rejects what Dependabot would reject or misread", () => {
+  assert.throws(
+    () => renderRegistriesBlock({ r: { url: "https://x" } }),
+    /registry r: type undefined is not one of/,
+  );
+  assert.throws(() => renderRegistriesBlock({ r: { type: "nuget-feed" } }), /type "nuget-feed"/);
+  assert.throws(() => renderRegistriesBlock({ r: { type: "toString" } }), /type "toString"/);
+  assert.throws(
+    () => renderRegistriesBlock({ "bad name": { type: "npm-registry" } }),
+    /"bad name" is not a plain identifier/,
+  );
+  assert.throws(
+    () => renderRegistriesBlock({ r: { type: "npm-registry", "Bad: key": "x" } }),
+    /field name "Bad: key"/,
+  );
+  // The failure surfaces through the composite render too.
+  assert.throws(() => renderWithRegistries({ r: { type: "git" } }), /type "git"/);
 });
 
 test("target-branch reflects the per-repo default branch", () => {

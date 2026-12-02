@@ -16,14 +16,15 @@
 # must be correct for each ecosystem. Do NOT hard-code one ecosystem's
 # values here.
 #
-# Multi-line block placeholders (__DIRECTORY_BLOCK__,
+# Multi-line block placeholders (__DIRECTORY_BLOCK__, __REGISTRIES_BLOCK__,
 # __VERSIONING_STRATEGY_BLOCK__, __COOLDOWN_BLOCK__, __IGNORE_BLOCK__)
 # each sit alone on a line at the SAME 4-space indent as the keys around
 # them. renderEcosystemBlock substitutes a value whose FIRST line has no
 # leading indent (the template's 4 spaces supply it) and whose
 # CONTINUATION lines carry their own absolute indentation. When a block
 # is empty for an ecosystem (e.g. __VERSIONING_STRATEGY_BLOCK__ on
-# docker/github-actions, __IGNORE_BLOCK__ on github-actions), it drops
+# docker/github-actions, __IGNORE_BLOCK__ on github-actions,
+# __REGISTRIES_BLOCK__ wherever no org registry serves it), it drops
 # the whole placeholder line so no blank/whitespace-only line remains.
 #
 # Placeholders:
@@ -58,7 +59,12 @@
 #                                every ecosystem EXCEPT github-actions;
 #                                empty (line dropped) for github-actions.
 #   __DEFAULT_BRANCH__           Default branch of the target repo.
-#   __NAMED_GROUPS_BLOCK__       The org's named lockstep/stack groups,
+#   __REGISTRIES_BLOCK__         A `registries:` list naming every org
+#                                registry whose `type` serves this
+#                                ecosystem (renderDependabotYml's
+#                                DEPENDABOT_REGISTRY_ECOSYSTEMS map);
+#                                empty (line dropped) when none does.
+#   __NAMED_GROUPS_BLOCK__      The org's named lockstep/stack groups,
 #                                identical for every ecosystem — see the
 #                                `groups:` entries below.
 #
@@ -105,6 +111,7 @@
   - package-ecosystem: "__ECOSYSTEM__"
     __DIRECTORY_BLOCK__
     target-branch: "__DEFAULT_BRANCH__"
+    __REGISTRIES_BLOCK__
     schedule:
       interval: "__SCHEDULE_INTERVAL__"
     __VERSIONING_STRATEGY_BLOCK__

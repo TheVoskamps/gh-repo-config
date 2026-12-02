@@ -211,6 +211,59 @@ entirely; `{}` renders no named groups.
 }
 ```
 
+### `dependabot-registries`
+
+Private registries rendered into every managed repo's
+`.github/dependabot.yml`, mapping a registry name to its Dependabot
+registry definition. Absent renders no registries.
+
+- **Names.** A registry name is letters, digits, `-` and `_`, starting
+  with a letter or digit.
+- **Fields.** Each definition is a flat object of Dependabot's own
+  registry fields, passed through verbatim. A value is a non-empty string,
+  or a boolean for a field Dependabot reads as one, such as
+  `replaces-base`. Write `${{secrets.NAME}}` references and OIDC fields
+  (`aws-region`, `account-id`, `role-name`, `domain`, `domain-owner`) as
+  you would in `dependabot.yml`.
+- **Types.** `type` is required, and each type is listed in the
+  `registries:` of the update blocks it serves:
+
+  | `type` | Update blocks |
+  | --- | --- |
+  | `cargo-registry` | `cargo` |
+  | `composer-repository` | `composer` |
+  | `docker-registry` | `docker` |
+  | `goproxy-server` | `gomod` |
+  | `maven-repository` | `gradle`, `maven` |
+  | `npm-registry` | `npm` |
+  | `python-index` | `pip` |
+  | `rubygems-server` | `bundler` |
+  | `terraform-registry` | `terraform` |
+
+  Any other type fails the tick, since no update block the converger
+  renders could use it.
+
+Every managed repo carries every registry, so a repo the registry's
+credentials do not admit, such as one missing from an OIDC role's trust
+policy, carries it too.
+
+```json
+{
+  "dependabot-registries": {
+    "codeartifact": {
+      "type": "npm-registry",
+      "url": "https://acme-111122223333.d.codeartifact.us-west-2.amazonaws.com/npm/releases/",
+      "aws-region": "us-west-2",
+      "account-id": "111122223333",
+      "role-name": "dependabot-codeartifact-read",
+      "domain": "acme",
+      "domain-owner": "111122223333",
+      "replaces-base": true
+    }
+  }
+}
+```
+
 A config change reaches a repo only on a tick that converges it, and the
 sweep skips every repo whose `gh-repo-config-version` stamp is already
 at or past the running converger version. Moving the pin to a newer

@@ -7,7 +7,8 @@
  * The sweep reads its path from `GH_REPO_CONFIG_FILE` and feeds the
  * parsed values into the pipeline seams that already exist
  * (`OrgRenderOptions.namedDependabotGroups`,
- * `OrgRenderOptions.prAutomationIdentity`). The resolved identity's
+ * `OrgRenderOptions.prAutomationIdentity`,
+ * `OrgRenderOptions.dependabotRegistries`). The resolved identity's
  * `appName` is also the slug the sweep ensures as a `protect-main`
  * bypass actor (`src/sweep.ts`), so the org's own App reaches the
  * ruleset and the rendered workflows from this one source.
@@ -34,7 +35,14 @@
  * `assets/` change carries.
  */
 import { readFile } from "node:fs/promises";
-import type { NamedDependabotGroups, PrAutomationIdentity } from "../converge/render.js";
+import {
+  DEPENDABOT_REGISTRY_ECOSYSTEMS,
+  DEPENDABOT_REGISTRY_FIELD_PATTERN,
+  DEPENDABOT_REGISTRY_NAME_PATTERN,
+  type DependabotRegistries,
+  type NamedDependabotGroups,
+  type PrAutomationIdentity,
+} from "../converge/render.js";
 
 /**
  * The `sweeper-update-policy` values. Controls how the sweeper repo
@@ -86,6 +94,13 @@ export interface OrgConfig {
    */
   readonly versionPin?: string;
   readonly sweeperUpdatePolicy: SweeperUpdatePolicy;
+  /**
+   * The org's private Dependabot registries, rendered identically into
+   * every managed repo's `dependabot.yml`. Absent renders no registries.
+   * A repo the registry's credentials do not admit, such as one missing
+   * from an OIDC role's trust policy, still carries the registry.
+   */
+  readonly dependabotRegistries?: DependabotRegistries;
 }
 
 /**
@@ -116,6 +131,7 @@ const KNOWN_KEYS = [
   "pr-automation-identity",
   "version-pin",
   "sweeper-update-policy",
+  "dependabot-registries",
 ] as const;
 
 /**
@@ -222,6 +238,59 @@ function parseVersionPin(raw: unknown): string {
   return raw;
 }
 
+/**
+ * Validate `dependabot-registries`: an object mapping a registry name to
+ * a flat object of Dependabot registry fields, each a non-empty string or
+ * a boolean, carrying a `type` that
+ * {@link DEPENDABOT_REGISTRY_ECOSYSTEMS} knows. Field names are not
+ * checked against Dependabot's own list: each definition passes through
+ * verbatim, so a field Dependabot adds later needs no converger change.
+ */
+function parseRegistries(raw: unknown): DependabotRegistries {
+  const key = "dependabot-registries";
+  if (!isPlainObject(raw)) {
+    throw new Error(
+      `org config "${key}": must be an object mapping registry name to a registry definition`,
+    );
+  }
+  const registries: Record<string, Record<string, string | boolean>> = {};
+  for (const [name, definition] of Object.entries(raw)) {
+    if (!DEPENDABOT_REGISTRY_NAME_PATTERN.test(name)) {
+      throw new Error(
+        `org config "${key}": registry name ${JSON.stringify(name)} must be letters, digits, "-" and "_", starting with a letter or digit`,
+      );
+    }
+    if (!isPlainObject(definition)) {
+      throw new Error(`org config "${key}.${name}": must be an object of registry fields`);
+    }
+    const fields: Record<string, string | boolean> = {};
+    for (const [field, value] of Object.entries(definition)) {
+      if (!DEPENDABOT_REGISTRY_FIELD_PATTERN.test(field)) {
+        throw new Error(
+          `org config "${key}.${name}": field name ${JSON.stringify(field)} must be lower-case kebab-case`,
+        );
+      }
+      if (!(typeof value === "boolean" || (typeof value === "string" && value.length > 0))) {
+        throw new Error(
+          `org config "${key}.${name}.${field}": must be a non-empty string or a boolean, got ${JSON.stringify(value)}`,
+        );
+      }
+      fields[field] = value;
+    }
+    const type = fields.type;
+    if (type === undefined) {
+      throw new Error(`org config "${key}.${name}.type": required`);
+    }
+    if (typeof type !== "string" || !Object.hasOwn(DEPENDABOT_REGISTRY_ECOSYSTEMS, type)) {
+      throw new Error(
+        `org config "${key}.${name}.type": must be one of ${Object.keys(DEPENDABOT_REGISTRY_ECOSYSTEMS).join(", ")}, got ${JSON.stringify(type)}`,
+      );
+    }
+    registries[name] = fields;
+  }
+  return registries;
+}
+
 function parsePolicy(raw: unknown): SweeperUpdatePolicy {
   if (typeof raw !== "string" || !(SWEEPER_UPDATE_POLICIES as readonly string[]).includes(raw)) {
     throw new Error(
@@ -271,6 +340,9 @@ export function parseOrgConfig(
       "sweeper-update-policy" in parsed
         ? parsePolicy(parsed["sweeper-update-policy"])
         : DEFAULT_SWEEPER_UPDATE_POLICY,
+    ...("dependabot-registries" in parsed
+      ? { dependabotRegistries: parseRegistries(parsed["dependabot-registries"]) }
+      : {}),
   };
   return config;
 }

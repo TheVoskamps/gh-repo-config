@@ -191,6 +191,90 @@ test("an unrecognized sweeper-update-policy is a hard error", () => {
 });
 
 // ---------------------------------------------------------------------
+// parseOrgConfig — dependabot-registries
+// ---------------------------------------------------------------------
+
+const REGISTRIES_JSON = {
+  "codeartifact-npm": {
+    type: "npm-registry",
+    url: "https://acme-111122223333.d.codeartifact.us-west-2.amazonaws.com/npm/releases/",
+    "aws-region": "us-west-2",
+    "account-id": "111122223333",
+    "role-name": "dependabot-ca-read",
+    domain: "acme",
+    "domain-owner": "111122223333",
+    "replaces-base": true,
+  },
+  "maven-internal": {
+    type: "maven-repository",
+    url: "https://maven.example.com",
+    password: "${{secrets.MAVEN_PASSWORD}}",
+  },
+};
+
+test("dependabot-registries is accepted verbatim, booleans included, and absent leaves it unset", () => {
+  const warnings = [];
+  const config = parseOrgConfig(JSON.stringify({ "dependabot-registries": REGISTRIES_JSON }), (w) =>
+    warnings.push(w),
+  );
+  assert.deepEqual(config.dependabotRegistries, REGISTRIES_JSON);
+  assert.deepEqual(Object.keys(config.dependabotRegistries), [
+    "codeartifact-npm",
+    "maven-internal",
+  ]);
+  assert.deepEqual(warnings, []);
+  assert.equal(parseOrgConfig("{}").dependabotRegistries, undefined);
+  assert.deepEqual(
+    parseOrgConfig(JSON.stringify({ "dependabot-registries": {} })).dependabotRegistries,
+    {},
+  );
+});
+
+test("a malformed dependabot-registries is a hard error naming the key", () => {
+  const parse = (registries) =>
+    parseOrgConfig(JSON.stringify({ "dependabot-registries": registries }));
+  for (const bad of [[], "npm", 3, null]) {
+    assert.throws(() => parse(bad), /"dependabot-registries": must be an object/);
+  }
+  for (const bad of ["x", [], null]) {
+    assert.throws(
+      () => parse({ r: bad }),
+      /"dependabot-registries\.r": must be an object of registry fields/,
+    );
+  }
+  assert.throws(
+    () => parse({ r: { url: "https://x.example.com" } }),
+    /"dependabot-registries\.r\.type": required/,
+  );
+  for (const bad of ["nuget-feed", "git", "toString", "NPM-REGISTRY"]) {
+    assert.throws(
+      () => parse({ r: { type: bad } }),
+      new RegExp(
+        `"dependabot-registries\\.r\\.type": must be one of .*npm-registry.*, got "${bad}"`,
+      ),
+    );
+  }
+  assert.throws(
+    () => parse({ r: { type: true } }),
+    /"dependabot-registries\.r\.type": must be one of/,
+  );
+  for (const bad of [7, null, [], {}, ""]) {
+    assert.throws(
+      () => parse({ r: { type: "npm-registry", url: bad } }),
+      /"dependabot-registries\.r\.url": must be a non-empty string or a boolean/,
+    );
+  }
+  assert.throws(
+    () => parse({ "has space": { type: "npm-registry" } }),
+    /"dependabot-registries": registry name "has space"/,
+  );
+  assert.throws(
+    () => parse({ r: { type: "npm-registry", URL: "https://x.example.com" } }),
+    /"dependabot-registries\.r": field name "URL" must be lower-case kebab-case/,
+  );
+});
+
+// ---------------------------------------------------------------------
 // parseOrgConfig — unknown keys warn, never abort
 // ---------------------------------------------------------------------
 
@@ -473,6 +557,7 @@ test("a populated config file reaches every consumer", async () => {
       "pr-automation-identity": IDENTITY_JSON,
       "version-pin": `v${CURRENT_VERSION}`,
       "sweeper-update-policy": "off",
+      "dependabot-registries": REGISTRIES_JSON,
     }),
     (path) =>
       withFetch(api.fetchImpl, () =>
@@ -494,6 +579,13 @@ test("a populated config file reaches every consumer", async () => {
   assert.match(dependabot, /acme-sdk:/);
   assert.match(dependabot, /"@acme\/\*"/);
   assert.ok(!dependabot.includes("codeql-action:"), "baked groups replaced");
+
+  // dependabot-registries reaches it too: the top-level block, and the
+  // ecosystem blocks the registries' types serve.
+  assert.match(dependabot, /^registries:\n {2}"codeartifact-npm":\n {4}type: "npm-registry"\n/m);
+  assert.match(dependabot, /^ {4}replaces-base: true$/m);
+  assert.match(dependabot, /\n {4}registries:\n {6}- "codeartifact-npm"\n/);
+  assert.match(dependabot, /\n {4}registries:\n {6}- "maven-internal"\n/);
 
   // pr-automation-identity reaches the rendered workflows...
   const workflow = api.written(".github/workflows/auto-rebase-prs.yml");
