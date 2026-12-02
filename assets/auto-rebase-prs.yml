@@ -227,6 +227,35 @@ on:
 #   pip and yarn are out of scope (a pip gate failure is an unresolvable
 #   pin set, not a lockfile-only desync -- see the script header).
 #
+# CodeArtifact, for the lockfile-regen pass: a regen resolves packages
+# exactly as the install gate's replay does, so in a repo whose packages
+# come from AWS CodeArtifact it needs the same credential. The job calls
+# `./.github/actions/codeartifact-auth` after `Set up Node` and before
+# any pass, while the default-branch checkout is in place, so it runs the
+# default branch's copy of the action and never a PR head's. It runs only
+# when the default branch tracks a package-lock.json or pnpm-lock.yaml,
+# the lockfiles the regen acts on, and it no-ops where the
+# `CODEARTIFACT_ROLE` variable is unset.
+#
+#   - The GRANT. The action exchanges an OIDC token for an AWS role, so
+#     the `rebase` job grants `id-token: write`, its only permission.
+#     Every write still goes through the App token. As on the install
+#     gate, the grant is latent on a repo without CodeArtifact: such a
+#     repo is named in no IAM role's trust policy, so no role accepts its
+#     token, and the action no-ops anyway. The IAM trust policy must name
+#     consuming repositories concretely, never with a wildcard.
+#   - The SCRUB. The regen needs only the package-manager configuration
+#     the action exports (`NPM_CONFIG_USERCONFIG` and `YARN_NPM_*`). The
+#     action also exports the AWS session (`AWS_ACCESS_KEY_ID`,
+#     `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`, `AWS_REGION`,
+#     `AWS_DEFAULT_REGION`) to every later step, the grant puts
+#     `ACTIONS_ID_TOKEN_REQUEST_TOKEN` and `ACTIONS_ID_TOKEN_REQUEST_URL`
+#     in the job's environment, and the regen step carries the App token
+#     as `GH_TOKEN`. The regen step starts
+#     auto-rebase-lockfile-regen.sh with all of them removed, so the npm
+#     and pnpm processes it runs on a PR head's manifests hold the
+#     CodeArtifact read token and none of those credentials.
+#
 # Auth: this workflow MUST run as the GitHub App "__APP_NAME__", not as
 # the default GITHUB_TOKEN. A push made with GITHUB_TOKEN does NOT
 # re-trigger downstream workflows (GitHub design, to prevent infinite
@@ -261,6 +290,8 @@ on:
 # explicit token is passed). actions/checkout here is given the minted
 # App token explicitly, so no contents: write is needed; keep the block
 # minimal and let the App's installation permissions govern the work.
+# The `rebase` job's own block adds `id-token: write` alone, for
+# CodeArtifact (see the header).
 permissions: {}
 
 # A single flat group: every trigger here sweeps the whole eligible PR
@@ -295,6 +326,12 @@ jobs:
       github.event_name != 'issue_comment' ||
       (github.event.issue.pull_request != null &&
        contains(github.event.comment.body, '/rebase'))
+    # `id-token: write` lets the CodeArtifact step mint an OIDC token. A
+    # job-level block replaces the workflow-level `permissions: {}`, so
+    # this is the job's only GITHUB_TOKEN permission. See the header's
+    # CodeArtifact section for why the grant is latent where unused.
+    permissions:
+      id-token: write
     steps:
       - name: Mint App installation token
         id: app-token
@@ -366,6 +403,34 @@ jobs:
           # names npm as its packageManager, which can fail the step when it
           # finds no lockfile, and adds a cache restore to this App-token job.
           package-manager-cache: false
+
+      # Arms the CodeArtifact step below on the lockfiles the regen acts
+      # on, discovered with the regen script's exclusions. Reads the
+      # default-branch checkout, before any pass checks out a PR head.
+      - name: Detect a tracked Node lockfile
+        id: node-lockfile
+        run: |
+          set -euo pipefail
+          tracked="$(git ls-files '*package-lock.json' '*pnpm-lock.yaml' \
+            | grep -vE '(^|/)(node_modules|cdk\.out|\.build)/' || true)"
+          if [ -n "$tracked" ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      # The lockfile-regen pass's credential for a CodeArtifact-backed
+      # registry; no-ops where `CODEARTIFACT_ROLE` is unset. Runs here,
+      # with the default-branch checkout in place, so the action is the
+      # default branch's copy and never a PR head's. The regen step strips
+      # the AWS session and the OIDC request variables this leaves in the
+      # job's environment before starting the regen script (see the
+      # header).
+      - name: Authenticate against CodeArtifact
+        if: ${{ steps.node-lockfile.outputs.present == 'true' }}
+        uses: ./.github/actions/codeartifact-auth
+        with:
+          role: ${{ vars.CODEARTIFACT_ROLE }}
 
       - name: Rebase eligible PRs
         env:
@@ -731,8 +796,22 @@ jobs:
             #        directory tracks both package-lock.json and
             #        pnpm-lock.yaml; leave for a human.
             #   3 -- nothing to do (no desync); leave alone.
+            #
+            # The script runs npm and pnpm over the PR head's manifests,
+            # so it starts without the AWS session, the OIDC request
+            # variables, and the App token: it keeps only the
+            # package-manager configuration the CodeArtifact step wrote.
             set +e
-            bash "$REGEN"
+            env \
+              -u AWS_ACCESS_KEY_ID \
+              -u AWS_SECRET_ACCESS_KEY \
+              -u AWS_SESSION_TOKEN \
+              -u AWS_REGION \
+              -u AWS_DEFAULT_REGION \
+              -u ACTIONS_ID_TOKEN_REQUEST_TOKEN \
+              -u ACTIONS_ID_TOKEN_REQUEST_URL \
+              -u GH_TOKEN \
+              bash "$REGEN"
             REGEN_RC=$?
             set -e
 
