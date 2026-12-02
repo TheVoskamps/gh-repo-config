@@ -209,7 +209,8 @@ on:
 #   `.github/scripts/auto-rebase-lockfile-regen.sh`, which acts ONLY when
 #   the desync is lockfile-only: it regenerates each desynced lockfile
 #   (`npm install --package-lock-only --ignore-scripts`, or
-#   `pnpm install --lockfile-only --ignore-scripts` under Corepack) and
+#   `pnpm install --lockfile-only --ignore-scripts` with the pnpm the
+#   `Set up pnpm` step installs) and
 #   verifies the result replays under `npm ci --ignore-scripts` or
 #   `pnpm install --frozen-lockfile --ignore-scripts`. If a regen
 #   succeeds, this workflow commits the lockfile(s) and force-pushes with
@@ -354,10 +355,11 @@ jobs:
           git config user.email "__BOT_SLUG__@users.noreply.github.com"
 
       # Needed by the lockfile-regen pass below (`npm ci` / `npm install
-      # --package-lock-only`, and the Corepack that provisions pnpm).
-      # Pinned to node 22 to match the dependency-install-gate job's own
-      # `Set up Node`, so the regen replays the lockfile the same way the
-      # gate will after the force-push.
+      # --package-lock-only`, the regen script's `packageManager` read,
+      # and pnpm itself). Pinned to node 22 to match the
+      # dependency-install-gate job's own `Set up Node`, so the regen
+      # replays the lockfile the same way the gate will after the
+      # force-push.
       - name: Set up Node
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
@@ -366,6 +368,31 @@ jobs:
           # names npm as its packageManager, which can fail the step when it
           # finds no lockfile, and adds a cache restore to this App-token job.
           package-manager-cache: false
+
+      # `Set up pnpm` takes no `version` input and fails where the root
+      # package.json's `packageManager` names no version, which would end
+      # every pass of this job. It therefore runs only where the
+      # default-branch checkout tracks a pnpm lockfile, discovered with
+      # the regen script's exclusions.
+      - name: Detect a tracked pnpm lockfile
+        id: pnpm-present
+        run: |
+          set -euo pipefail
+          tracked="$(git ls-files '*pnpm-lock.yaml' \
+            | grep -vE '(^|/)(node_modules|cdk\.out|\.build)/' || true)"
+          if [ -n "$tracked" ]; then
+            echo "pnpm=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "pnpm=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      # The pnpm the lockfile-regen pass replays and regenerates with, at
+      # the version the root package.json's `packageManager` pins. The
+      # regen script leaves any lockfile whose nearest `packageManager`
+      # pins a different version for a human.
+      - name: Set up pnpm
+        if: ${{ steps.pnpm-present.outputs.pnpm == 'true' }}
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
       - name: Rebase eligible PRs
         env:
@@ -727,9 +754,9 @@ jobs:
             #        commit + force-push.
             #   1 -- a lockfile is unfixable: its replay failed without
             #        the desync signature, its regen failed or left the
-            #        replay red, `corepack enable` failed for it, or its
-            #        directory tracks both package-lock.json and
-            #        pnpm-lock.yaml; leave for a human.
+            #        replay red, its pnpm version is not the installed
+            #        one, or its directory tracks both package-lock.json
+            #        and pnpm-lock.yaml; leave for a human.
             #   3 -- nothing to do (no desync); leave alone.
             set +e
             bash "$REGEN"

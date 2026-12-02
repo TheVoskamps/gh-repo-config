@@ -88,9 +88,9 @@
 # CodeArtifact auth step were guarded per leg with
 # `if: matrix.pm != 'pip'`. There is no `matrix.pm` in a single job, so
 # those guards are now STEP-LEVEL conditions computed by the detect
-# step: `node` is true when any of npm/pnpm/yarn is present, `pip` when
-# pip is. This is load-bearing, not tidiness — see the CodeArtifact note
-# below.
+# step: `node` is true when any of npm/pnpm/yarn is present, `pnpm` when
+# pnpm is, `pip` when pip is. This is load-bearing, not tidiness — see
+# the CodeArtifact note below.
 #
 # It is also the whole reason detection is its own STEP here while the
 # sibling dependency-pinned-gate keeps its `--present` call inline at the
@@ -215,10 +215,11 @@ jobs:
           echo "Present package managers: ${present}"
 
           # `node` arms `Set up Node` AND the CodeArtifact auth step;
-          # `pip` arms `Set up Python`. Computed here rather than in the
-          # steps' own `if:` expressions because only a shell can split
-          # the array.
+          # `pnpm` arms `Set up pnpm`; `pip` arms `Set up Python`.
+          # Computed here rather than in the steps' own `if:` expressions
+          # because only a shell can split the array.
           node=false
+          pnpm=false
           pip=false
           if [ -n "${csv}" ]; then
             IFS=',' read -r -a pms <<< "${csv}"
@@ -228,12 +229,16 @@ jobs:
               else
                 node=true
               fi
+              if [ "${pm}" = "pnpm" ]; then
+                pnpm=true
+              fi
             done
           fi
 
           {
             echo "pm_csv=${csv}"
             echo "node=${node}"
+            echo "pnpm=${pnpm}"
             echo "pip=${pip}"
           } >> "${GITHUB_OUTPUT}"
 
@@ -246,6 +251,16 @@ jobs:
           # names npm as its packageManager, which can fail the step when it
           # finds no lockfile.
           package-manager-cache: false
+
+      # No `version` input: the action installs the pnpm the root
+      # package.json's `packageManager` pins, and fails where nothing pins
+      # one. The gate script then fails any pnpm manifest whose nearest
+      # `packageManager` pins a different version. Runs BEFORE the
+      # CodeArtifact auth step, so the action's own bootstrap install
+      # resolves pnpm from the public registry rather than the repo's.
+      - name: Set up pnpm
+        if: ${{ steps.detect.outputs.pnpm == 'true' }}
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
       - name: Set up Python
         if: ${{ steps.detect.outputs.pip == 'true' }}

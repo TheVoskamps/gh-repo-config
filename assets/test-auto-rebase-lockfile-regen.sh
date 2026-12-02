@@ -8,9 +8,9 @@
 # placeholders.
 #
 # Self-test for .github/scripts/auto-rebase-lockfile-regen.sh. Builds
-# throwaway git repos under a temp dir and FAKE `npm`, `pnpm`, and
-# `corepack` binaries (so no registry, no network) that simulate the
-# states the regen script must distinguish:
+# throwaway git repos under a temp dir and FAKE `npm` and `pnpm`
+# binaries (so no registry, no network) that simulate the states the
+# regen script must distinguish:
 #   - in-sync:    the replay (`npm ci` / `pnpm install --frozen-lockfile`)
 #     exits 0.
 #   - fixable desync: the replay exits non-zero with the lockfile-out-of-
@@ -19,15 +19,17 @@
 #   - unfixable:  the replay fails with the desync signature, but even
 #     after a regen it still fails (an unsatisfiable manifest); OR the
 #     replay fails for a reason that is NOT the desync signature; OR
-#     `corepack enable` fails before a pnpm replay; OR one directory
-#     tracks both package-lock.json and pnpm-lock.yaml.
+#     the nearest `packageManager` pins a pnpm version other than the
+#     installed one; OR one directory tracks both package-lock.json and
+#     pnpm-lock.yaml.
 #
 # Each fake keys its behavior off a sentinel string in its lockfile so
 # each case is deterministic. The regen step writes a "fixed" sentinel
 # into the lockfile so the post-regen replay observes the repaired
-# state. The fake `pnpm` and `corepack` append each call to a log, so a
-# case can assert which commands ran. The fakes reach the regen script
-# by their directory being prepended to PATH.
+# state. The fake `pnpm` reports $FAKE_PNPM_VERSION as its version and
+# appends each call to a log, so a case can assert which commands ran.
+# The fakes reach the regen script by their directory being prepended to
+# PATH; the regen script's `node` is the real one.
 #
 # Cases:
 #   (a) lockfile already in sync          -> exit 3 (nothing to do)
@@ -45,10 +47,18 @@
 #   (k) fixable npm + unfixable pnpm       -> exit 1
 #   (l) one directory tracking both        -> exit 1, neither rewritten
 #       package-lock.json and pnpm-lock.yaml
-#   (m) `corepack enable` fails            -> exit 1, corepack's output
-#                                              shown, no pnpm command run
+#   (m) packageManager pins another pnpm   -> exit 1, error names the
+#                                              lockfile and both versions,
+#                                              no pnpm install run
 #   (n) desynced lockfiles only under      -> exit 3, neither rewritten
 #       .build/
+#   (o) packageManager pins the installed  -> exit 3 (the +<integrity>
+#       pnpm, with an integrity hash           suffix is not part of the
+#                                              version)
+#   (p) only the repo root pins another    -> exit 1 (the nearest pin is
+#       pnpm                                   found by walking up)
+#   (q) a nearer package.json pins the     -> exit 3 (the nearest pin
+#       installed pnpm, the root another       wins)
 #
 # Exit codes:
 #   0 -- all cases pass
@@ -163,12 +173,18 @@ FAKE
 }
 
 # Create and track a manifest dir with a package.json and a
-# pnpm-lock.yaml carrying a sentinel that the fake pnpm reads.
+# pnpm-lock.yaml carrying a sentinel that the fake pnpm reads. A fourth
+# argument becomes the package.json's `packageManager` field.
 make_pnpm_manifest() {
-  local repo="$1" subdir="$2" sentinel="$3"
+  local repo="$1" subdir="$2" sentinel="$3" package_manager="${4:-}"
   local dir="$repo/$subdir"
   mkdir -p "$dir"
-  printf '{ "name": "x", "version": "1.0.0" }\n' > "$dir/package.json"
+  if [ -n "$package_manager" ]; then
+    printf '{ "name": "x", "version": "1.0.0", "packageManager": "%s" }\n' \
+      "$package_manager" > "$dir/package.json"
+  else
+    printf '{ "name": "x", "version": "1.0.0" }\n' > "$dir/package.json"
+  fi
   printf "lockfileVersion: '9.0'\nsentinel: %s\n" "$sentinel" \
     > "$dir/pnpm-lock.yaml"
   git -C "$repo" add "$subdir/package.json" "$subdir/pnpm-lock.yaml"
@@ -176,9 +192,10 @@ make_pnpm_manifest() {
 }
 
 # Write a fake `pnpm` into $1/bin. The fake appends
-# `<cwd> pnpm <args>` to $FAKE_CALL_LOG and reads the sentinel in
-# ./pnpm-lock.yaml with the same meanings as the fake npm's, where the
-# out-of-sync signature is the ERR_PNPM_OUTDATED_LOCKFILE code.
+# `<cwd> pnpm <args>` to $FAKE_CALL_LOG, prints $FAKE_PNPM_VERSION for
+# `--version`, and reads the sentinel in ./pnpm-lock.yaml with the same
+# meanings as the fake npm's, where the out-of-sync signature is the
+# ERR_PNPM_OUTDATED_LOCKFILE code.
 make_fake_pnpm() {
   local root="$1"
   local bindir="$root/bin"
@@ -187,6 +204,10 @@ make_fake_pnpm() {
 #!/usr/bin/env bash
 set -u
 echo "$PWD pnpm $*" >> "$FAKE_CALL_LOG"
+if [ "${1:-}" = "--version" ]; then
+  echo "$FAKE_PNPM_VERSION"
+  exit 0
+fi
 sentinel=""
 if [ -f pnpm-lock.yaml ]; then
   sentinel="$(sed -n 's/^sentinel: *//p' pnpm-lock.yaml)"
@@ -233,33 +254,12 @@ FAKE
   chmod +x "$bindir/pnpm"
 }
 
-# Write a fake `corepack` into $1/bin. It appends
-# `<cwd> corepack <args>` to $FAKE_CALL_LOG, and `corepack enable` fails
-# with a recognizable message when ./pnpm-lock.yaml carries the
-# `corepack-fail` sentinel.
-make_fake_corepack() {
-  local root="$1"
-  local bindir="$root/bin"
-  mkdir -p "$bindir"
-  cat > "$bindir/corepack" <<'FAKE'
-#!/usr/bin/env bash
-set -u
-echo "$PWD corepack $*" >> "$FAKE_CALL_LOG"
-if [ -f pnpm-lock.yaml ] && grep -q '^sentinel: corepack-fail$' pnpm-lock.yaml; then
-  echo "Internal Error: EACCES: fake corepack could not write its shims" >&2
-  exit 1
-fi
-exit 0
-FAKE
-  chmod +x "$bindir/corepack"
-}
-
 # Output of the most recent run_case, for cases that assert on it.
 LAST_OUT=""
 
 # run_case <name> <expected exit> <repo>: run the regen script in <repo>
-# with the fakes' directory first on PATH, so its `npm`, `pnpm`, and
-# `corepack` resolve to the fakes.
+# with the fakes' directory first on PATH, so its `npm` and `pnpm`
+# resolve to the fakes.
 run_case() {
   local name="$1" expected_exit="$2" repo="$3"
   local actual
@@ -307,10 +307,11 @@ check_lacks() {
 
 FAKE_CALL_LOG="$TMP/fake-calls.log"
 export FAKE_CALL_LOG
+FAKE_PNPM_VERSION="10.4.1"
+export FAKE_PNPM_VERSION
 FAKE_BIN="$TMP/fake/bin"
 make_fake_npm "$TMP/fake"
 make_fake_pnpm "$TMP/fake"
-make_fake_corepack "$TMP/fake"
 
 # ---------------------------------------------------------------
 # Case (a): lockfile already in sync -> exit 3
@@ -375,8 +376,8 @@ REPO_G="$TMP/case-g"
 git_init_repo "$REPO_G"
 make_pnpm_manifest "$REPO_G" "." "insync"
 run_case "g: pnpm already in sync" 3 "$REPO_G"
-check "g: corepack enable ran" \
-  grep -q "corepack enable" "$FAKE_CALL_LOG"
+check "g: the frozen-lockfile replay ran" \
+  grep -q "pnpm install --frozen-lockfile --ignore-scripts" "$FAKE_CALL_LOG"
 
 # ---------------------------------------------------------------
 # Case (h): fixable pnpm desync -> exit 0, lockfile rewritten
@@ -432,17 +433,19 @@ check "l: pnpm lockfile not regenerated" \
   grep -q '^sentinel: desync$' "$REPO_L/apps/frontend/pnpm-lock.yaml"
 
 # ---------------------------------------------------------------
-# Case (m): `corepack enable` fails -> exit 1, no pnpm command run
+# Case (m): packageManager pins a pnpm other than the installed one ->
+# exit 1, no pnpm install run
 # ---------------------------------------------------------------
 REPO_M="$TMP/case-m"
 git_init_repo "$REPO_M"
-make_pnpm_manifest "$REPO_M" "apps/web" "corepack-fail"
-run_case "m: corepack enable fails" 1 "$REPO_M"
-check "m: corepack's own output is shown" \
-  grep -q 'fake corepack could not write its shims' <<< "$LAST_OUT"
-check "m: the error names the manifest" \
-  grep -q 'corepack enable failed for apps/web/pnpm-lock.yaml' <<< "$LAST_OUT"
-check_lacks "m: no pnpm command ran" ' pnpm ' "$FAKE_CALL_LOG"
+make_pnpm_manifest "$REPO_M" "apps/web" "desync" "pnpm@9.15.0"
+run_case "m: packageManager pins another pnpm" 1 "$REPO_M"
+check "m: the error names the lockfile and both versions" \
+  grep -qF 'apps/web/pnpm-lock.yaml is pinned to pnpm 9.15.0 by packageManager, but the installed pnpm is 10.4.1' \
+  <<< "$LAST_OUT"
+check_lacks "m: no pnpm install ran" ' pnpm install' "$FAKE_CALL_LOG"
+check "m: pnpm lockfile not regenerated" \
+  grep -q '^sentinel: desync$' "$REPO_M/apps/web/pnpm-lock.yaml"
 
 # ---------------------------------------------------------------
 # Case (n): desynced lockfiles only under .build/ -> exit 3, neither
@@ -457,6 +460,45 @@ check "n: npm lockfile not regenerated" \
   grep -q '"sentinel": "desync"' "$REPO_N/.build/npm/package-lock.json"
 check "n: pnpm lockfile not regenerated" \
   grep -q '^sentinel: desync$' "$REPO_N/apps/.build/web/pnpm-lock.yaml"
+
+# ---------------------------------------------------------------
+# Case (o): packageManager pins the installed pnpm with an integrity
+# hash -> exit 3, the hash is not part of the compared version
+# ---------------------------------------------------------------
+REPO_O="$TMP/case-o"
+git_init_repo "$REPO_O"
+make_pnpm_manifest "$REPO_O" "apps/web" "insync" "pnpm@10.4.1+sha512.0123abcd"
+run_case "o: packageManager with an integrity hash" 3 "$REPO_O"
+
+# ---------------------------------------------------------------
+# Case (p): only the repo root's package.json pins pnpm, and to another
+# version -> exit 1, the nested lockfile is checked against the root pin
+# ---------------------------------------------------------------
+REPO_P="$TMP/case-p"
+git_init_repo "$REPO_P"
+printf '{ "name": "root", "private": true, "packageManager": "pnpm@9.15.0" }\n' \
+  > "$REPO_P/package.json"
+git -C "$REPO_P" add package.json
+git -C "$REPO_P" commit -q -m "root package.json"
+make_pnpm_manifest "$REPO_P" "apps/web" "insync"
+run_case "p: the root pins another pnpm" 1 "$REPO_P"
+check "p: the error names the nested lockfile and both versions" \
+  grep -qF 'apps/web/pnpm-lock.yaml is pinned to pnpm 9.15.0 by packageManager, but the installed pnpm is 10.4.1' \
+  <<< "$LAST_OUT"
+check_lacks "p: no pnpm install ran" ' pnpm install' "$FAKE_CALL_LOG"
+
+# ---------------------------------------------------------------
+# Case (q): the lockfile's own package.json pins the installed pnpm and
+# the root pins another -> exit 3, the nearest pin wins
+# ---------------------------------------------------------------
+REPO_Q="$TMP/case-q"
+git_init_repo "$REPO_Q"
+printf '{ "name": "root", "private": true, "packageManager": "pnpm@9.15.0" }\n' \
+  > "$REPO_Q/package.json"
+git -C "$REPO_Q" add package.json
+git -C "$REPO_Q" commit -q -m "root package.json"
+make_pnpm_manifest "$REPO_Q" "apps/web" "insync" "pnpm@10.4.1"
+run_case "q: the nearest pin wins" 3 "$REPO_Q"
 
 # ---------------------------------------------------------------
 # Summary
