@@ -232,22 +232,42 @@ jobs:
           fi
 
           # `node_version_file` is the repo-root file `Set up Node` reads
-          # its version from: the first of .nvmrc, .node-version, and a
-          # .tool-versions carrying a `nodejs` entry, read from the PR
-          # head this job checked out. A symlink is not followed, so a
-          # file outside the tree is never read. Empty means none, and
-          # `Set up Node` falls back to Node 22.
+          # its version from, read from the PR head this job checked out:
+          # the first candidate below that exists, is not a symlink (so a
+          # file outside the tree is never read), and pins Node. A mise
+          # TOML file pins it with a `[tools] node` entry that is a version
+          # string or a table carrying one, the shapes setup-node reads;
+          # the mise files are listed in mise's own precedence, and
+          # mise.local.toml, environment files and conf.d fragments are
+          # not committed or not the default. .tool-versions pins it with
+          # a `node` or `nodejs` line. Empty means none, and `Set up Node`
+          # falls back to Node 22.
           node_version_file=""
-          for f in .nvmrc .node-version; do
-            if [ -f "${f}" ] && [ ! -L "${f}" ]; then
-              node_version_file="${f}"
-              break
+          for f in .nvmrc .node-version .mise.toml mise.toml mise/config.toml .mise/config.toml \
+            .config/mise.toml .config/mise/mise.toml .config/mise/config.toml .tool-versions; do
+            if [ ! -f "${f}" ] || [ -L "${f}" ]; then
+              continue
             fi
+            case "${f}" in
+              .tool-versions)
+                grep -qE '^[[:space:]]*node(js)?[[:space:]]' "${f}" || continue
+                ;;
+              *.toml)
+                python3 -c '
+          import sys, tomllib
+          try:
+              with open(sys.argv[1], "rb") as f:
+                  node = tomllib.load(f).get("tools", {}).get("node")
+          except (OSError, ValueError, AttributeError):
+              sys.exit(1)
+          pinned = isinstance(node, str) or (isinstance(node, dict) and isinstance(node.get("version"), str))
+          sys.exit(0 if pinned else 1)
+          ' "${f}" || continue
+                ;;
+            esac
+            node_version_file="${f}"
+            break
           done
-          if [ -z "${node_version_file}" ] && [ -f .tool-versions ] && [ ! -L .tool-versions ] \
-            && grep -qE '^[[:space:]]*nodejs[[:space:]]' .tool-versions; then
-            node_version_file=.tool-versions
-          fi
           echo "Node version file: ${node_version_file:-none (Node 22)}"
 
           {

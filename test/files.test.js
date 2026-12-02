@@ -398,11 +398,24 @@ test("the install gate and the lockfile regen take Node from the repo's version 
   assert.match(gate, setupNode("steps\\.detect\\.outputs\\.node_version_file"));
   assert.match(rebase, setupNode("steps\\.node-version\\.outputs\\.file"));
 
+  // Both choose the file with the same text, so they can never disagree
+  // about which file pins Node: the candidate loop, from its reset to
+  // the line that reports the choice.
+  const detection = (wf) => {
+    const m = /\n( +)node_version_file=""\n[\s\S]+?\n\1echo "Node version file: /.exec(wf);
+    assert.ok(m, "a node_version_file detection block");
+    return m[0];
+  };
+  assert.equal(detection(rebase), detection(gate));
+  const block = detection(gate);
+  assert.match(
+    block,
+    /for f in \.nvmrc \.node-version \.mise\.toml mise\.toml mise\/config\.toml \.mise\/config\.toml \\\n\s+\.config\/mise\.toml \.config\/mise\/mise\.toml \.config\/mise\/config\.toml \.tool-versions; do/,
+  );
+  assert.match(block, /grep -qE '\^\[\[:space:\]\]\*node\(js\)\?\[\[:space:\]\]'/);
+  assert.match(block, /tomllib\.load\(f\)\.get\("tools", \{\}\)\.get\("node"\)/);
   for (const wf of [gate, rebase]) {
     assert.doesNotMatch(wf, /node-version: 22$/m);
-    // Both choose the file the same way, in the same order.
-    assert.match(wf, /for f in \.nvmrc \.node-version; do/);
-    assert.match(wf, /grep -qE '\^\[\[:space:\]\]\*nodejs\[\[:space:\]\]' \.tool-versions/);
   }
 
   // The regen job reads the file from the default-branch checkout:

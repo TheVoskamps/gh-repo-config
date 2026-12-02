@@ -353,29 +353,44 @@ jobs:
           git config user.name "__BOT_SLUG__"
           git config user.email "__BOT_SLUG__@users.noreply.github.com"
 
-      # The repo-root file `Set up Node` reads its version from: the first
-      # of .nvmrc, .node-version, and a .tool-versions carrying a `nodejs`
-      # entry, the same choice the install gate's detect step makes. Read
-      # here, from the default-branch checkout, before any pass checks out
-      # a PR head, so no PR chooses the Node this App-token job runs. A
-      # symlink is not followed. Empty means none.
+      # The repo-root file `Set up Node` reads its version from, chosen
+      # exactly as the install gate's detect step chooses it (see that
+      # step for the candidates and what counts as a Node pin). Read here,
+      # from the default-branch checkout, before any pass checks out a PR
+      # head, so no PR chooses the Node this App-token job runs. Empty
+      # means none.
       - name: Detect the Node version file
         id: node-version
         run: |
           set -euo pipefail
           node_version_file=""
-          for f in .nvmrc .node-version; do
-            if [ -f "$f" ] && [ ! -L "$f" ]; then
-              node_version_file="$f"
-              break
+          for f in .nvmrc .node-version .mise.toml mise.toml mise/config.toml .mise/config.toml \
+            .config/mise.toml .config/mise/mise.toml .config/mise/config.toml .tool-versions; do
+            if [ ! -f "${f}" ] || [ -L "${f}" ]; then
+              continue
             fi
+            case "${f}" in
+              .tool-versions)
+                grep -qE '^[[:space:]]*node(js)?[[:space:]]' "${f}" || continue
+                ;;
+              *.toml)
+                python3 -c '
+          import sys, tomllib
+          try:
+              with open(sys.argv[1], "rb") as f:
+                  node = tomllib.load(f).get("tools", {}).get("node")
+          except (OSError, ValueError, AttributeError):
+              sys.exit(1)
+          pinned = isinstance(node, str) or (isinstance(node, dict) and isinstance(node.get("version"), str))
+          sys.exit(0 if pinned else 1)
+          ' "${f}" || continue
+                ;;
+            esac
+            node_version_file="${f}"
+            break
           done
-          if [ -z "$node_version_file" ] && [ -f .tool-versions ] && [ ! -L .tool-versions ] \
-            && grep -qE '^[[:space:]]*nodejs[[:space:]]' .tool-versions; then
-            node_version_file=.tool-versions
-          fi
           echo "Node version file: ${node_version_file:-none (Node 22)}"
-          echo "file=$node_version_file" >> "$GITHUB_OUTPUT"
+          echo "file=${node_version_file}" >> "$GITHUB_OUTPUT"
 
       # Needed by the lockfile-regen pass below (`npm ci` / `npm install
       # --package-lock-only`, and the Corepack that provisions pnpm). Picks
