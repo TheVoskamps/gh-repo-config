@@ -191,6 +191,69 @@ test("an unrecognized sweeper-update-policy is a hard error", () => {
 });
 
 // ---------------------------------------------------------------------
+// parseOrgConfig — dependabot-ignore
+// ---------------------------------------------------------------------
+
+test("dependabot-ignore is accepted in order, wildcards included, and absent leaves it unset", () => {
+  const warnings = [];
+  const patterns = ["@acme/*", "acme-internal-*", "left-pad"];
+  const config = parseOrgConfig(JSON.stringify({ "dependabot-ignore": patterns }), (w) =>
+    warnings.push(w),
+  );
+  assert.deepEqual(config.dependabotIgnore, patterns);
+  assert.deepEqual(warnings, []);
+  assert.equal(parseOrgConfig("{}").dependabotIgnore, undefined);
+});
+
+test("a malformed dependabot-ignore is a hard error naming the key", () => {
+  const parse = (ignore, extra = {}) =>
+    parseOrgConfig(JSON.stringify({ ...extra, "dependabot-ignore": ignore }));
+  for (const bad of ["@acme/*", {}, null, 3, []]) {
+    assert.throws(
+      () => parse(bad),
+      /"dependabot-ignore": must be a non-empty array of dependency-name patterns/,
+      JSON.stringify(bad),
+    );
+  }
+  for (const bad of ["", 7, null, ["x"]]) {
+    assert.throws(
+      () => parse(["ok", bad]),
+      /"dependabot-ignore\[1\]": must be a non-empty string/,
+      JSON.stringify(bad),
+    );
+  }
+  assert.throws(
+    () => parse(["a", "a"]),
+    /"dependabot-ignore": pattern "a" is listed more than once/,
+  );
+});
+
+test("a dependabot-ignore pattern that a named group also lists is a hard error naming both keys", () => {
+  // Against the org's own groups...
+  assert.throws(
+    () =>
+      parseOrgConfig(
+        JSON.stringify({
+          "named-dependabot-groups": { "acme-sdk": ["@acme/*", "acme-core"] },
+          "dependabot-ignore": ["acme-core"],
+        }),
+      ),
+    /"dependabot-ignore": pattern "acme-core" is also a pattern of named Dependabot group "acme-sdk", in "named-dependabot-groups"/,
+  );
+  // ...and against the converger's defaults when the org sets none.
+  assert.throws(
+    () => parseOrgConfig(JSON.stringify({ "dependabot-ignore": ["aws-cdk-lib"] })),
+    /"dependabot-ignore": pattern "aws-cdk-lib" is also a pattern of named Dependabot group "aws-cdk", in the default "named-dependabot-groups" \(the key is unset\)/,
+  );
+  // A pattern the org's own groups do not list is fine, even when a
+  // default group would have listed it.
+  const config = parseOrgConfig(
+    JSON.stringify({ "named-dependabot-groups": {}, "dependabot-ignore": ["aws-cdk-lib"] }),
+  );
+  assert.deepEqual(config.dependabotIgnore, ["aws-cdk-lib"]);
+});
+
+// ---------------------------------------------------------------------
 // parseOrgConfig — unknown keys warn, never abort
 // ---------------------------------------------------------------------
 
@@ -473,6 +536,7 @@ test("a populated config file reaches every consumer", async () => {
       "pr-automation-identity": IDENTITY_JSON,
       "version-pin": `v${CURRENT_VERSION}`,
       "sweeper-update-policy": "off",
+      "dependabot-ignore": ["@acme-internal/*"],
     }),
     (path) =>
       withFetch(api.fetchImpl, () =>
@@ -494,6 +558,10 @@ test("a populated config file reaches every consumer", async () => {
   assert.match(dependabot, /acme-sdk:/);
   assert.match(dependabot, /"@acme\/\*"/);
   assert.ok(!dependabot.includes("codeql-action:"), "baked groups replaced");
+
+  // dependabot-ignore reaches it too, as ignore entries and exclusions.
+  assert.match(dependabot, /\n {6}- dependency-name: "@acme-internal\/\*"\n/);
+  assert.match(dependabot, /\n {8}exclude-patterns:\n {10}- "@acme-internal\/\*"\n/);
 
   // pr-automation-identity reaches the rendered workflows...
   const workflow = api.written(".github/workflows/auto-rebase-prs.yml");

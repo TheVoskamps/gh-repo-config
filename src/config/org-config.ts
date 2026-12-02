@@ -7,7 +7,8 @@
  * The sweep reads its path from `GH_REPO_CONFIG_FILE` and feeds the
  * parsed values into the pipeline seams that already exist
  * (`OrgRenderOptions.namedDependabotGroups`,
- * `OrgRenderOptions.prAutomationIdentity`). The resolved identity's
+ * `OrgRenderOptions.prAutomationIdentity`,
+ * `OrgRenderOptions.dependabotIgnore`). The resolved identity's
  * `appName` is also the slug the sweep ensures as a `protect-main`
  * bypass actor (`src/sweep.ts`), so the org's own App reaches the
  * ruleset and the rendered workflows from this one source.
@@ -34,7 +35,12 @@
  * `assets/` change carries.
  */
 import { readFile } from "node:fs/promises";
-import type { NamedDependabotGroups, PrAutomationIdentity } from "../converge/render.js";
+import {
+  DEFAULT_NAMED_DEPENDABOT_GROUPS,
+  dependabotIgnoreProblem,
+  type NamedDependabotGroups,
+  type PrAutomationIdentity,
+} from "../converge/render.js";
 
 /**
  * The `sweeper-update-policy` values. Controls how the sweeper repo
@@ -86,6 +92,12 @@ export interface OrgConfig {
    */
   readonly versionPin?: string;
   readonly sweeperUpdatePolicy: SweeperUpdatePolicy;
+  /**
+   * Dependency-name patterns Dependabot never updates, in every
+   * ecosystem of every managed repo. Absent ignores nothing beyond the
+   * baked semver-major entry.
+   */
+  readonly dependabotIgnore?: readonly string[];
 }
 
 /**
@@ -116,6 +128,7 @@ const KNOWN_KEYS = [
   "pr-automation-identity",
   "version-pin",
   "sweeper-update-policy",
+  "dependabot-ignore",
 ] as const;
 
 /**
@@ -222,6 +235,34 @@ function parseVersionPin(raw: unknown): string {
   return raw;
 }
 
+/**
+ * Validate `dependabot-ignore` against the named groups that will render:
+ * the org's own `named-dependabot-groups` when set, the converger's
+ * default groups otherwise.
+ */
+function parseIgnore(raw: unknown, groups: NamedDependabotGroups, groupsSet: boolean): string[] {
+  const key = "dependabot-ignore";
+  if (!Array.isArray(raw) || raw.length === 0) {
+    throw new Error(`org config "${key}": must be a non-empty array of dependency-name patterns`);
+  }
+  raw.forEach((entry, i) => {
+    if (typeof entry !== "string" || entry.length === 0) {
+      throw new Error(
+        `org config "${key}[${i}]": must be a non-empty string, got ${JSON.stringify(entry)}`,
+      );
+    }
+  });
+  const patterns = raw as string[];
+  const problem = dependabotIgnoreProblem(patterns, groups);
+  if (problem !== undefined) {
+    const groupsKey = groupsSet
+      ? '"named-dependabot-groups"'
+      : 'the default "named-dependabot-groups" (the key is unset)';
+    throw new Error(`org config "${key}": ${problem}, in ${groupsKey}`);
+  }
+  return [...patterns];
+}
+
 function parsePolicy(raw: unknown): SweeperUpdatePolicy {
   if (typeof raw !== "string" || !(SWEEPER_UPDATE_POLICIES as readonly string[]).includes(raw)) {
     throw new Error(
@@ -259,10 +300,13 @@ export function parseOrgConfig(
 
   warnUnknownKeys(parsed, onWarning);
 
+  const groupsSet = "named-dependabot-groups" in parsed;
+  const namedDependabotGroups = groupsSet
+    ? parseNamedGroups(parsed["named-dependabot-groups"])
+    : undefined;
+
   const config: OrgConfig = {
-    ...("named-dependabot-groups" in parsed
-      ? { namedDependabotGroups: parseNamedGroups(parsed["named-dependabot-groups"]) }
-      : {}),
+    ...(namedDependabotGroups !== undefined ? { namedDependabotGroups } : {}),
     ...("pr-automation-identity" in parsed
       ? { prAutomationIdentity: parseIdentity(parsed["pr-automation-identity"]) }
       : {}),
@@ -271,6 +315,15 @@ export function parseOrgConfig(
       "sweeper-update-policy" in parsed
         ? parsePolicy(parsed["sweeper-update-policy"])
         : DEFAULT_SWEEPER_UPDATE_POLICY,
+    ...("dependabot-ignore" in parsed
+      ? {
+          dependabotIgnore: parseIgnore(
+            parsed["dependabot-ignore"],
+            namedDependabotGroups ?? DEFAULT_NAMED_DEPENDABOT_GROUPS,
+            groupsSet,
+          ),
+        }
+      : {}),
   };
   return config;
 }

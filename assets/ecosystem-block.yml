@@ -17,9 +17,9 @@
 # values here.
 #
 # Multi-line block placeholders (__DIRECTORY_BLOCK__,
-# __VERSIONING_STRATEGY_BLOCK__, __COOLDOWN_BLOCK__, __IGNORE_BLOCK__)
-# each sit alone on a line at the SAME 4-space indent as the keys around
-# them. renderEcosystemBlock substitutes a value whose FIRST line has no
+# __VERSIONING_STRATEGY_BLOCK__, __COOLDOWN_BLOCK__, __IGNORE_BLOCK__,
+# __GROUP_EXCLUDE_PATTERNS_BLOCK__) each sit alone on a line at the SAME
+# indent as the keys around them: 4 spaces, or 8 inside a group. renderEcosystemBlock substitutes a value whose FIRST line has no
 # leading indent (the template's 4 spaces supply it) and whose
 # CONTINUATION lines carry their own absolute indentation. When a block
 # is empty for an ecosystem (e.g. __VERSIONING_STRATEGY_BLOCK__ on
@@ -55,8 +55,17 @@
 #                                security PRs bypass it.
 #   __IGNORE_BLOCK__             An `ignore:` entry dropping semver-major
 #                                version updates for every dependency, on
-#                                every ecosystem EXCEPT github-actions;
-#                                empty (line dropped) for github-actions.
+#                                every ecosystem EXCEPT github-actions,
+#                                then one `dependency-name`-only entry per
+#                                org config `dependabot-ignore` pattern,
+#                                on every ecosystem; empty (line dropped)
+#                                for github-actions when the org ignores
+#                                nothing.
+#   __GROUP_EXCLUDE_PATTERNS_BLOCK__  An `exclude-patterns:` list of the
+#                                org's `dependabot-ignore` patterns, the
+#                                same list each named group carries;
+#                                empty (line dropped) when the org ignores
+#                                nothing.
 #   __DEFAULT_BRANCH__           Default branch of the target repo.
 #   __NAMED_GROUPS_BLOCK__       The org's named lockstep/stack groups,
 #                                identical for every ecosystem — see the
@@ -101,6 +110,11 @@
 # patch release: an action's major is mostly a runtime move (Node.js 20
 # to 24), and skipping it leaves the pin on a deprecated runtime.
 #
+# An org's `dependabot-ignore` patterns are both ignored and excluded
+# from every group, named ones included. Since a grouped update bypasses
+# an ecosystem-level `ignore:`, the `ignore:` entry alone would not keep
+# a dependency that a group matches out of that group's PRs.
+#
 # Indentation is two spaces because this block nests under `updates:`.
   - package-ecosystem: "__ECOSYSTEM__"
     __DIRECTORY_BLOCK__
@@ -117,7 +131,9 @@
         update-types:
           - "minor"
           - "patch"
+        __GROUP_EXCLUDE_PATTERNS_BLOCK__
       __ECOSYSTEM__-security:
         applies-to: security-updates
         patterns:
           - "*"
+        __GROUP_EXCLUDE_PATTERNS_BLOCK__

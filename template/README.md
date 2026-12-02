@@ -211,6 +211,33 @@ entirely; `{}` renders no named groups.
 }
 ```
 
+### `dependabot-ignore`
+
+Dependencies Dependabot never updates, in every ecosystem of every
+managed repo, such as your own internal packages, which their owners
+release and bump. It is a non-empty list of dependency-name patterns, in
+which `*` matches any characters.
+
+- Each pattern becomes an `ignore:` entry for every version of the
+  matching dependencies. GitHub's options reference documents `ignore`
+  as a version-updates option; it does not say whether an ignored
+  dependency still gets security updates.
+- Each pattern is also excluded from every group, the named groups
+  included, since a grouped update would otherwise bypass the `ignore:`
+  entry.
+- A pattern that a named group also lists fails the tick. That is the
+  org's own `named-dependabot-groups` when set, and the converger's
+  built-in groups otherwise. A pattern listed twice fails it too.
+
+```json
+{
+  "dependabot-ignore": ["@acme/*", "acme-internal-*"]
+}
+```
+
+Like every other key, it reaches an already-stamped repo only on the
+terms below.
+
 A config change reaches a repo only on a tick that converges it, and the
 sweep skips every repo whose `gh-repo-config-version` stamp is already
 at or past the running converger version. Moving the pin to a newer

@@ -107,6 +107,7 @@ export {
   renderPrAutomationTemplate,
   assertNoUnresolvedTokens,
   renderNamedGroupsBlock,
+  dependabotIgnoreProblem,
   prAutomationIdentityTokens,
   DEPENDABOT_ECOSYSTEMS,
   DEFAULT_NAMED_DEPENDABOT_GROUPS,

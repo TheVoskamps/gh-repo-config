@@ -12,6 +12,7 @@ import {
   PR_AUTOMATION_CONSTANTS,
   prAutomationIdentityTokens,
   renderNamedGroupsBlock,
+  dependabotIgnoreProblem,
 } from "../dist/index.js";
 import { readAssetText } from "../dist/index.js";
 
@@ -419,6 +420,108 @@ test("renderNamedGroupsBlock rejects a group with an empty pattern list rather t
     /empty pattern list: a, c/,
   );
   assert.doesNotMatch(renderNamedGroupsBlock({ b: ["x"] }), /patterns:\n(?!\s+- )/);
+});
+
+const IGNORE = ["@acme/*", "acme-internal-*"];
+
+const renderWithIgnore = (options) =>
+  renderDependabotYml(
+    readAssetText("dependabot.yml"),
+    readAssetText("ecosystem-block.yml"),
+    CTX,
+    options,
+  );
+
+// The group names in one ecosystem block's `groups:` map, in order.
+const groupNames = (block) => {
+  const lines = block.split("\n");
+  const start = lines.indexOf("    groups:");
+  assert.ok(start >= 0, "block has a groups: map");
+  return lines
+    .slice(start + 1)
+    .filter((l) => /^ {6}\S.*:$/.test(l))
+    .map((l) => l.trim().slice(0, -1));
+};
+
+// One group's lines, from its key to the next group's key, or to the
+// end of the block (whose last line, at the end of the file, is blank).
+const groupLines = (block, name) => {
+  const lines = block.split("\n");
+  const start = lines.indexOf(`      ${name}:`);
+  assert.ok(start >= 0, `group ${name} present`);
+  let end = start + 1;
+  while (end < lines.length && lines[end] !== "" && !/^ {6}\S/.test(lines[end])) {
+    end++;
+  }
+  return lines.slice(start, end).join("\n");
+};
+
+test("dependabot-ignore adds a dependency-name-only ignore entry per pattern to every ecosystem block", () => {
+  const out = renderWithIgnore({ dependabotIgnore: IGNORE });
+  assert.doesNotThrow(() => assertNoUnresolvedTokens(out, "dependabot.yml"));
+  const patternEntries = IGNORE.map((p) => `      - dependency-name: ${JSON.stringify(p)}`).join(
+    "\n",
+  );
+  for (const eco of DEPENDABOT_ECOSYSTEMS) {
+    const block = blockFor(out, eco);
+    // The baked semver-major entry stays first everywhere but
+    // github-actions, which has only the org's entries.
+    const expected =
+      eco === "github-actions"
+        ? `    ignore:\n${patternEntries}\n    groups:`
+        : `    ignore:\n      - dependency-name: "*"\n        update-types:\n          - "version-update:semver-major"\n${patternEntries}\n    groups:`;
+    assert.ok(block.includes(expected), `${eco}: ignore block\n${block}`);
+  }
+});
+
+test("dependabot-ignore excludes every pattern from every group in every ecosystem block", () => {
+  const out = renderWithIgnore({
+    namedDependabotGroups: { "aws-cdk": ["aws-cdk", "aws-cdk-lib"], vite: ["vite"] },
+    dependabotIgnore: IGNORE,
+  });
+  const exclusion = `        exclude-patterns:\n${IGNORE.map((p) => `          - ${JSON.stringify(p)}`).join("\n")}`;
+  for (const eco of DEPENDABOT_ECOSYSTEMS) {
+    const block = blockFor(out, eco);
+    const names = groupNames(block);
+    assert.deepEqual(names, ["aws-cdk", "vite", `${eco}-minor-and-patch`, `${eco}-security`]);
+    for (const name of names) {
+      const group = groupLines(block, name);
+      assert.ok(group.endsWith(exclusion), `${eco} / ${name}: exclude-patterns\n${group}`);
+    }
+  }
+  const whitespaceOnly = out.split("\n").filter((l) => l.length > 0 && l.trim() === "");
+  assert.deepEqual(whitespaceOnly, []);
+});
+
+test("with dependabot-ignore absent, the rendered dependabot.yml ignores and excludes nothing new", () => {
+  const bare = renderWithIgnore(undefined);
+  assert.doesNotMatch(bare, /exclude-patterns/);
+  assert.equal((bare.match(/- dependency-name:/g) ?? []).length, DEPENDABOT_ECOSYSTEMS.length - 1);
+  assert.doesNotMatch(blockFor(bare, "github-actions"), /ignore:/);
+  // The default named groups render exactly as before, with no exclusions.
+  assert.equal(renderNamedGroupsBlock(DEFAULT_NAMED_DEPENDABOT_GROUPS), NAMED_DEPENDABOT_GROUPS);
+  assert.equal(
+    renderNamedGroupsBlock(DEFAULT_NAMED_DEPENDABOT_GROUPS, []),
+    NAMED_DEPENDABOT_GROUPS,
+  );
+});
+
+test("the render rejects an ignore list Dependabot would reject or contradict", () => {
+  assert.throws(() => renderWithIgnore({ dependabotIgnore: ["a", ""] }), /a pattern is empty/);
+  assert.throws(
+    () => renderWithIgnore({ dependabotIgnore: ["a", "b", "a"] }),
+    /pattern "a" is listed more than once/,
+  );
+  // Overlap is checked against the groups that render: the defaults when
+  // the org sets none, the org's own otherwise.
+  assert.throws(
+    () => renderWithIgnore({ dependabotIgnore: ["aws-cdk"] }),
+    /pattern "aws-cdk" is also a pattern of named Dependabot group "aws-cdk"/,
+  );
+  assert.doesNotThrow(() =>
+    renderWithIgnore({ namedDependabotGroups: {}, dependabotIgnore: ["aws-cdk"] }),
+  );
+  assert.equal(dependabotIgnoreProblem(IGNORE, DEFAULT_NAMED_DEPENDABOT_GROUPS), undefined);
 });
 
 test("target-branch reflects the per-repo default branch", () => {
