@@ -216,12 +216,12 @@ jobs:
             else
               rc=1
               echo "| \`${ecosystem}\` | **FAIL** |" >> "${GITHUB_STEP_SUMMARY}"
-              echo "::error title=pinned-gate (${ecosystem})::Declared dependencies in the ${ecosystem} ecosystem are not all pinned to exact versions. See the \"pinned-gate: ${ecosystem}\" section of this job's log for the offending declarations."
+              echo "::error title=pinned-gate (${ecosystem})::The ${ecosystem} pin check failed. See the \"pinned-gate: ${ecosystem}\" section of this job's log for what failed and where."
             fi
           done
 
           if [ "${rc}" -ne 0 ]; then
-            echo "pinned-gate: FAIL — at least one present ecosystem has non-exact declarations." >&2
+            echo "pinned-gate: FAIL — at least one present ecosystem failed its pin check." >&2
           else
             echo "pinned-gate: PASS — every present ecosystem is exact-pinned."
           fi

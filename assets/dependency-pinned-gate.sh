@@ -106,13 +106,17 @@
 #     cdk.out, .build). Runs the per-mode classifier over each.
 #   - Runs the classifier for EVERY discovered manifest, even if an
 #     earlier one has violations (run-all-then-fail, not fail-fast).
-#   - Prints a per-manifest summary; each violation emits an
-#     `::error file=...::` annotation.
-#   - No manifests found => SUCCESS (exit 0).
+#   - Prints a per-manifest summary; each failing manifest emits an
+#     `::error file=...::` annotation naming the kinds of violation found
+#     in it: non-exact declaration, unresolved catalog reference,
+#     unparseable requirement, missing lockfile.
+#   - Reports repo-shape failures (npm: nested pnpm workspace roots)
+#     apart from manifest failures, each with its own count.
+#   - No manifests found => SUCCESS (exit 0), unless the repo shape fails.
 #
 # Exit codes:
 #   0 -- all discovered manifests are strict-pinned (or none found)
-#   1 -- at least one manifest has a non-exact declared dependency
+#   1 -- at least one manifest failed its check, or the repo shape did
 #   2 -- usage error
 #
 # bash 3.2 compatible (no `mapfile`) so the script and its self-test run
@@ -207,8 +211,10 @@ fi
 
 # ---------------------------------------------------------------------
 # Per-mode classifiers. Each prints one `VIOLATION: <detail>` line per
-# non-exact declared dependency and exits non-zero when any are found;
-# a clean manifest prints nothing and exits 0.
+# violation it finds and exits non-zero when any are found; a clean
+# manifest prints nothing and exits 0. violation_kinds() below reads the
+# kind of each violation from the markers in its detail, so a new kind of
+# violation needs a marker of its own there.
 # ---------------------------------------------------------------------
 
 classify_npm() {
@@ -1077,6 +1083,43 @@ classify_one() {
   esac
 }
 
+# violation_kinds <classifier output>: print the kinds of violation the
+# output's `VIOLATION:` lines name, comma-separated, in a fixed order. The
+# classifiers mark an unresolved catalog reference with "(unresolved
+# catalog ", an unparseable requirement with "(unparseable", and a
+# missing lockfile with a line opening "no lockfile beside "; every other
+# violation is a non-exact declaration. Prints "pin check failed" when
+# the output carries no `VIOLATION:` line, as when a classifier itself
+# errors.
+violation_kinds() {
+  local violations
+  violations="$(printf '%s\n' "$1" | grep '^VIOLATION: ' || true)"
+  local kinds=()
+  if printf '%s\n' "$violations" \
+    | grep -v -e '(unresolved catalog ' -e '(unparseable' -e '^VIOLATION: no lockfile beside ' \
+    | grep -q '^VIOLATION: '; then
+    kinds+=("non-exact declaration(s)")
+  fi
+  if printf '%s\n' "$violations" | grep -q '(unresolved catalog '; then
+    kinds+=("unresolved catalog reference(s)")
+  fi
+  if printf '%s\n' "$violations" | grep -q '(unparseable'; then
+    kinds+=("unparseable requirement(s)")
+  fi
+  if printf '%s\n' "$violations" | grep -q '^VIOLATION: no lockfile beside '; then
+    kinds+=("missing lockfile")
+  fi
+  if [ "${#kinds[@]}" -eq 0 ]; then
+    echo "pin check failed"
+    return
+  fi
+  local joined="${kinds[0]}" k
+  for k in "${kinds[@]:1}"; do
+    joined="$joined, $k"
+  done
+  echo "$joined"
+}
+
 # check_nested_pnpm_roots: a STANDALONE repo-shape check, independent of
 # catalogs and of whether any manifest declares dependencies. Enumerates
 # every tracked pnpm-workspace.yaml and flags any pair where one is an
@@ -1123,7 +1166,10 @@ while IFS= read -r line; do
   MANIFESTS+=("$line")
 done < <(discover)
 
-failures=()
+# Repo-shape failures and manifest failures are counted apart, so the
+# summary's manifest count is a count of manifests.
+repo_shape_failures=()
+manifest_failures=()
 nested_out=""
 if [ "$MODE" = "npm" ]; then
   echo "::group::npm pin check: nested pnpm workspace roots"
@@ -1134,20 +1180,27 @@ if [ "$MODE" = "npm" ]; then
   else
     echo "$nested_out"
     echo "::error::Nested pnpm workspace roots detected"
-    failures+=("(repo-shape) nested pnpm workspace roots")
+    repo_shape_failures+=("nested pnpm workspace roots")
   fi
   echo "::endgroup::"
 fi
 
+# report_repo_shape_failures: print the repo-shape summary, when there is
+# one to print.
+report_repo_shape_failures() {
+  if [ "${#repo_shape_failures[@]}" -gt 0 ]; then
+    echo "FAILED: ${#repo_shape_failures[@]} repo-shape violation(s):"
+    printf '  %s\n' "${repo_shape_failures[@]}"
+  fi
+}
+
 if [ "${#MANIFESTS[@]}" -eq 0 ]; then
-  if [ "${#failures[@]}" -eq 0 ]; then
+  if [ "${#repo_shape_failures[@]}" -eq 0 ]; then
     echo "No $MODE manifests discovered. Nothing to gate -- success."
     exit 0
-  else
-    echo "FAILED: ${#failures[@]} repo-shape violation(s):"
-    printf '  %s\n' "${failures[@]}"
-    exit 1
   fi
+  report_repo_shape_failures
+  exit 1
 fi
 
 echo "Discovered ${#MANIFESTS[@]} $MODE manifest(s):"
@@ -1164,18 +1217,22 @@ for manifest in "${MANIFESTS[@]}"; do
     if [ -n "$out" ]; then
       echo "$out"
     fi
-    echo "::error file=$manifest::Non-exact dependency declaration(s) in $manifest"
-    failures+=("$manifest")
+    found="$(violation_kinds "$out")"
+    echo "::error file=$manifest::Pin check failed for $manifest: $found"
+    manifest_failures+=("$manifest: $found")
   fi
   echo "::endgroup::"
 done
 
 echo
-if [ "${#failures[@]}" -eq 0 ]; then
+if [ "${#repo_shape_failures[@]}" -eq 0 ] && [ "${#manifest_failures[@]}" -eq 0 ]; then
   echo "All ${#MANIFESTS[@]} $MODE manifest(s) are strict-pinned."
   exit 0
 fi
 
-echo "FAILED: ${#failures[@]} of ${#MANIFESTS[@]} $MODE manifest(s) have non-exact declarations:"
-printf '  %s\n' "${failures[@]}"
+report_repo_shape_failures
+if [ "${#manifest_failures[@]}" -gt 0 ]; then
+  echo "FAILED: ${#manifest_failures[@]} of ${#MANIFESTS[@]} $MODE manifest(s) failed the pin check:"
+  printf '  %s\n' "${manifest_failures[@]}"
+fi
 exit 1

@@ -29,7 +29,11 @@
 #     treated as a reference (resolve-then-check-exactness), not a
 #     non-exact literal -- GREEN when resolved, RED when unresolved.
 #   - Nested tracked pnpm-workspace.yaml roots go RED, independently of
-#     catalogs and of declared dependencies.
+#     catalogs and of declared dependencies, and are reported as a
+#     repo-shape failure counted apart from failing manifests.
+#   - A failing manifest's `::error` names the kinds of violation in it:
+#     non-exact declaration, unresolved catalog reference, unparseable
+#     requirement, missing lockfile.
 #
 # The gate discovers manifests via `git ls-files`, so each fixture lives
 # in its own throwaway git repo with the relevant files committed.
@@ -71,11 +75,14 @@ commit_all() {
   git -C "$dir" commit -q -m "fixture"
 }
 
+# Output of the most recent run_case, for the expect_* assertions.
+LAST_OUT=""
+
 # run_case <name> <expected_exit> <repo-dir> <mode>
 run_case() {
   local name="$1" expected="$2" repo="$3" mode="$4"
-  local out actual
-  out=$(cd "$repo" && bash "$GATE" "$mode" 2>&1)
+  local actual
+  LAST_OUT=$(cd "$repo" && bash "$GATE" "$mode" 2>&1)
   actual=$?
   if [ "$actual" = "$expected" ]; then
     pass=$((pass + 1))
@@ -84,8 +91,40 @@ run_case() {
     fail=$((fail + 1))
     echo "FAIL [$name] expected exit $expected, got $actual"
     echo "----- gate output -----"
-    echo "$out"
+    echo "$LAST_OUT"
     echo "-----------------------"
+  fi
+}
+
+# expect_line <name> <line>: count a PASS when the last run_case printed
+# <line> as a whole line.
+expect_line() {
+  local name="$1" line="$2"
+  if printf '%s\n' "$LAST_OUT" | grep -qxF -- "$line"; then
+    pass=$((pass + 1))
+    echo "PASS [$name]"
+  else
+    fail=$((fail + 1))
+    echo "FAIL [$name] expected the line: $line"
+    echo "----- gate output -----"
+    echo "$LAST_OUT"
+    echo "-----------------------"
+  fi
+}
+
+# expect_no_text <name> <text>: count a PASS when the last run_case
+# printed <text> nowhere.
+expect_no_text() {
+  local name="$1" text="$2"
+  if printf '%s\n' "$LAST_OUT" | grep -qF -- "$text"; then
+    fail=$((fail + 1))
+    echo "FAIL [$name] did not expect: $text"
+    echo "----- gate output -----"
+    echo "$LAST_OUT"
+    echo "-----------------------"
+  else
+    pass=$((pass + 1))
+    echo "PASS [$name]"
   fi
 }
 
@@ -128,6 +167,10 @@ writef "$R/package-lock.json" <<'JSON'
 JSON
 commit_all "$R"
 run_case "npm: caret dep (poisoned)" 1 "$R" npm
+expect_line "npm: caret dep names a non-exact declaration" \
+  "::error file=package.json::Pin check failed for package.json: non-exact declaration(s)"
+expect_line "npm: caret dep is counted as one manifest" \
+  "FAILED: 1 of 1 npm manifest(s) failed the pin check:"
 
 # Exempt: peerDependencies caret is legitimate (ranges by design).
 R="$TMP/npm-peer"; git_init_repo "$R"
@@ -224,6 +267,8 @@ writef "$R/package.json" <<'JSON'
 JSON
 commit_all "$R"
 run_case "npm: exact deps but no lockfile (red)" 1 "$R" npm
+expect_line "npm: no lockfile names a missing lockfile, not a non-exact declaration" \
+  "::error file=package.json::Pin check failed for package.json: missing lockfile"
 
 # Green: pnpm workspace member with only a root pnpm-lock.yaml (no
 # sibling lockfile) -- a pnpm workspace keeps one lockfile at its root,
@@ -498,8 +543,8 @@ JSON
 commit_all "$R"
 run_case "npm: catalog entry with trailing inline comment (green)" 0 "$R" npm
 
-# Red (issue #49): a `catalog:` reference to the DEFAULT catalog that
-# the covering pnpm-workspace.yaml never defines at all must be a
+# Red (issue #49): a bare `catalog:` reference to the DEFAULT catalog,
+# which the covering pnpm-workspace.yaml never defines at all, must be a
 # violation, not a silent exemption -- the old code exempted every
 # `catalog:` spec unconditionally, whether or not it resolved.
 R="$TMP/npm-catalog-undefined-default"; git_init_repo "$R"
@@ -519,11 +564,17 @@ YAML
 writef "$R/packages/foo/package.json" <<'JSON'
 {
   "name": "foo",
-  "dependencies": { "react": "catalog:nonexistent" }
+  "dependencies": { "react": "catalog:" }
 }
 JSON
 commit_all "$R"
 run_case "npm: catalog: ref to undefined default catalog (red)" 1 "$R" npm
+expect_line "npm: undefined default catalog names an unresolved catalog reference" \
+  "::error file=packages/foo/package.json::Pin check failed for packages/foo/package.json: unresolved catalog reference(s)"
+expect_no_text "npm: undefined default catalog is not called a non-exact declaration" \
+  "non-exact declaration"
+expect_no_text "npm: undefined default catalog is looked up as the default catalog" \
+  'catalogs.'
 
 # Red (issue #49): a `catalog:<name>` reference to a named catalog the
 # covering pnpm-workspace.yaml's `catalogs:` section never defines.
@@ -823,11 +874,11 @@ JSON
 commit_all "$R"
 run_case "npm: single pnpm workspace root, not nested (green)" 0 "$R" npm
 
-# Red (issue #49): a member manifest whose workspace root is absent
-# from the tracked tree entirely (no pnpm-workspace.yaml anywhere) but
-# still declares deps normally -- manifests declaring NO dependencies
-# still exercise the standalone nested-roots check even without any
-# catalog reference in the repo.
+# Red (issue #49): a root pnpm-workspace.yaml with a second one nested
+# under packages/nested/, where neither package.json declares any
+# dependency and no catalog reference appears anywhere. The standalone
+# nested-roots check still fires, and it is the only failure: a repo-shape
+# violation, with no manifest failing.
 R="$TMP/npm-nested-roots-no-deps"; git_init_repo "$R"
 writef "$R/package.json" <<'JSON'
 {
@@ -857,6 +908,49 @@ writef "$R/packages/nested/package.json" <<'JSON'
 JSON
 commit_all "$R"
 run_case "npm: nested pnpm workspace roots, no manifest declares deps (red)" 1 "$R" npm
+expect_line "npm: nested roots alone report one repo-shape violation" \
+  "FAILED: 1 repo-shape violation(s):"
+expect_no_text "npm: nested roots alone report no manifest failure" \
+  "of 2 npm manifest(s)"
+
+# Red: nested pnpm-workspace.yaml roots AND one manifest with a caret
+# dependency. The repo-shape failure and the manifest failure are counted
+# and reported apart, so the manifest count is 1, not 2.
+R="$TMP/npm-nested-roots-and-bad-manifest"; git_init_repo "$R"
+writef "$R/package.json" <<'JSON'
+{
+  "name": "root",
+  "private": true
+}
+JSON
+writef "$R/pnpm-workspace.yaml" <<'YAML'
+packages:
+  - 'packages/*'
+YAML
+writef "$R/pnpm-lock.yaml" <<'YAML'
+lockfileVersion: '9.0'
+YAML
+writef "$R/packages/nested/pnpm-workspace.yaml" <<'YAML'
+packages:
+  - 'apps/*'
+YAML
+writef "$R/packages/nested/pnpm-lock.yaml" <<'YAML'
+lockfileVersion: '9.0'
+YAML
+writef "$R/packages/nested/package.json" <<'JSON'
+{
+  "name": "nested-root",
+  "dependencies": { "left-pad": "^1.3.0" }
+}
+JSON
+commit_all "$R"
+run_case "npm: nested roots and one non-exact manifest (red)" 1 "$R" npm
+expect_line "npm: nested roots and a bad manifest: one repo-shape violation" \
+  "FAILED: 1 repo-shape violation(s):"
+expect_line "npm: nested roots and a bad manifest: one manifest failure, of two manifests" \
+  "FAILED: 1 of 2 npm manifest(s) failed the pin check:"
+expect_line "npm: nested roots and a bad manifest: the manifest names its kind" \
+  "  packages/nested/package.json: non-exact declaration(s)"
 
 # =====================================================================
 # pip
@@ -890,6 +984,31 @@ boto3>=1.40
 TXT
 commit_all "$R"
 run_case "pip: >= comparator (poisoned)" 1 "$R" pip
+
+# Red: a requirement line with no package name is unparseable, and the
+# manifest's error names it as unparseable, not as a non-exact pin.
+R="$TMP/pip-unparseable"; git_init_repo "$R"
+writef "$R/requirements.txt" <<'TXT'
+==1.40
+TXT
+commit_all "$R"
+run_case "pip: unparseable requirement (red)" 1 "$R" pip
+expect_line "pip: unparseable requirement names it as unparseable" \
+  "::error file=requirements.txt::Pin check failed for requirements.txt: unparseable requirement(s)"
+expect_no_text "pip: unparseable requirement is not called a non-exact declaration" \
+  "non-exact declaration"
+
+# Red: a manifest with both an unparseable line and a non-exact pin names
+# both kinds, non-exact first.
+R="$TMP/pip-unparseable-and-ge"; git_init_repo "$R"
+writef "$R/requirements.txt" <<'TXT'
+==1.40
+boto3>=1.40
+TXT
+commit_all "$R"
+run_case "pip: unparseable and non-exact in one manifest (red)" 1 "$R" pip
+expect_line "pip: unparseable and non-exact are both named" \
+  "::error file=requirements.txt::Pin check failed for requirements.txt: non-exact declaration(s), unparseable requirement(s)"
 
 # Poisoned: a non-exact dep in pyproject.
 R="$TMP/pip-pyproject"; git_init_repo "$R"
