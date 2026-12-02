@@ -231,17 +231,41 @@ jobs:
             done
           fi
 
+          # `node_version_file` is the repo-root file `Set up Node` reads
+          # its version from: the first of .nvmrc, .node-version, and a
+          # .tool-versions carrying a `nodejs` entry, read from the PR
+          # head this job checked out. A symlink is not followed, so a
+          # file outside the tree is never read. Empty means none, and
+          # `Set up Node` falls back to Node 22.
+          node_version_file=""
+          for f in .nvmrc .node-version; do
+            if [ -f "${f}" ] && [ ! -L "${f}" ]; then
+              node_version_file="${f}"
+              break
+            fi
+          done
+          if [ -z "${node_version_file}" ] && [ -f .tool-versions ] && [ ! -L .tool-versions ] \
+            && grep -qE '^[[:space:]]*nodejs[[:space:]]' .tool-versions; then
+            node_version_file=.tool-versions
+          fi
+          echo "Node version file: ${node_version_file:-none (Node 22)}"
+
           {
             echo "pm_csv=${csv}"
             echo "node=${node}"
             echo "pip=${pip}"
+            echo "node_version_file=${node_version_file}"
           } >> "${GITHUB_OUTPUT}"
 
+      # setup-node takes `node-version` over `node-version-file` when both
+      # are set, so exactly one is non-empty: the repo's own version file
+      # when the detect step found one, Node 22 otherwise.
       - name: Set up Node
         if: ${{ steps.detect.outputs.node == 'true' }}
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 22
+          node-version-file: ${{ steps.detect.outputs.node_version_file }}
+          node-version: ${{ steps.detect.outputs.node_version_file == '' && '22' || '' }}
           # setup-node otherwise restores an npm cache whenever package.json
           # names npm as its packageManager, which can fail the step when it
           # finds no lockfile.

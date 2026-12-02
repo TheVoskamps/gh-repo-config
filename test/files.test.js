@@ -381,6 +381,40 @@ test("the install gate grants id-token: write on its single job only", () => {
   assert.match(gate.content, /no IAM role's trust policy/);
 });
 
+test("the install gate and the lockfile regen take Node from the repo's version file, falling back to 22", () => {
+  const files = buildDesiredFiles(CTX);
+  const content = (path) => files.find((f) => f.path === path).content;
+  const gate = content(".github/workflows/dependency-install-gate.yml");
+  const rebase = content(".github/workflows/auto-rebase-prs.yml");
+
+  // setup-node takes node-version over node-version-file when both are
+  // set, so exactly one of the two may be non-empty.
+  const setupNode = (output) =>
+    new RegExp(
+      `- name: Set up Node\\n(?:\\s+if: .+\\n)?\\s+uses: actions/setup-node@[0-9a-f]{40} # v\\S+\\n\\s+with:\\n` +
+        `\\s+node-version-file: \\$\\{\\{ ${output} \\}\\}\\n` +
+        `\\s+node-version: \\$\\{\\{ ${output} == '' && '22' \\|\\| '' \\}\\}\\n`,
+    );
+  assert.match(gate, setupNode("steps\\.detect\\.outputs\\.node_version_file"));
+  assert.match(rebase, setupNode("steps\\.node-version\\.outputs\\.file"));
+
+  for (const wf of [gate, rebase]) {
+    assert.doesNotMatch(wf, /node-version: 22$/m);
+    // Both choose the file the same way, in the same order.
+    assert.match(wf, /for f in \.nvmrc \.node-version; do/);
+    assert.match(wf, /grep -qE '\^\[\[:space:\]\]\*nodejs\[\[:space:\]\]' \.tool-versions/);
+  }
+
+  // The regen job reads the file from the default-branch checkout:
+  // after Checkout and before any pass checks out a PR head.
+  const at = (needle) => rebase.indexOf(needle);
+  assert.ok(at("- name: Checkout") < at("- name: Detect the Node version file"));
+  assert.ok(at("- name: Detect the Node version file") < at("- name: Set up Node"));
+  assert.ok(at("- name: Set up Node") < at("- name: Rebase eligible PRs"));
+  assert.deepEqual(workflowJobIds(rebase), ["rebase"]);
+  assert.deepEqual(workflowJobIds(gate), ["install-gate-required"]);
+});
+
 test("the sweeper workflow is a payload under manual and auto, and under neither off nor a non-sweeper repo (issue #92)", () => {
   const has = (options) =>
     buildDesiredFiles(CTX, options).some((f) => f.path === SWEEPER_WORKFLOW_PATH);
