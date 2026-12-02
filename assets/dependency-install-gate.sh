@@ -49,6 +49,8 @@
 #     with the pnpm the workflow's `Set up pnpm` step installed. A
 #     manifest whose nearest `packageManager` pins a different pnpm
 #     version fails its check, naming both versions, and runs no install.
+#     So does every pnpm manifest when no pnpm can be run, as where the
+#     root package.json pins none and the step was skipped.
 #   - yarn runs `corepack enable` first and fails the manifest's check,
 #     running no install, when it fails.
 #   - yarn: replays yarn.lock and fails on any package.json/yarn.lock
@@ -230,17 +232,23 @@ nearest_package_manager() {
   done
 }
 
-# check_pnpm_version <manifest> <dir>: succeed when the installed pnpm is
-# the version the nearest `packageManager` pins for <dir>, or when that
-# field pins no pnpm. `Set up pnpm` installs the version the ROOT
-# package.json pins, so a nested package that pins another one would
-# otherwise be checked by a pnpm it does not use. On a mismatch, or when
-# either version cannot be read, it prints an error naming <manifest> and
-# returns non-zero, so the caller runs no install. The installed version
-# is read outside the repo, so no project's `packageManager` can change
-# which pnpm answers.
+# check_pnpm_version <manifest> <dir>: succeed when a pnpm is installed
+# and it is the version the nearest `packageManager` pins for <dir>, or
+# that field pins no pnpm. `Set up pnpm` installs the version the ROOT
+# package.json pins, and nothing at all where the root pins none, so a
+# nested package that pins another version, or a repo with no root pin,
+# would otherwise be checked by a pnpm the project does not use or by
+# none. On a mismatch, or when either version cannot be read, it prints
+# an error naming <manifest> and returns non-zero, so the caller runs no
+# install. The installed version is read outside the repo, so no
+# project's `packageManager` can change which pnpm answers.
 check_pnpm_version() {
   local manifest="$1" dir="$2" pm pinned installed
+  if ! installed="$( cd / && pnpm --version 2>&1 )"; then
+    echo "$installed"
+    echo "::error file=$manifest::No pnpm could be run for $manifest; the workflow installs pnpm only where the root package.json's packageManager pins it. Running no pnpm install for it."
+    return 1
+  fi
   if ! pm="$(nearest_package_manager "$dir")"; then
     echo "::error file=$manifest::Could not read the packageManager field for $manifest; running no pnpm install for it."
     return 1
@@ -252,11 +260,6 @@ check_pnpm_version() {
   # `packageManager` is `pnpm@<version>[+<integrity>]`.
   pinned="${pm#pnpm@}"
   pinned="${pinned%%+*}"
-  if ! installed="$( cd / && pnpm --version 2>&1 )"; then
-    echo "$installed"
-    echo "::error file=$manifest::Could not read the installed pnpm version; running no pnpm install for $manifest."
-    return 1
-  fi
   if [ "$installed" != "$pinned" ]; then
     echo "::error file=$manifest::$manifest is pinned to pnpm $pinned by packageManager, but the installed pnpm is $installed; running no pnpm install for it."
     return 1

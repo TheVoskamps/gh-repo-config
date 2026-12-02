@@ -89,7 +89,7 @@
 # `if: matrix.pm != 'pip'`. There is no `matrix.pm` in a single job, so
 # those guards are now STEP-LEVEL conditions computed by the detect
 # step: `node` is true when any of npm/pnpm/yarn is present, `pnpm` when
-# pnpm is, `pip` when pip is. This is load-bearing, not tidiness — see
+# pnpm is and the root package.json pins its version, `pip` when pip is. This is load-bearing, not tidiness — see
 # the CodeArtifact note below.
 #
 # It is also the whole reason detection is its own STEP here while the
@@ -235,6 +235,30 @@ jobs:
             done
           fi
 
+          # `Set up pnpm` fails where the root package.json's
+          # `packageManager` pins no pnpm version, which would redden this
+          # required check on every PR. Without a root pin it is skipped,
+          # and the gate script fails each pnpm manifest by name instead.
+          # A missing or unparsable root package.json pins nothing.
+          if [ "${pnpm}" = "true" ]; then
+            root_pm="$(python3 -c '
+          import json
+          try:
+              with open("package.json") as f:
+                  pm = json.load(f).get("packageManager", "")
+          except (OSError, ValueError, AttributeError):
+              pm = ""
+          print(pm if isinstance(pm, str) else "")
+          ')"
+            case "${root_pm}" in
+              pnpm@*) ;;
+              *)
+                pnpm=false
+                echo "pnpm is present, but the root package.json's packageManager pins no pnpm version; not installing pnpm."
+                ;;
+            esac
+          fi
+
           {
             echo "pm_csv=${csv}"
             echo "node=${node}"
@@ -253,9 +277,10 @@ jobs:
           package-manager-cache: false
 
       # No `version` input: the action installs the pnpm the root
-      # package.json's `packageManager` pins, and fails where nothing pins
-      # one. The gate script then fails any pnpm manifest whose nearest
-      # `packageManager` pins a different version. Runs BEFORE the
+      # package.json's `packageManager` pins, so the detect step arms it
+      # only where that field pins pnpm. The gate script then fails any
+      # pnpm manifest whose nearest `packageManager` pins a different
+      # version, or that has no pnpm to run at all. Runs BEFORE the
       # CodeArtifact auth step, so the action's own bootstrap install
       # resolves pnpm from the public registry rather than the repo's.
       - name: Set up pnpm

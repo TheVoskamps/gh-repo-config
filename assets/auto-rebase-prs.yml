@@ -370,21 +370,35 @@ jobs:
           package-manager-cache: false
 
       # `Set up pnpm` takes no `version` input and fails where the root
-      # package.json's `packageManager` names no version, which would end
-      # every pass of this job. It therefore runs only where the
+      # package.json's `packageManager` names no pnpm version, which would
+      # end every pass of this job. It therefore runs only where the
       # default-branch checkout tracks a pnpm lockfile, discovered with
-      # the regen script's exclusions.
-      - name: Detect a tracked pnpm lockfile
+      # the regen script's exclusions, AND that field pins pnpm. Without
+      # the pin the regen script leaves each pnpm lockfile for a human,
+      # naming it. A missing or unparsable root package.json pins nothing.
+      - name: Detect a pinned pnpm
         id: pnpm-present
         run: |
           set -euo pipefail
           tracked="$(git ls-files '*pnpm-lock.yaml' \
             | grep -vE '(^|/)(node_modules|cdk\.out|\.build)/' || true)"
+          root_pm="$(python3 -c '
+          import json
+          try:
+              with open("package.json") as f:
+                  pm = json.load(f).get("packageManager", "")
+          except (OSError, ValueError, AttributeError):
+              pm = ""
+          print(pm if isinstance(pm, str) else "")
+          ')"
+          pnpm=false
           if [ -n "$tracked" ]; then
-            echo "pnpm=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "pnpm=false" >> "$GITHUB_OUTPUT"
+            case "$root_pm" in
+              pnpm@*) pnpm=true ;;
+              *) echo "A pnpm lockfile is tracked, but the root package.json's packageManager pins no pnpm version; not installing pnpm." ;;
+            esac
           fi
+          echo "pnpm=$pnpm" >> "$GITHUB_OUTPUT"
 
       # The pnpm the lockfile-regen pass replays and regenerates with, at
       # the version the root package.json's `packageManager` pins. The
@@ -754,9 +768,10 @@ jobs:
             #        commit + force-push.
             #   1 -- a lockfile is unfixable: its replay failed without
             #        the desync signature, its regen failed or left the
-            #        replay red, its pnpm version is not the installed
-            #        one, or its directory tracks both package-lock.json
-            #        and pnpm-lock.yaml; leave for a human.
+            #        replay red, no pnpm is installed or its pnpm version
+            #        is not the installed one, or its directory tracks
+            #        both package-lock.json and pnpm-lock.yaml; leave for
+            #        a human.
             #   3 -- nothing to do (no desync); leave alone.
             set +e
             bash "$REGEN"

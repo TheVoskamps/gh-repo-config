@@ -26,8 +26,9 @@
 # Each fake keys its behavior off a sentinel string in its lockfile so
 # each case is deterministic. The regen step writes a "fixed" sentinel
 # into the lockfile so the post-regen replay observes the repaired
-# state. The fake `pnpm` reports $FAKE_PNPM_VERSION as its version and
-# appends each call to a log, so a case can assert which commands ran.
+# state. The fake `pnpm` reports $FAKE_PNPM_VERSION as its version, fails
+# every call as a missing pnpm would when that is empty, and appends each
+# call to a log, so a case can assert which commands ran.
 # The fakes reach the regen script by their directory being prepended to
 # PATH; the regen script's `node` is the real one.
 #
@@ -59,6 +60,8 @@
 #       pnpm                                   found by walking up)
 #   (q) a nearer package.json pins the     -> exit 3 (the nearest pin
 #       installed pnpm, the root another       wins)
+#   (r) no pnpm can be run, as where the   -> exit 1, error names the
+#       root pins none                         lockfile, no pnpm install
 #
 # Exit codes:
 #   0 -- all cases pass
@@ -204,6 +207,10 @@ make_fake_pnpm() {
 #!/usr/bin/env bash
 set -u
 echo "$PWD pnpm $*" >> "$FAKE_CALL_LOG"
+if [ -z "$FAKE_PNPM_VERSION" ]; then
+  echo "pnpm: command not found" >&2
+  exit 127
+fi
 if [ "${1:-}" = "--version" ]; then
   echo "$FAKE_PNPM_VERSION"
   exit 0
@@ -499,6 +506,18 @@ git -C "$REPO_Q" add package.json
 git -C "$REPO_Q" commit -q -m "root package.json"
 make_pnpm_manifest "$REPO_Q" "apps/web" "insync" "pnpm@10.4.1"
 run_case "q: the nearest pin wins" 3 "$REPO_Q"
+
+# ---------------------------------------------------------------
+# Case (r): no pnpm can be run, as where the root package.json pins
+# none and the workflow installed none -> exit 1, no pnpm install run
+# ---------------------------------------------------------------
+REPO_R="$TMP/case-r"
+git_init_repo "$REPO_R"
+make_pnpm_manifest "$REPO_R" "apps/web" "insync"
+FAKE_PNPM_VERSION="" run_case "r: no pnpm can be run" 1 "$REPO_R"
+check "r: the error names the lockfile" \
+  grep -qF 'No pnpm could be run for apps/web/pnpm-lock.yaml' <<< "$LAST_OUT"
+check_lacks "r: no pnpm install ran" ' pnpm install' "$FAKE_CALL_LOG"
 
 # ---------------------------------------------------------------
 # Summary

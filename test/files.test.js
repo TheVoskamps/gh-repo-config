@@ -381,6 +381,39 @@ test("the install gate grants id-token: write on its single job only", () => {
   assert.match(gate.content, /no IAM role's trust policy/);
 });
 
+test("the install gate and the lockfile regen install pnpm with a SHA-pinned pnpm/action-setup, guarded, with no version input", () => {
+  const files = buildDesiredFiles(CTX);
+  const content = (path) => files.find((f) => f.path === path).content;
+  const gate = content(".github/workflows/dependency-install-gate.yml");
+  const rebase = content(".github/workflows/auto-rebase-prs.yml");
+
+  // The step's whole body is its name, its guard, and the pinned `uses:`:
+  // a following `with:` would carry a `version` input, which would
+  // override the repo's own `packageManager` pin.
+  const step = (guard) =>
+    new RegExp(
+      `- name: Set up pnpm\\n\\s+if: \\$\\{\\{ ${guard} == 'true' \\}\\}\\n` +
+        "\\s+uses: pnpm/action-setup@[0-9a-f]{40} # v\\S+\\n\\n",
+    );
+  assert.match(gate, step("steps\\.detect\\.outputs\\.pnpm"));
+  assert.match(rebase, step("steps\\.pnpm-present\\.outputs\\.pnpm"));
+
+  for (const wf of [gate, rebase]) {
+    assert.equal((wf.match(/uses: pnpm\/action-setup@/g) ?? []).length, 1);
+    // pnpm/action-setup's bootstrap needs the Node `Set up Node` installs.
+    assert.ok(wf.indexOf("- name: Set up Node") < wf.indexOf("- name: Set up pnpm"));
+  }
+
+  // The action's bootstrap install must not resolve through the repo's
+  // CodeArtifact registry, so it runs before the step that configures it.
+  assert.ok(
+    gate.indexOf("- name: Set up pnpm") < gate.indexOf("- name: Authenticate against CodeArtifact"),
+  );
+
+  // The regen pass no longer provisions pnpm through Corepack.
+  assert.doesNotMatch(rebase, /corepack/i);
+});
+
 test("the sweeper workflow is a payload under manual and auto, and under neither off nor a non-sweeper repo (issue #92)", () => {
   const has = (options) =>
     buildDesiredFiles(CTX, options).some((f) => f.path === SWEEPER_WORKFLOW_PATH);
