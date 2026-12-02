@@ -11,6 +11,7 @@ import {
   NAMED_DEPENDABOT_GROUPS,
   PR_AUTOMATION_CONSTANTS,
   prAutomationIdentityTokens,
+  renderCronSchedule,
   renderNamedGroupsBlock,
 } from "../dist/index.js";
 import { readAssetText } from "../dist/index.js";
@@ -591,6 +592,62 @@ test("renderPrAutomationTemplate interpolates __BOT_SLUG__ from the per-repo nam
   });
   assert.match(out, /widgets-auto-rebase\[bot\]/);
   assert.doesNotMatch(out, /__BOT_SLUG__/);
+});
+
+const DEFAULT_CRON_LINES = [
+  '    - cron: "0 15-23 * * 1-5" # weekday window, local-day hours',
+  '    - cron: "0 0-2 * * 2-6" # same window, past the UTC date line',
+  '    - cron: "0 15 * * 0,6" # weekend, Sun (0) + Sat (6)',
+];
+
+const cronLines = (text) => text.split("\n").filter((l) => /^ +- cron: /.test(l));
+
+test("auto-rebase-prs.yml's template keeps the default schedule as real cron entries", () => {
+  assert.deepEqual(cronLines(readAssetText("auto-rebase-prs.yml")), DEFAULT_CRON_LINES);
+});
+
+test("renderCronSchedule replaces the template's whole cron run with one entry per value, in order", () => {
+  const template = readAssetText("auto-rebase-prs.yml");
+  const out = renderCronSchedule(template, ["0 9 * * 1-5", "30 6 * * 0,6"]);
+  assert.deepEqual(cronLines(out), ['    - cron: "0 9 * * 1-5"', '    - cron: "30 6 * * 0,6"']);
+  // Only the entries change: the comment above them and every line
+  // around them stay, and the entries still sit right under the
+  // schedule: key's comment block, ahead of issue_comment:.
+  const rest = (text) => text.split("\n").filter((l) => !/^ +- cron: /.test(l));
+  assert.deepEqual(rest(out), rest(template));
+  assert.match(
+    out,
+    /\n {4}# [^\n]*\n {4}- cron: "0 9 \* \* 1-5"\n {4}- cron: "30 6 \* \* 0,6"\n {2}issue_comment:\n/,
+  );
+  // One value renders one entry.
+  assert.deepEqual(cronLines(renderCronSchedule(template, ["*/30 * * * *"])), [
+    '    - cron: "*/30 * * * *"',
+  ]);
+});
+
+test("renderCronSchedule rejects an empty or malformed schedule, and a template it cannot place one in", () => {
+  const template = readAssetText("auto-rebase-prs.yml");
+  assert.throws(() => renderCronSchedule(template, []), /at least one entry/);
+  for (const bad of ["0 9 * *", "0 9 * * 1-5 2026", "0  9 * * 1-5", " 0 9 * * 1-5", ""]) {
+    assert.throws(
+      () => renderCronSchedule(template, [bad]),
+      /is not five space-separated fields/,
+      JSON.stringify(bad),
+    );
+  }
+  assert.throws(
+    () => renderCronSchedule("on:\n  push:\n", ["0 9 * * *"]),
+    /0 schedule: keys, not 1/,
+  );
+  assert.throws(
+    () =>
+      renderCronSchedule('on:\n  schedule:\n    - cron: "0 1 * * *"\n  schedule:\n', ["0 9 * * *"]),
+    /2 schedule: keys, not 1/,
+  );
+  assert.throws(
+    () => renderCronSchedule("on:\n  schedule:\n    # nothing\n  push:\n", ["0 9 * * *"]),
+    /no - cron: entry follows/,
+  );
 });
 
 test("renderPrAutomationTemplate renders the per-repo default branch", () => {

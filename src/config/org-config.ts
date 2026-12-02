@@ -7,7 +7,8 @@
  * The sweep reads its path from `GH_REPO_CONFIG_FILE` and feeds the
  * parsed values into the pipeline seams that already exist
  * (`OrgRenderOptions.namedDependabotGroups`,
- * `OrgRenderOptions.prAutomationIdentity`). The resolved identity's
+ * `OrgRenderOptions.prAutomationIdentity`,
+ * `OrgRenderOptions.autoRebaseSchedule`). The resolved identity's
  * `appName` is also the slug the sweep ensures as a `protect-main`
  * bypass actor (`src/sweep.ts`), so the org's own App reaches the
  * ruleset and the rendered workflows from this one source.
@@ -34,7 +35,11 @@
  * `assets/` change carries.
  */
 import { readFile } from "node:fs/promises";
-import type { NamedDependabotGroups, PrAutomationIdentity } from "../converge/render.js";
+import {
+  CRON_EXPRESSION_PATTERN,
+  type NamedDependabotGroups,
+  type PrAutomationIdentity,
+} from "../converge/render.js";
 
 /**
  * The `sweeper-update-policy` values. Controls how the sweeper repo
@@ -86,6 +91,12 @@ export interface OrgConfig {
    */
   readonly versionPin?: string;
   readonly sweeperUpdatePolicy: SweeperUpdatePolicy;
+  /**
+   * The cron expressions every managed repo's `auto-rebase-prs.yml`
+   * runs on, in order, replacing the converger's default schedule.
+   * Absent keeps the default.
+   */
+  readonly autoRebaseSchedule?: readonly string[];
 }
 
 /**
@@ -116,6 +127,7 @@ const KNOWN_KEYS = [
   "pr-automation-identity",
   "version-pin",
   "sweeper-update-policy",
+  "auto-rebase-schedule",
 ] as const;
 
 /**
@@ -222,6 +234,21 @@ function parseVersionPin(raw: unknown): string {
   return raw;
 }
 
+function parseSchedule(raw: unknown): readonly string[] {
+  const key = "auto-rebase-schedule";
+  if (!Array.isArray(raw) || raw.length === 0) {
+    throw new Error(`org config "${key}": must be a non-empty array of cron expressions`);
+  }
+  raw.forEach((entry, i) => {
+    if (typeof entry !== "string" || !CRON_EXPRESSION_PATTERN.test(entry)) {
+      throw new Error(
+        `org config "${key}[${i}]": must be a cron expression of five space-separated fields, got ${JSON.stringify(entry)}`,
+      );
+    }
+  });
+  return [...(raw as string[])];
+}
+
 function parsePolicy(raw: unknown): SweeperUpdatePolicy {
   if (typeof raw !== "string" || !(SWEEPER_UPDATE_POLICIES as readonly string[]).includes(raw)) {
     throw new Error(
@@ -271,6 +298,9 @@ export function parseOrgConfig(
       "sweeper-update-policy" in parsed
         ? parsePolicy(parsed["sweeper-update-policy"])
         : DEFAULT_SWEEPER_UPDATE_POLICY,
+    ...("auto-rebase-schedule" in parsed
+      ? { autoRebaseSchedule: parseSchedule(parsed["auto-rebase-schedule"]) }
+      : {}),
   };
   return config;
 }

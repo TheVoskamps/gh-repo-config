@@ -211,6 +211,27 @@ entirely; `{}` renders no named groups.
 }
 ```
 
+### `auto-rebase-schedule`
+
+The `schedule:` of every managed repo's
+`.github/workflows/auto-rebase-prs.yml`, as a non-empty list of cron
+expressions in UTC, each five space-separated fields. Each scheduled run
+sweeps the repo's open PRs: it rebases those that have fallen behind,
+regenerates desynced lockfiles, and merges green Dependabot PRs. When
+set, the list replaces the converger's default schedule entirely. Absent
+means the default: hourly from 15:00 through 02:00 UTC on weekdays,
+which covers Pacific 08:00–18:00 local under both PDT and PST, and once
+at 15:00 UTC on Saturday and Sunday.
+
+```json
+{
+  "auto-rebase-schedule": ["0 13-21 * * 1-5", "0 13 * * 0,6"]
+}
+```
+
+Like every other key, a new schedule reaches an already-stamped repo
+only on the terms below.
+
 A config change reaches a repo only on a tick that converges it, and the
 sweep skips every repo whose `gh-repo-config-version` stamp is already
 at or past the running converger version. Moving the pin to a newer

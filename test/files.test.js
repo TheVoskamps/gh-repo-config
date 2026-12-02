@@ -381,6 +381,37 @@ test("the install gate grants id-token: write on its single job only", () => {
   assert.match(gate.content, /no IAM role's trust policy/);
 });
 
+test("an org auto-rebase schedule replaces auto-rebase-prs.yml's cron entries and nothing else", () => {
+  const crons = (content) => content.split("\n").filter((l) => /^ +- cron: /.test(l));
+  const byPath = (files) => Object.fromEntries(files.map((f) => [f.path, f.content]));
+  const defaults = byPath(buildDesiredFiles(CTX));
+  const custom = byPath(
+    buildDesiredFiles(CTX, { autoRebaseSchedule: ["0 9 * * 1-5", "0 12 * * 0,6"] }),
+  );
+  const rebase = ".github/workflows/auto-rebase-prs.yml";
+
+  assert.deepEqual(crons(custom[rebase]), [
+    '    - cron: "0 9 * * 1-5"',
+    '    - cron: "0 12 * * 0,6"',
+  ]);
+  assert.doesNotThrow(() => assertNoUnresolvedTokens(custom[rebase], rebase));
+  // Absent keeps the template's default entries, comments included.
+  assert.deepEqual(crons(defaults[rebase]), [
+    '    - cron: "0 15-23 * * 1-5" # weekday window, local-day hours',
+    '    - cron: "0 0-2 * * 2-6" # same window, past the UTC date line',
+    '    - cron: "0 15 * * 0,6" # weekend, Sun (0) + Sat (6)',
+  ]);
+  // Every other payload, auto-enable-automerge.yml included, is the same
+  // either way, and so is every non-cron line of auto-rebase-prs.yml.
+  assert.deepEqual(Object.keys(custom).sort(), Object.keys(defaults).sort());
+  for (const path of Object.keys(defaults)) {
+    if (path === rebase) continue;
+    assert.equal(custom[path], defaults[path], `${path} changed`);
+  }
+  const rest = (content) => content.split("\n").filter((l) => !/^ +- cron: /.test(l));
+  assert.deepEqual(rest(custom[rebase]), rest(defaults[rebase]));
+});
+
 test("the sweeper workflow is a payload under manual and auto, and under neither off nor a non-sweeper repo (issue #92)", () => {
   const has = (options) =>
     buildDesiredFiles(CTX, options).some((f) => f.path === SWEEPER_WORKFLOW_PATH);

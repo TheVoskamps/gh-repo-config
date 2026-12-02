@@ -52,6 +52,11 @@ on:
     # Dependabot PRs, and a human PR brought current merges through
     # auto-enable-automerge.yml's native auto-merge.
     #
+    # THE ENTRIES BELOW ARE THE CONVERGER'S DEFAULT. An org whose
+    # gh-repo-config.json sets `auto-rebase-schedule` gets one `- cron:`
+    # entry per value there instead, and the default's reasoning below
+    # then describes what it replaced.
+    #
     # What a tick catches: work the event-driven triggers above missed.
     # mergeStateStatus is computed lazily, so right after a push to
     # __DEFAULT_BRANCH__ a behind PR can still read UNKNOWN and be
@@ -59,10 +64,10 @@ on:
     # green with no event firing at all. A tick re-enumerates fresh
     # state and picks up whatever those runs skipped.
     #
-    # Why the entries differ: a tick does seconds of work and is billed
-    # a whole minute -- `*/20 * * * *` is 2,160 ticks per repo per
+    # Why the default's entries differ: a tick does seconds of work and is
+    # billed a whole minute -- `*/20 * * * *` is 2,160 ticks per repo per
     # month, 406 billable minutes in a measured 3.7-day window for 103
-    # minutes of real work. So the schedule ticks often where
+    # minutes of real work. So the default ticks often where
     # work is likely and seldom where it is not: hourly through Pacific
     # weekday business hours, when non-Dependabot PRs are likely, and
     # once a day on Saturday and Sunday, when only Dependabot -- which
@@ -72,9 +77,9 @@ on:
     # 15:00 is 13h; Sat 15:00 -> Sun 15:00 and Sun 15:00 -> Mon 15:00
     # are 24h each).
     #
-    # DST CHOICE (applies to the weekday window): UNION OF PDT AND PST,
-    # i.e. slight over-coverage rather than a single-offset anchor.
-    # GitHub cron is UTC-only with no timezone support, so a Pacific
+    # DST CHOICE (applies to the default's weekday window): UNION OF PDT
+    # AND PST, i.e. slight over-coverage rather than a single-offset
+    # anchor. GitHub cron is UTC-only with no timezone support, so a Pacific
     # window drifts an hour across DST and something has to give.
     # Anchoring on one offset is exact for eight months and an hour
     # wrong for four -- and wrong in the direction that clips a real

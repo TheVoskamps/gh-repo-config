@@ -62,6 +62,7 @@ import { DEFAULT_SWEEPER_UPDATE_POLICY, type SweeperUpdatePolicy } from "../conf
 import {
   assertNoUnresolvedTokens,
   renderDependabotYml,
+  renderCronSchedule,
   renderPrAutomationTemplate,
   renderTemplate,
   type OrgRenderOptions,
@@ -145,6 +146,12 @@ const RENDERED_PR_AUTOMATION_WORKFLOWS: readonly string[] = [
   "auto-enable-automerge.yml",
   "auto-rebase-prs.yml",
 ];
+
+/**
+ * The PR-automation workflow whose `schedule:` the org config's
+ * `autoRebaseSchedule` replaces (via {@link renderCronSchedule}).
+ */
+const AUTO_REBASE_WORKFLOW_ASSET = "auto-rebase-prs.yml";
 
 /**
  * The sweeper workflow's asset name (issue #92). Rendered through the
@@ -459,7 +466,11 @@ export function buildDesiredFiles(
   // extra fixed-constant + per-org App-identity substitution via
   // renderPrAutomationTemplate, not the plain three-token render.
   for (const name of RENDERED_PR_AUTOMATION_WORKFLOWS) {
-    const rendered = renderPrAutomationTemplate(readAssetText(name), ctx, options);
+    const template =
+      name === AUTO_REBASE_WORKFLOW_ASSET && options.autoRebaseSchedule !== undefined
+        ? renderCronSchedule(readAssetText(name), options.autoRebaseSchedule)
+        : readAssetText(name);
+    const rendered = renderPrAutomationTemplate(template, ctx, options);
     assertNoUnresolvedTokens(rendered, `.github/workflows/${name}`);
     files.push({
       path: `.github/workflows/${name}`,

@@ -191,6 +191,53 @@ test("an unrecognized sweeper-update-policy is a hard error", () => {
 });
 
 // ---------------------------------------------------------------------
+// parseOrgConfig — auto-rebase-schedule
+// ---------------------------------------------------------------------
+
+test("auto-rebase-schedule is accepted in order, and absent leaves it unset", () => {
+  const warnings = [];
+  const schedule = ["0 9 * * 1-5", "*/30 13-17 * * 1-5", "0 12 * * 0,6"];
+  const config = parseOrgConfig(JSON.stringify({ "auto-rebase-schedule": schedule }), (w) =>
+    warnings.push(w),
+  );
+  assert.deepEqual(config.autoRebaseSchedule, schedule);
+  assert.deepEqual(warnings, []);
+  assert.equal(parseOrgConfig("{}").autoRebaseSchedule, undefined);
+});
+
+test("a malformed auto-rebase-schedule is a hard error naming the key", () => {
+  const parse = (schedule) => parseOrgConfig(JSON.stringify({ "auto-rebase-schedule": schedule }));
+  for (const bad of ["0 9 * * 1-5", {}, null, 5, []]) {
+    assert.throws(
+      () => parse(bad),
+      /"auto-rebase-schedule": must be a non-empty array of cron expressions/,
+      JSON.stringify(bad),
+    );
+  }
+  for (const bad of [7, null, ["0 9 * * 1-5"]]) {
+    assert.throws(
+      () => parse(["0 9 * * 1-5", bad]),
+      /"auto-rebase-schedule\[1\]": must be a cron expression of five space-separated fields/,
+      JSON.stringify(bad),
+    );
+  }
+  // The error quotes the offending entry, which a RegExp would have to
+  // escape, so the match is a predicate.
+  for (const bad of ["0 9 * *", "0 9 * * 1-5 2026", "0  9 * * 1-5", "", " 0 9 * * 1-5"]) {
+    assert.throws(
+      () => parse([bad]),
+      (error) =>
+        error instanceof Error &&
+        error.message.startsWith(
+          'org config "auto-rebase-schedule[0]": must be a cron expression',
+        ) &&
+        error.message.endsWith(`, got ${JSON.stringify(bad)}`),
+      JSON.stringify(bad),
+    );
+  }
+});
+
+// ---------------------------------------------------------------------
 // parseOrgConfig — unknown keys warn, never abort
 // ---------------------------------------------------------------------
 
@@ -473,6 +520,7 @@ test("a populated config file reaches every consumer", async () => {
       "pr-automation-identity": IDENTITY_JSON,
       "version-pin": `v${CURRENT_VERSION}`,
       "sweeper-update-policy": "off",
+      "auto-rebase-schedule": ["0 9 * * 1-5", "0 12 * * 0,6"],
     }),
     (path) =>
       withFetch(api.fetchImpl, () =>
@@ -487,6 +535,14 @@ test("a populated config file reaches every consumer", async () => {
   assert.deepEqual(report.stamped, [REPO]);
   assert.equal(report.sweeperRepo, `${ORG}/sweeper`);
   assert.equal(report.sweeperUpdatePolicy, "off");
+
+  // auto-rebase-schedule reaches the rendered auto-rebase-prs.yml as its
+  // whole set of cron entries.
+  const rebaseWorkflow = api.written(".github/workflows/auto-rebase-prs.yml");
+  assert.deepEqual(
+    rebaseWorkflow.split("\n").filter((l) => /^ +- cron: /.test(l)),
+    ['    - cron: "0 9 * * 1-5"', '    - cron: "0 12 * * 0,6"'],
+  );
 
   // named-dependabot-groups reaches the rendered dependabot.yml, as a
   // full replacement of the baked registry.

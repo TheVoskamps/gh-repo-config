@@ -981,6 +981,7 @@ export async function runSweepFromEnv(env: NodeJS.ProcessEnv = process.env): Pro
       ? { namedDependabotGroups: config.namedDependabotGroups }
       : {}),
     ...(config.prAutomationIdentity ? { prAutomationIdentity: config.prAutomationIdentity } : {}),
+    ...(config.autoRebaseSchedule ? { autoRebaseSchedule: config.autoRebaseSchedule } : {}),
   };
 
   const apiBase = env.GITHUB_API_URL;

@@ -59,6 +59,64 @@ export interface OrgRenderOptions {
    * owner — an App's owner holds its private key) must supply this.
    */
   readonly prAutomationIdentity?: PrAutomationIdentity;
+  /**
+   * The org's `auto-rebase-prs.yml` schedule: one cron expression per
+   * `schedule:` entry, in order, replacing the template's own entries
+   * (see {@link renderCronSchedule}). Absent keeps the template's
+   * entries, byte-for-byte.
+   */
+  readonly autoRebaseSchedule?: readonly string[];
+}
+
+/**
+ * A cron expression as GitHub Actions takes it: five fields, each one or
+ * more non-space characters, separated by single spaces.
+ */
+export const CRON_EXPRESSION_PATTERN = /^\S+( \S+){4}$/;
+
+/**
+ * Replace a workflow template's `schedule:` entries with `schedule`.
+ *
+ * The template keeps real `- cron:` entries, its default, so it stays a
+ * valid workflow for actionlint. This finds the template's one
+ * `schedule:` key and the contiguous run of `- cron:` list items under
+ * it, passing over the comment lines above the run, and replaces that
+ * whole run with one `- cron: "<value>"` line per entry at the same
+ * indent. The default values therefore live only in the template.
+ *
+ * @throws when the template has no `schedule:` key or more than one,
+ *   when no `- cron:` item follows it, when `schedule` is empty, or
+ *   when an entry does not match {@link CRON_EXPRESSION_PATTERN}.
+ */
+export function renderCronSchedule(template: string, schedule: readonly string[]): string {
+  if (schedule.length === 0) {
+    throw new Error("Cron schedule: at least one entry is required");
+  }
+  for (const entry of schedule) {
+    if (!CRON_EXPRESSION_PATTERN.test(entry)) {
+      throw new Error(`Cron schedule: ${JSON.stringify(entry)} is not five space-separated fields`);
+    }
+  }
+  const lines = template.split("\n");
+  const keys = lines.flatMap((line, i) => (/^ *schedule:$/.test(line) ? [i] : []));
+  if (keys.length !== 1) {
+    throw new Error(`Cron schedule: the template has ${keys.length} schedule: keys, not 1`);
+  }
+  let start = keys[0] + 1;
+  while (start < lines.length && lines[start].trimStart().startsWith("#")) {
+    start++;
+  }
+  const item = /^( +)- cron: /.exec(lines[start] ?? "");
+  if (item === null) {
+    throw new Error("Cron schedule: no - cron: entry follows the template's schedule: key");
+  }
+  const indent = item[1];
+  let end = start;
+  while (end < lines.length && lines[end].startsWith(`${indent}- cron: `)) {
+    end++;
+  }
+  const entries = schedule.map((entry) => `${indent}- cron: ${JSON.stringify(entry)}`);
+  return [...lines.slice(0, start), ...entries, ...lines.slice(end)].join("\n");
 }
 
 /**
