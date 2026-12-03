@@ -55,6 +55,15 @@ version, or export shape is verified after
 Every claim the diff adds about a package's export shape is settled by
 running `node --input-type=module -e "import …"` against it.
 
+### A permission-gate claim is settled by the endpoint's REST reference page
+
+Every claim the diff adds that GitHub gates an endpoint on a permission
+stands only when that endpoint's own REST reference page, fetched and
+read, states the mapping. Many pages state only the classic-token scope
+and the account role required. Where the page states no mapping, the
+sentence says what the page does say and which of this repo's calls need
+the permission, and leaves the mapping unasserted.
+
 ### A downgraded hedge is propagated repo-wide
 
 When a commit on the branch downgrades a claim about external behaviour

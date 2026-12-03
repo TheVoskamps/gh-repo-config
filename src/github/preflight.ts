@@ -34,7 +34,9 @@ export interface ConvergerPermission {
 
 /**
  * Every permission an endpoint called from `src/github/*.ts` requires,
- * at the highest level any of those endpoints requires it.
+ * at the highest level any of those endpoints requires it. The calls
+ * listed above each entry are this map's own attribution, not a citation
+ * of GitHub's REST reference pages.
  */
 export const CONVERGER_REQUIRED_PERMISSIONS: Readonly<Record<string, ConvergerPermission>> = {
   // GET /repos/{o}/{r}, GET …/rules/branches/{b}, GET …/rulesets.

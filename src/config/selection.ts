@@ -12,7 +12,7 @@
  * #68). Its per-repo value and its schema `default_value` speak the same
  * vocabulary and carry the same meaning — the repo's state — so the
  * org-level value read-through is a plain fallback rather than a
- * translation between two vocabularies. See `docs/repo-selection.md`.
+ * translation between two vocabularies.
  */
 
 /**
@@ -33,7 +33,7 @@ export type SelectionMode = "opt-in" | "opt-out" | "unset";
  * vocabulary, with the opposite sense: that property named the org's
  * *regime*, so its `opt-in` ("repos must opt in") is this type's
  * `opt-out`, and its `opt-out` is this type's `opt-in`. A mapping ported
- * from that property inverts — see `docs/repo-selection.md`.
+ * from that property inverts.
  */
 export type DefaultMode = "opt-in" | "opt-out";
 
