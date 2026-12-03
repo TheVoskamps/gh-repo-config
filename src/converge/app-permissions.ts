@@ -88,7 +88,9 @@ export const PR_AUTOMATION_REQUIRED_PERMISSIONS: Readonly<Record<string, "read" 
 
 /**
  * Throw unless the PR-automation App is installed on the org with every
- * permission in {@link PR_AUTOMATION_REQUIRED_PERMISSIONS}.
+ * permission in {@link PR_AUTOMATION_REQUIRED_PERMISSIONS}. It sees org
+ * installations only, so an App installed on a selected repository set
+ * that omits a managed repo passes.
  *
  * @param installations the org's installations, keyed by App slug.
  * @param org the org being swept.

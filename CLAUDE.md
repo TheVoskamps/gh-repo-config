@@ -34,17 +34,11 @@ fanned-out workflows need. That preflight is
 ## Index
 
 - `docs/rules/workflows-and-payloads.md` — read before editing a file
-  under `assets/` or `.github/workflows/`. Kernel: the file under
-  `assets/` is the payload, and this repo's own rendered copy of it
-  under `.github/` is sweep output that is never hand-edited.
+  under `assets/`, `.github/workflows/` or `template/`, or acting on the
+  sweeper template repo. Kernel: the file under `assets/` is the
+  payload, and this repo's own rendered copy of it under `.github/` is
+  sweep output that is never hand-edited.
 - `docs/rules/converger-source.md` — read before editing a file under
   `src/`, `bin/`, or `test/`. Kernel: a sweeper-repo converger PR is
   held for a human by two locks, its draft state and the merge pass's
   `humanApprovalPaths`, and both stay.
-- `docs/repo-selection.md` — read before changing which repos the sweep
-  treats as managed, or when provisioning the org custom properties.
-- `docs/codeartifact-auth.md` — read before changing the
-  `codeartifact-auth` payload, or when provisioning CodeArtifact access
-  for a managed repo.
-- `docs/github-app-converger.md` — read before changing the converger
-  App's permissions or the secrets its token mint reads.

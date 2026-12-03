@@ -23,10 +23,7 @@ step's `node` output guards the auth step). Do not set
 `CODEARTIFACT_ROLE` to a pypi endpoint and expect it to work.
 
 Everything below is provisioned by an operator in the target AWS account
-and in GitHub. None of it is built by this repo, in the same way the
-org custom properties the sweep requires (`gh-repo-config-mode`,
-`gh-repo-config-version`) are an operator-provisioning step — see
-`docs/repo-selection.md`.
+and in GitHub. None of it is built by this repo.
 
 ## 1. The GitHub OIDC identity provider
 
@@ -126,12 +123,8 @@ role.
 That matters because the rendered `dependency-install-gate.yml` grants
 `id-token: write` on its single `install-gate-required` job for
 **every** managed repo, including repos that do not use CodeArtifact.
-`permissions:` is static YAML and cannot be made conditional, and
-converge-time detection was rejected: the converger reads the *default
-branch* while the gate runs against *PR head*, and the gate is a
-required check, so a repo that adopted CodeArtifact between sweeps
-would have every PR blocked until the next scheduled run. The grant is
-therefore latent everywhere, and the trust policy is the control that
+`permissions:` is static YAML and cannot be made conditional, so the
+grant is latent everywhere, and the trust policy is the control that
 keeps it inert.
 
 Adding a consuming repo is an edit to this list **and** an edit to the
@@ -213,41 +206,6 @@ job-scoped and reached by environment variable:
 `$RUNNER_TEMP` is created and wiped per job, so the token cannot be
 committed and does not outlive the run. You do **not** need to add
 `.npmrc` to the repo's `.gitignore` for this action's sake.
-
-### Why not the repo-root `.npmrc`
-
-Because installs do not run from the repo root. `npm` resolves a project
-`.npmrc` relative to the **nearest package directory** and never walks up
-to the git root; `pnpm` walks up only as far as a covering
-`pnpm-workspace.yaml`. The install gate discovers lockfiles at any depth
-and installs with the working directory set to **each lockfile's own
-directory** — and a lockfile below the repo root exists precisely when no
-workspace root covers it, since a workspace consolidates to a single
-lockfile at its own root.
-
-So a repo-root file would be invisible to exactly the installs that need
-it. That is not an exotic shape: a Python or Go service at the repo root
-with `frontend/` carrying the only JS manifest, an `infra/` CDK app kept
-deliberately independent of the app, per-function Lambda manifests that
-each deploy in isolation. All are legitimate, and none may be left with a
-permanently red required check.
-
-Job-scoped storage reached by environment variable is the only shape
-where the action does not have to know or guess which directory the
-installer will `cd` into. It is also symmetric with how yarn Berry was
-already handled.
-
-`$HOME/.npmrc` was considered and rejected for the same class of reason
-the working tree was: on a machine running more than one repo it pools
-every repo's token into one file that any repo's install reads — a
-cross-boundary credential hole, and the opposite of the
-endpoint-as-allowlist property this design rests on.
-
-A yarn file was rejected on every available path — the project
-`.yarnrc.yml` is tracked (token-commit risk), a home-level file is not
-repo-local and depends on runner directory layout, and
-`YARN_RC_FILENAME` overrides the filename rather than the path, so a
-subdirectory is never consulted.
 
 ### Coexisting with other registries
 

@@ -6,9 +6,8 @@ levels of the decision: a repo's own value, and — in the same property's
 schema — the `default_value` every repo without a value of its own falls
 back to.
 
-The other selection-adjacent property, `gh-repo-config-version`, is the
-per-repo applied-release stamp and is unrelated to this decision. It is
-unchanged.
+The other property the sweep uses, `gh-repo-config-version`, is the
+per-repo applied-release stamp and takes no part in this decision.
 
 ## Provisioning contract
 
@@ -26,16 +25,9 @@ an optional property:
 422 Validation failed: Default value must be empty
 ```
 
-That 422 is why the org-level value could not simply live on the
-optional per-repo property, and why the two levels were once split
-across two properties speaking two different vocabularies. Making the
-property required is GitHub's own mechanism for "org value, repo
-override, absent reads through", and it costs the effective value
-becoming visible on every repo's custom-properties surface. That cost is
-a display of an inherited value, not a value written onto the repo, and
-it is cosmetic and accepted — GitHub recomputes the inheritance whenever
-the default changes, which "Truth table" below documents and shows how
-to re-check.
+A required property shows its effective value on every repo's
+custom-properties surface. That is a display of the inherited default,
+not a value written onto the repo.
 
 ## Truth table
 
@@ -49,7 +41,7 @@ means managed; `opt-out` means not managed.
 | unset / unrecognized | `opt-in`               | yes      |
 | unset / unrecognized | `opt-out`              | no       |
 
-Fail-safe collapses feed that table, each biased toward "don't touch":
+Fail-safe collapses feed that table:
 
 - A repo value that is not exactly `opt-in` or `opt-out` — missing,
   empty, or a typo — normalizes to unset, and then follows the default.
@@ -59,187 +51,65 @@ Fail-safe collapses feed that table, each biased toward "don't touch":
 Read-through is implemented in the sweep's own code, not assumed of the
 API: the sweep reads the schema's `default_value` once per tick and each
 repo's own value through the bulk values read, then applies the table.
-That makes a resolution at a fixed default indifferent to how the API
-renders an inheriting repo — a repo whose read returns the default
-resolves exactly as an unset repo does, since both arms of the table
-agree there.
+A repo whose read returns the inherited default therefore resolves
+exactly as an unset repo does, since both arms of the table agree there.
 
-A *change* of default, which the runbook's step-8 flip is, would not be
-indifferent, so it was measured rather than assumed. GitHub
-**recomputes** inheritance when a property's `default_value` changes: it
-never writes the outgoing default onto repos as an explicit value. A
-repo's own explicit value is stored independently of the default and
-survives a change of default in either direction.
+## What the sweep reports and exits on
 
-That was established on the TheVoskamps org on 2026-08-20 with a
-throwaway `x-materialization-probe` property (`single_select`, allowed
-values `alpha` / `beta`, deleted afterwards). Re-run it against your own
-org rather than trusting this paragraph — read the resulting per-repo
-values with the same listing the runbook's step 1 uses, substituting the
-probe's name:
+Every sweep, a dry run included, logs a header line naming the default
+it resolved and where that default came from, then one line per repo
+with its decision and the reason:
 
-```bash
-# a. Define the probe: required, default alpha. Every repo in the org
-#    (36 at the time) then reads alpha.
-gh api -X PUT /orgs/<org>/properties/schema/x-materialization-probe \
-  -f value_type=single_select \
-  -F required=true \
-  -f default_value=alpha \
-  -f "allowed_values[]=alpha" \
-  -f "allowed_values[]=beta"
-
-# b. Change ONLY the default. Every repo now reads beta, so the outgoing
-#    default was never written onto them.
-gh api -X PUT /orgs/<org>/properties/schema/x-materialization-probe \
-  -f value_type=single_select \
-  -F required=true \
-  -f default_value=beta \
-  -f "allowed_values[]=alpha" \
-  -f "allowed_values[]=beta"
-
-# c. Put the default back to alpha, flag ONE repo explicitly alpha, then
-#    change the default to beta. That repo keeps alpha while every other
-#    repo reads beta, so an explicit value is stored independently of the
-#    default and survives a change of it.
-gh api -X PUT /orgs/<org>/properties/schema/x-materialization-probe \
-  -f value_type=single_select \
-  -F required=true \
-  -f default_value=alpha \
-  -f "allowed_values[]=alpha" \
-  -f "allowed_values[]=beta"
-gh api -X PATCH /orgs/<org>/properties/values \
-  -f "repository_names[]=<repo>" \
-  -f "properties[][property_name]=x-materialization-probe" \
-  -f "properties[][value]=alpha"
-gh api -X PUT /orgs/<org>/properties/schema/x-materialization-probe \
-  -f value_type=single_select \
-  -F required=true \
-  -f default_value=beta \
-  -f "allowed_values[]=alpha" \
-  -f "allowed_values[]=beta"
-
-# d. Read the values back after each step above
-gh api /orgs/<org>/properties/values --paginate \
-  --jq '.[] | [.repository_name, (.properties[] | select(.property_name == "x-materialization-probe") | .value // "(unset)")] | @tsv'
-
-# e. Delete the probe
-gh api -X DELETE /orgs/<org>/properties/schema/x-materialization-probe
+```text
+Sweep of <org>: version=<version>, default=opt-out (gh-repo-config-mode default_value="opt-out"), <n> repo(s)
+  <repo>: skip-unmanaged — not managed (mode=unset, default=opt-out)
+  <repo>: converge — managed, stamp (unset) behind <version>
 ```
 
-Two things follow for the runbook. Step 8's flip converts every repo
-still unset, exactly as written, so the ordinary step order 3 → 7 → 8
-is correct and needs no intermediate value-clearing pass. And step 7's
-per-repo `opt-out` flagging is durable across that flip: those values
-are explicit, so the step-8 default change leaves them alone and their
-repos stay unmanaged.
+A repo's decision is `skip-unmanaged`, `skip-current` for a managed repo
+already stamped at the running version, or `converge`.
 
-## Semantic inversion from the retired vocabulary
+What the header's parenthesis reports, and what the run exits with:
 
-Selection used to read two properties: the per-repo mode spoke
-`process` / `ignore`, and a separate org-level property spoke `opt-in` /
-`opt-out` naming the org's **regime** rather than a repo's state. The
-new vocabulary reuses those two tokens with the opposite sense:
-
-| Retired org-level value | Meaning                    | Equivalent `default_value` |
-| ----------------------- | -------------------------- | -------------------------- |
-| `opt-in`                | unset repos are unmanaged  | `opt-out`                  |
-| `opt-out`               | unset repos are managed    | `opt-in`                   |
-
-A mapping ported mechanically from the old property inverts. The
-per-repo tokens changed outright: `process` became `opt-in` and `ignore`
-became `opt-out`, and neither retired token is recognized any more — a
-repo still carrying `process` reads as unset and follows the default.
-
-## Provenance: what the sweep reports and exits on
-
-The sweep reads the `gh-repo-config-mode` schema and reports where the
-default came from:
-
-- **`default_value` present** — the sweep summary header names the
-  declared default, and the tick exits zero (absent other failures).
-- **Property defined with no `default_value`, or not defined at all** —
-  the tick still runs fail-safe (nothing managed by default) and the CLI
-  exits non-zero with a message naming the property and this contract.
-
-"Defined with no value" used to be the legitimate steady state, forced
-by the 422 on an optional property. Under the required-with-default
-contract it can only mean provisioning drift, so it fails exactly like
-"not defined".
+- **`default_value="<value>"`** — the schema carries a default. The
+  value is printed as GitHub returned it, so a default that is neither
+  `opt-in` nor `opt-out` shows here while `default=` reads `opt-out`.
+  The run exits zero, absent other failures.
+- **`defined with no default_value, fail-safe fallback`** or
+  **`NOT DEFINED on the org, fail-safe fallback`** — the property is not
+  provisioned as the contract above requires. The tick still runs in
+  full under the `opt-out` fallback, then prints
+  `Sweep control plane not provisioned: …`, naming the property and its
+  state, and exits non-zero.
 
 The loud failure exists because the fail-safe collapse is otherwise
-indistinguishable from a correctly-configured org with nobody opted in.
+indistinguishable from a correctly configured org with nobody opted in.
 That ambiguity once masked a real outage: the selection properties did
 not exist on the org at all, and every scheduled tick reported all repos
 unmanaged.
 
-## Operator runbook
+## Flip the org default
 
-Ordering: merge the code change first, then run the migration
-immediately. A scheduled tick that lands between merge and migration
-fails loudly (the new code finds `gh-repo-config-mode` without a
-`default_value`) and manages nothing — that is the provenance contract
-working, not a regression.
+An org provisioned with `default_value: opt-out` manages only the repos
+flagged `opt-in`. Flipping the default to `opt-in` manages every repo
+without a value of its own, so the repos that must stay unmanaged are
+flagged first. No code change is involved.
 
 ```bash
 ORG=<your-org>
 
-# 1. Current per-repo state (audit input; re-run after migration to check)
+# Each repo's current value: the audit input for the flagging below, and
+# after the flip the first half of the confirming check.
 gh api /orgs/$ORG/properties/values --paginate \
   --jq '.[] | [.repository_name, (.properties[] | select(.property_name == "gh-repo-config-mode") | .value // "(unset)")] | @tsv'
 
-# 2. Clear the two live old-vocabulary values: convergence-test holds
-#    "process" and gh-repo-config-sweeper-template holds "ignore", set so
-#    the template repo stays unmanaged under every org default. The
-#    allowed-values change in step 3 conflicts with either.
-gh api -X PATCH /orgs/$ORG/properties/values \
-  -f "repository_names[]=convergence-test" \
-  -f "repository_names[]=gh-repo-config-sweeper-template" \
-  -f "properties[][property_name]=gh-repo-config-mode" \
-  -F "properties[][value]=null"
-
-# 3. Redefine the property: required, new vocabulary, default preserving
-#    today's behavior (nothing managed unless a repo opts in)
-gh api -X PUT /orgs/$ORG/properties/schema/gh-repo-config-mode \
-  -f value_type=single_select \
-  -F required=true \
-  -f default_value=opt-out \
-  -f "allowed_values[]=opt-in" \
-  -f "allowed_values[]=opt-out"
-
-# 4. Re-flag both repos under the new vocabulary: the canary opt-in, the
-#    template repo opt-out
-gh api -X PATCH /orgs/$ORG/properties/values \
-  -f "repository_names[]=convergence-test" \
-  -f "properties[][property_name]=gh-repo-config-mode" \
-  -f "properties[][value]=opt-in"
-gh api -X PATCH /orgs/$ORG/properties/values \
-  -f "repository_names[]=gh-repo-config-sweeper-template" \
-  -f "properties[][property_name]=gh-repo-config-mode" \
-  -f "properties[][value]=opt-out"
-
-# 5. Retire the org-default property
-gh api -X DELETE /orgs/$ORG/properties/schema/gh-repo-config-default
-
-# 6. Dry-run tick: the summary header must name the declared default
-#    (opt-out) and convergence-test must be the only converge candidate.
-#    The sweep runs on the org's sweeper repo, never on this one.
-gh workflow run sweep.yml --repo "$ORG/gh-repo-config-sweeper" -f dry-run=true
-```
-
-Steady-state flip, whenever the operator is ready (no code change
-involved):
-
-```bash
-ORG=<your-org>
-
-# 7. Flag every repo that must stay unmanaged (repeat per repo, using
-#    the step-1 listing as the audit input)
+# Flag every repo that must stay unmanaged. Repeat per repo.
 gh api -X PATCH /orgs/$ORG/properties/values \
   -f "repository_names[]=<repo>" \
   -f "properties[][property_name]=gh-repo-config-mode" \
   -f "properties[][value]=opt-out"
 
-# 8. Flip the org default: unset repos are now managed
+# Flip the default.
 gh api -X PUT /orgs/$ORG/properties/schema/gh-repo-config-mode \
   -f value_type=single_select \
   -F required=true \
@@ -247,26 +117,25 @@ gh api -X PUT /orgs/$ORG/properties/schema/gh-repo-config-mode \
   -f "allowed_values[]=opt-in" \
   -f "allowed_values[]=opt-out"
 
-# 9. Dry-run again; review each repo's "would change" lines, then let
-#    the next scheduled tick run (or dispatch with dry-run=false)
+# Dry run: the second half of the confirming check. The sweep runs on
+# the org's sweeper repo.
 gh workflow run sweep.yml --repo "$ORG/gh-repo-config-sweeper" -f dry-run=true
 ```
 
-Flip verification: the summary header names `opt-in` as the declared
-default, and repos previously reported `skip-unmanaged` appear as
-converge candidates. A run whose header still names `opt-out` — or
-reports the property undefined or valueless — is a failed flip, not a
-quiet success. Repos that stay `skip-unmanaged` under an `opt-in` header
-are the ones step 7 flagged `opt-out`, which is the flip working.
+Confirm the flagged repos stayed out by re-running the listing and
+reading the dry run's log:
 
-## Where this lives in the code
+- In the listing, every flagged repo still reads `opt-out`.
+- The dry run's header reads
+  `default=opt-in (gh-repo-config-mode default_value="opt-in")`. A header
+  still naming `opt-out`, or reporting the property undefined or without
+  a default, is a failed flip.
+- In the dry run, every flagged repo logs
+  `skip-unmanaged — not managed (mode=opt-out)`, and the repos that had
+  no value of their own no longer log `skip-unmanaged`.
 
-- `src/config/selection.ts` — `SelectionMode`, `DefaultMode`,
-  `normalizeMode`, `normalizeDefaultMode`, `resolveManaged` (the truth
-  table).
-- `src/github/properties.ts` — `readDefaultMode`, which reads the
-  schema's `default_value` and reports its provenance.
-- `src/stamp/decide.ts` — selection combined with the version-skip.
-- `src/sweep.ts` — the header line and
-  `describeDefaultModeProvenanceFailure`, the CLI's non-zero-exit
-  decision.
+A flagged repo that reads anything but `opt-out`, or that the dry run
+logs as `converge` or `skip-current`, is managed: flag it again and
+repeat the check. Then review each converging repo's `would change`
+line, and let the next scheduled tick run or dispatch the workflow
+without `dry-run`.

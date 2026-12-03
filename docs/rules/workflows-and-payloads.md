@@ -9,6 +9,21 @@ goes into `assets/`. A workflow with no `assets/` counterpart is
 repo-own and hand-maintained here. A repo-own script goes under
 `scripts/`, never `.github/scripts/`.
 
+## `template/` holds only what every adopter's sweeper repo carries
+
+`release.yml` publishes `template/` as the whole tree of
+`TheVoskamps/gh-repo-config-sweeper-template`, and each adopting org's
+sweeper repo is a copy of that tree that later merges it again. So
+`template/` gains no workflow, `dependabot.yml`, `CODEOWNERS`, community
+file, or protection file, and never tracks `gh-repo-config.json`, which
+is the adopter's own.
+
+## The template repo takes no commit but the publish
+
+A change to the template repo's content is made under `template/` here.
+Nothing is pushed there by hand, and no skill that commits into the repo
+it runs on, `/github-setup:gh-repo-setup-public` included, is run on it.
+
 ## This repo is never named as a sweeper repo
 
 `assets/sweeper-sweep.yml` renders to `.github/workflows/sweep.yml` only
