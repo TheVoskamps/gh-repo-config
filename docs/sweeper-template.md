@@ -135,7 +135,7 @@ failed first run rather than a half-converged org.
 The converger App, with **Custom** permissions `Administration: write`,
 `Contents: write`, `Pull requests: write`, `Workflows: write`,
 `Checks: read`, `Commit statuses: read`, `Code scanning alerts: write`,
-`Organization administration: write`,
+`Organization administration: read`,
 `Organization custom properties: write`, `Metadata: read`:
 
 ```text
