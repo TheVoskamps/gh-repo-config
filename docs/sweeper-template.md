@@ -24,140 +24,64 @@ The template repo is never itself a sweeper repo: TheVoskamps adopts it
 into a private repo like any other org, so the pin and the update
 policy of the org that publishes the template stay private.
 
-## Set up the template repo
+## Constraints on the template repo
 
-Run once, as a TheVoskamps owner. The repo starts empty; the first
-release after this procedure fills it.
+These hold for `TheVoskamps/gh-repo-config-sweeper-template` as long as
+it is published. The key, the rulesets and the property value are the
+repo's own, and an adopter's copy inherits none of them.
+
+### It is publish output nobody edits by hand
 
 Every file the template repo carries lands in each adopter's copy, so it
-holds `template/`'s content and nothing else: no `CODEOWNERS`, no
-community files, no workflows, no `dependabot.yml`, and no protection
-files. Everything below is a setting, a key or a ruleset, which an
-adopter's copy does not inherit. Do not run
-`/github-setup:gh-repo-setup-public`, or any other skill that commits
-into the repo it runs on.
+holds `template/`'s content and nothing else. A change to that content
+is made under `template/` in this repo and reaches the template repo
+with the next release. Nothing else is committed or pushed to it.
 
-1. Create the repo, public with the template flag on, so any org can
-   create from it and fetch it:
+### The publish key is its only deploy key
 
-   ```bash
-   gh repo create TheVoskamps/gh-repo-config-sweeper-template --public \
-     --description "Template for an org's private gh-repo-config sweeper repo"
-   gh api -X PATCH /repos/TheVoskamps/gh-repo-config-sweeper-template -F is_template=true
-   ```
+`release.yml` pushes with a write deploy key whose private half is the
+`TEMPLATE_DEPLOY_KEY` Actions secret of `TheVoskamps/gh-repo-config`.
+No second deploy key is added. The `publish-only` ruleset bypasses for
+the `DeployKey` actor type, which covers every deploy key on the repo,
+so a second key would share the publish key's write path. GitHub's REST
+reference for "Create a repository ruleset" states this of a bypass
+actor's `actor_id`: "Required for `Integration`, `RepositoryRole`,
+`Team`, and `User` actor types. ... If `actor_type` is `DeployKey`, this
+should be null." A deploy-key bypass names no key, so it names them all.
 
-2. Set its posture. Issues stay on: an adopter reports a problem where
-   they find it, and an owner transfers the issue to
-   `TheVoskamps/gh-repo-config`. Forking stays on, since a public repo
-   cannot disable it; the repo takes no PRs, and the rulesets below
-   block every push but the deploy key's. Actions are disabled, since
-   nothing in the repo runs. Secret scanning and push protection are on:
+### Two rulesets guard the default branch
 
-   ```bash
-   gh repo edit TheVoskamps/gh-repo-config-sweeper-template --enable-issues
-   gh api -X PUT /repos/TheVoskamps/gh-repo-config-sweeper-template/actions/permissions \
-     -F enabled=false
-   gh api -X PATCH /repos/TheVoskamps/gh-repo-config-sweeper-template \
-     -f 'security_and_analysis[secret_scanning][status]=enabled' \
-     -f 'security_and_analysis[secret_scanning_push_protection][status]=enabled'
-   ```
+A bypass actor skips every rule in its ruleset, and the rules of all
+rulesets on a branch aggregate, so the split is what lets the deploy key
+create and update `main` but never delete or rewrite it:
 
-3. Give `release.yml` its deploy key. Generate the pair, add the public
-   half to the template repo with write access, store the private half
-   as the `TEMPLATE_DEPLOY_KEY` Actions secret of
-   `TheVoskamps/gh-repo-config`, and delete both local files:
+- `publish-only` blocks creation and update of the branch for everyone
+  but a deploy key, its one bypass actor.
+- `protect-history` blocks deletion and non-fast-forward pushes for
+  everyone, the deploy key included: it has no bypass actor.
+  `release.yml` never force-pushes, so each publish is a fast-forward of
+  the previous one, and this ruleset turns anything else into a failed
+  job rather than rewritten history consumers have merged.
 
-   ```bash
-   ssh-keygen -t ed25519 -N '' -f template-deploy-key \
-     -C 'TheVoskamps/gh-repo-config release.yml: template/ -> TheVoskamps/gh-repo-config-sweeper-template'
-   gh repo deploy-key add template-deploy-key.pub \
-     --repo TheVoskamps/gh-repo-config-sweeper-template \
-     --allow-write --title 'gh-repo-config release.yml template/ publish'
-   gh secret set TEMPLATE_DEPLOY_KEY --repo TheVoskamps/gh-repo-config < template-deploy-key
-   rm template-deploy-key template-deploy-key.pub
-   ```
+The rules of both apply to `main` when this lists `creation`, `update`,
+`deletion` and `non_fast_forward`:
 
-   The publish key stays the template repo's only deploy key. The
-   `publish-only` ruleset below bypasses for the `DeployKey` actor type,
-   which covers every deploy key on the repo, so a second key would
-   share the publish key's write path. GitHub's REST reference for
-   "Create a repository ruleset" states this of a bypass actor's
-   `actor_id`: "Required for `Integration`, `RepositoryRole`, `Team`,
-   and `User` actor types. ... If `actor_type` is `DeployKey`, this
-   should be null." A deploy-key bypass names no key, so it names them
-   all.
+```bash
+gh api repos/TheVoskamps/gh-repo-config-sweeper-template/rules/branches/main
+```
 
-4. Add two rulesets on the default branch. A bypass actor skips every
-   rule in its ruleset, and the rules of all rulesets on a branch
-   aggregate, so the split is what lets the deploy key create and update
-   `main` but never delete or rewrite it.
+### It stays `opt-out`
 
-   `publish-only` blocks creation and update of the branch for everyone
-   but a deploy key:
+The repo keeps the value `opt-out` in the org custom property
+`gh-repo-config-mode`, whatever the org default, so TheVoskamps' own
+sweep never manages it:
 
-   ```bash
-   gh api -X POST /repos/TheVoskamps/gh-repo-config-sweeper-template/rulesets --input - <<'EOF'
-   {
-     "name": "publish-only",
-     "target": "branch",
-     "enforcement": "active",
-     "conditions": { "ref_name": { "include": ["~DEFAULT_BRANCH"], "exclude": [] } },
-     "bypass_actors": [
-       { "actor_id": null, "actor_type": "DeployKey", "bypass_mode": "always" }
-     ],
-     "rules": [
-       { "type": "creation" },
-       { "type": "update" }
-     ]
-   }
-   EOF
-   ```
-
-   `protect-history` blocks deletion and force-push for everyone, the
-   deploy key included. `release.yml` never force-pushes: each publish
-   is a fast-forward of the previous one, and this ruleset turns
-   anything else into a failed job rather than rewritten history
-   consumers have merged:
-
-   ```bash
-   gh api -X POST /repos/TheVoskamps/gh-repo-config-sweeper-template/rulesets --input - <<'EOF'
-   {
-     "name": "protect-history",
-     "target": "branch",
-     "enforcement": "active",
-     "conditions": { "ref_name": { "include": ["~DEFAULT_BRANCH"], "exclude": [] } },
-     "bypass_actors": [],
-     "rules": [
-       { "type": "deletion" },
-       { "type": "non_fast_forward" }
-     ]
-   }
-   EOF
-   ```
-
-   Check that the rules of both rulesets apply to `main`:
-
-   ```bash
-   gh api repos/TheVoskamps/gh-repo-config-sweeper-template/rules/branches/main
-   ```
-
-5. Flag the repo `opt-out` in the org custom property
-   `gh-repo-config-mode`, so TheVoskamps' own sweep never manages it:
-
-   ```bash
-   gh api -X PATCH /orgs/TheVoskamps/properties/values \
-     -f "repository_names[]=gh-repo-config-sweeper-template" \
-     -f "properties[][property_name]=gh-repo-config-mode" \
-     -f "properties[][value]=opt-out"
-   ```
-
-6. Check that nobody but the repo's intended maintainers holds write
-   access or above:
-
-   ```bash
-   gh api /repos/TheVoskamps/gh-repo-config-sweeper-template/collaborators \
-     --jq '.[] | {login, role_name}'
-   ```
+```bash
+gh api -X PATCH /orgs/TheVoskamps/properties/values \
+  -f "repository_names[]=gh-repo-config-sweeper-template" \
+  -f "properties[][property_name]=gh-repo-config-mode" \
+  -f "properties[][value]=opt-out"
+```
 
 ## Adopt the template in an org
 
@@ -219,9 +143,8 @@ The converger App, with **Custom** permissions `Administration: write`,
 ```
 
 The PR-automation App, with **Custom** permissions `Contents: write`,
-`Pull requests: write`, `Issues: write`, `Workflows: write`,
-`Actions: read`, `Checks: read`, `Commit statuses: read`,
-`Metadata: read`:
+`Pull requests: write`, `Issues: write`, `Actions: read`,
+`Checks: read`, `Commit statuses: read`, `Metadata: read`:
 
 ```text
 /github-setup:gh-create-app --scope=org --owner=acme --app-name=acme-pr-automations --permissions=custom --secret-scope=organization --app-id-secret=AUTOMERGE_APP_CLIENT_ID --app-key-secret=AUTOMERGE_APP_PRIVATE_KEY --metadata-path=docs/github-app-pr-automation.md
@@ -259,6 +182,25 @@ git add gh-repo-config.json docs/github-app-converger.md docs/github-app-pr-auto
 git commit -m "Name the org's PR-automation App and record both Apps"
 git push origin HEAD
 ```
+
+#### Reusing an existing PR-automation App
+
+An org that already has a PR-automation App reuses it rather than
+registering a second: skip the PR-automation `gh-create-app` command
+above, which leaves no `docs/github-app-pr-automation.md` to commit. The
+existing App qualifies when all of these hold:
+
+- It is installed on the org on **All repositories**, with the
+  permissions listed above.
+- `pr-automation-identity` in `gh-repo-config.json` names it:
+  `app-name` is its slug, `app-client-id-secret` and
+  `app-private-key-secret` are the names of the org secrets holding its
+  Client ID and private key, and `bot-slug` is the git identity its
+  rebase commits carry.
+- Both of those secrets exist in both org secret stores, Actions and
+  Dependabot, each visible to all repositories. Secrets that already
+  meet this need no change; otherwise set them with the PR-automation
+  `gh secret set` commands below, under the names the config gives.
 
 ### 3. Set the four org secrets
 
