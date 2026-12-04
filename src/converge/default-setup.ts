@@ -107,7 +107,7 @@ export interface StaleConfigurationsResult {
    * categories the first list shows a deletable analysis in.
    */
   readonly deleted: readonly string[];
-  /** Why the deletion did not run, or stopped before the last category. */
+  /** Why the deletion did not run, or stopped. */
   readonly skipped?: string;
   /**
    * Set when the deletion stopped on an analysis still deletable after its

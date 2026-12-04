@@ -84,6 +84,11 @@
 
 set -uo pipefail
 
+# The matchers below feed `grep -q` through a process substitution, never
+# a pipe: `grep -q` exits on its first match, a `printf` still writing
+# into the pipe then dies of SIGPIPE, and pipefail turns a match into a
+# failure (exit 141).
+
 # Discover tracked lockfiles matching $1, excluding generated/vendored
 # trees with the same exclusions as dependency-install-gate.sh, so the
 # regen touches no lockfile the gate does not replay. `git ls-files`
