@@ -584,7 +584,7 @@ test("the install gate and the lockfile regen install pnpm with a SHA-pinned pnp
     assert.ok(wf.indexOf("- name: Set up Node") < wf.indexOf("- name: Set up pnpm"));
   }
 
-  // The regen pass no longer provisions pnpm through Corepack.
+  // The regen pass gets pnpm from `Set up pnpm` alone, never Corepack.
   assert.doesNotMatch(rebase, /corepack/i);
 });
 
