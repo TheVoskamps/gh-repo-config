@@ -40,7 +40,9 @@ import {
   type DependabotRegistries,
   type NamedDependabotGroups,
   type PrAutomationIdentity,
-  renderTemplate,
+  REPO_CONTEXT_TOKENS,
+  UNRESOLVED_TOKEN_PATTERN,
+  unresolvedTokenWitness,
 } from "../converge/render.js";
 
 /**
@@ -293,16 +295,14 @@ function requireIdentityString(raw: Record<string, unknown>, key: string): strin
     );
   }
   // An identity value is spliced into the PR-automation templates before
-  // their per-repo tokens resolve, so any other `__…__` run would survive
-  // the render and fail every repo's unresolved-token assertion. The
-  // per-repo tokens are resolved to a character outside the token
-  // alphabet first, so only a run the render would leave behind remains.
-  const leftover = renderTemplate(value, { org: "-", repo: "-", defaultBranch: "-" }).match(
-    /__[A-Z0-9_]+__/g,
-  );
-  if (leftover !== null) {
+  // their per-repo tokens resolve, so a `__…__` run it renders for some
+  // repo would fail that repo's unresolved-token assertion at sweep time
+  // rather than here.
+  const witness = unresolvedTokenWitness(value);
+  if (witness !== undefined) {
+    const { ctx, tokens } = witness;
     throw new Error(
-      `org config "pr-automation-identity.${key}": must carry no __…__ placeholder but __GH_ORG__, __GH_REPO__ and __DEFAULT_BRANCH__, got ${[...new Set(leftover)].join(", ")}`,
+      `org config "pr-automation-identity.${key}": must render no ${UNRESOLVED_TOKEN_PATTERN.source} run for any org, repo and branch name, resolving only ${Object.values(REPO_CONTEXT_TOKENS).join(", ")}; for org ${JSON.stringify(ctx.org)}, repo ${JSON.stringify(ctx.repo)} and branch ${JSON.stringify(ctx.defaultBranch)} it renders ${tokens.join(", ")}`,
     );
   }
   return value;
