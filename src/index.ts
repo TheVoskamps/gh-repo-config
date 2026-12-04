@@ -106,6 +106,7 @@ export {
   renderTemplate,
   renderDependabotYml,
   renderPrAutomationTemplate,
+  renderAutoRebaseSchedule,
   assertNoUnresolvedTokens,
   renderNamedGroupsBlock,
   prAutomationIdentityTokens,

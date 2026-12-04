@@ -59,6 +59,12 @@ export interface OrgRenderOptions {
    * owner — an App's owner holds its private key) must supply this.
    */
   readonly prAutomationIdentity?: PrAutomationIdentity;
+  /**
+   * The cron entries the rendered `auto-rebase-prs.yml` schedules on, in
+   * order (see {@link renderAutoRebaseSchedule}). Absent renders the
+   * template's own default entries.
+   */
+  readonly autoRebaseSchedule?: readonly string[];
 }
 
 /**
@@ -265,6 +271,48 @@ export function renderPrAutomationTemplate(
     rendered = rendered.split(token).join(value);
   }
   return renderTemplate(rendered, ctx);
+}
+
+/**
+ * Replace the `- cron:` items under a workflow template's one
+ * `schedule:` key with one `- cron: "<entry>"` line per entry, in order,
+ * at the indent of the first item replaced. The run replaced is every
+ * contiguous `- cron:` line starting at the first one after `schedule:`,
+ * comment and blank lines between the key and that first item skipped
+ * and kept; nothing reads the default entries' values.
+ *
+ * @throws when the template has no `schedule:` key or more than one,
+ *   when no `- cron:` item follows the key, or when `schedule` is empty.
+ */
+export function renderAutoRebaseSchedule(template: string, schedule: readonly string[]): string {
+  if (schedule.length === 0) {
+    throw new Error("auto-rebase schedule: at least one cron entry is required");
+  }
+  const lines = template.split("\n");
+  const keys = lines.flatMap((line, i) => (/^\s*schedule:\s*(#.*)?$/.test(line) ? [i] : []));
+  if (keys.length !== 1) {
+    throw new Error(
+      `auto-rebase schedule: the template must carry exactly one schedule: key, found ${keys.length}`,
+    );
+  }
+  let first = keys[0] + 1;
+  while (
+    first < lines.length &&
+    (lines[first].trim() === "" || lines[first].trimStart().startsWith("#"))
+  ) {
+    first++;
+  }
+  const cronItem = /^(\s*)- cron:/;
+  const indent = cronItem.exec(lines[first] ?? "")?.[1];
+  if (indent === undefined) {
+    throw new Error("auto-rebase schedule: the template has no - cron: item under schedule:");
+  }
+  let end = first;
+  while (end < lines.length && cronItem.test(lines[end])) {
+    end++;
+  }
+  const entries = schedule.map((entry) => `${indent}- cron: ${JSON.stringify(entry)}`);
+  return [...lines.slice(0, first), ...entries, ...lines.slice(end)].join("\n");
 }
 
 /**
