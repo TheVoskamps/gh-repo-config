@@ -618,6 +618,15 @@ test("the install gate and the lockfile regen take Node from the repo's version 
   assert.equal(chosen("20.11.0\n"), "");
   assert.equal(chosen(""), "");
 
+  // A value actions/setup-node cannot resolve pins nothing, on every kind of
+  // candidate.
+  assert.equal(chosen("nodejs system\n"), "");
+  assert.equal(chosen("nodejs lts\n"), "");
+  assert.equal(chosen("nodejs ref:v1.0.2\n"), "");
+  assert.equal(chosen("node lts-hydrogen\n"), "");
+  assert.equal(chosen("node lts/*\n"), ".tool-versions");
+  assert.equal(chosen("nodejs 20.x\n"), ".tool-versions");
+
   // .nvmrc and .node-version pin Node when the first line
   // actions/setup-node's pattern matches is not a `#` comment.
   for (const file of [".nvmrc", ".node-version"]) {
@@ -636,18 +645,32 @@ test("the install gate and the lockfile regen take Node from the repo's version 
     assert.equal(pick(""), "");
     assert.equal(pick(Buffer.from([0xff, 0x32, 0x30])), "");
     assert.equal(pick(`${"2".repeat(1 << 20)}\n`), "");
+    assert.equal(pick("system\n"), "");
+    assert.equal(pick("lts\n"), "");
+    assert.equal(pick("ref:v1.0.2\n"), "");
+    assert.equal(pick("node system\n"), "");
+    assert.equal(pick(`${"2".repeat(257)}\n`), "");
+    assert.equal(pick("node\n"), file);
+    assert.equal(pick("lts/*\n"), file);
+    assert.equal(pick(">=20\n"), file);
+    assert.equal(pick("^20.11\n"), file);
+    assert.equal(pick("22-nightly\n"), file);
 
     // A JSON object or array is read as setup-node reads a package.json:
     // it pins Node through the first of volta.node, a node
     // devEngines.runtime entry, engines.node and volta.extends that is set.
-    // A JSON scalar falls back to the line rule.
+    // A JSON scalar, and text json.loads gives up on as nested too deeply,
+    // fall back to the line rule.
     const json = (manifest) => pick(JSON.stringify(manifest));
     assert.equal(pick("{}"), "");
     assert.equal(pick("{}\n"), "");
     assert.equal(pick("[]\n"), "");
     assert.equal(pick('["20"]\n'), "");
     assert.equal(pick("20\n"), file);
-    assert.equal(pick("NaN\n"), file);
+    assert.equal(pick("NaN\n"), "");
+    // Deep enough to overflow the stack of json.loads under CAP.
+    assert.equal(pick(`${"[".repeat(900000)} x\n20\n`), file);
+    assert.equal(pick(`${"[".repeat(900000)} x\nsystem\n`), "");
     assert.equal(json({ volta: { node: "20.11.0" } }), file);
     assert.equal(json({ volta: { node: 20 } }), "");
     assert.equal(json({ volta: { node: "" } }), "");
@@ -667,6 +690,12 @@ test("the install gate and the lockfile regen take Node from the repo's version 
     );
     assert.equal(json({ devEngines: { runtime: [{ name: "node", version: "20" }, null] } }), file);
     assert.equal(json({ name: "app", version: "1.0.0" }), "");
+    assert.equal(json({ volta: { node: "system" } }), "");
+    assert.equal(json({ volta: { node: "system" }, engines: { node: "20" } }), "");
+    assert.equal(json({ devEngines: { runtime: { name: "node", version: "lts" } } }), "");
+    assert.equal(json({ engines: { node: "ref:v20" } }), "");
+    assert.equal(json({ engines: { node: "^18.17 || >=20" } }), file);
+    assert.equal(json({ engines: { node: "18 - 20" } }), file);
   }
 
   // volta.extends continues the read in a file relative to the one naming
@@ -680,6 +709,14 @@ test("the install gate and the lockfile regen take Node from the repo's version 
   assert.equal(extendsTo("./sub/../package.json", { tree: { "package.json": pinned } }), ".nvmrc");
   assert.equal(extendsTo("sub/.node-version", { tree: { "sub/.node-version": "20\n" } }), ".nvmrc");
   assert.equal(extendsTo("sub/.node-version", { tree: { "sub/.node-version": "# 20\n" } }), "");
+  assert.equal(extendsTo("sub/.node-version", { tree: { "sub/.node-version": "system\n" } }), "");
+  assert.equal(
+    extendsTo("package.json", {
+      tree: { "package.json": JSON.stringify({ volta: { node: "lts" } }) },
+    }),
+    "",
+  );
+  assert.equal(extendsTo("mise.toml", { tree: { "mise.toml": '[tools]\nnode = "lts"\n' } }), "");
   assert.equal(
     extendsTo("sub/a.json", {
       tree: {
@@ -725,7 +762,8 @@ test("the install gate and the lockfile regen take Node from the repo's version 
   assert.equal(chain(9), "");
 
   // mise: `[tools] node` must be a non-empty string or a table whose
-  // `version` is one; a file that does not parse is skipped.
+  // `version` is one, holding a value actions/setup-node resolves; a file
+  // that does not parse is skipped.
   const mise = (body) => chosenFrom({ "mise.toml": body });
   assert.equal(mise('[tools]\nnode = "20"\n'), "mise.toml");
   assert.equal(mise('[tools]\r\nnode = "20"\r\n'), "mise.toml");
@@ -739,6 +777,13 @@ test("the install gate and the lockfile regen take Node from the repo's version 
   assert.equal(mise("[tools\nnode = 20\n"), "");
   assert.equal(mise(`a = ${"[".repeat(20000)}${"]".repeat(20000)}\n`), "");
   assert.equal(mise(Buffer.from([0xff, 0xfe, 0x00, 0x5b])), "");
+  assert.equal(mise('[tools]\nnode = "system"\n'), "");
+  assert.equal(mise('[tools]\nnode = "lts"\n'), "");
+  assert.equal(mise('[tools]\nnode = "ref:v20.11.0"\n'), "");
+  assert.equal(mise('[tools]\nnode = "prefix:20"\n'), "");
+  assert.equal(mise('[tools]\nnode = { version = "system" }\n'), "");
+  assert.equal(mise('[tools]\nnode = "latest"\n'), "mise.toml");
+  assert.equal(mise('[tools]\nnode = "~20.11"\n'), "mise.toml");
 
   // Candidates are taken in order, and a skipped one passes to the next.
   assert.equal(
@@ -750,6 +795,14 @@ test("the install gate and the lockfile regen take Node from the repo's version 
     ".tool-versions",
   );
   assert.equal(chosenFrom({ ".nvmrc": "22\n", ".tool-versions": "nodejs 20\n" }), ".nvmrc");
+  assert.equal(
+    chosenFrom({
+      ".nvmrc": "system\n",
+      "mise.toml": '[tools]\nnode = "lts"\n',
+      ".tool-versions": "nodejs 20\n",
+    }),
+    ".tool-versions",
+  );
   assert.equal(
     chosenFrom({ ".config/mise/config.toml": '[tools]\nnode = "20"\n' }),
     ".config/mise/config.toml",
