@@ -147,7 +147,7 @@ for (const visibility of ["private", "internal"]) {
   });
 }
 
-test("readSettings: reads the private flag and Code Security status from the repo object", async () => {
+test("readSettings: reads the visibility and Code Security status from the repo object", async () => {
   const fetch = fakeFetch([
     { match: "/vulnerability-alerts", status: 204 },
     { match: "/automated-security-fixes", body: { enabled: true, paused: false } },
@@ -155,19 +155,18 @@ test("readSettings: reads the private flag and Code Security status from the rep
       match: `/repos/${OWNER}/${REPO}`,
       body: {
         visibility: "private",
-        private: true,
         security_and_analysis: { code_security: { status: "disabled" } },
       },
     },
   ]);
   const client = new RepoSettingsClient({ token: "t", fetch });
   const settings = await client.readSettings(OWNER, REPO);
-  assert.equal(settings.private, true);
+  assert.equal(settings.visibility, "private");
   assert.equal(settings.codeSecurity, "disabled");
   assert.equal(fetch.calls.length, 3);
 });
 
-test("readSettings: a repo object with no code_security or private flag reads as undefined/false", async () => {
+test("readSettings: a repo object with no code_security or visibility reads both as undefined", async () => {
   const fetch = fakeFetch([
     { match: "/vulnerability-alerts", status: 204 },
     { match: "/automated-security-fixes", body: { enabled: true, paused: false } },
@@ -175,7 +174,7 @@ test("readSettings: a repo object with no code_security or private flag reads as
   ]);
   const client = new RepoSettingsClient({ token: "t", fetch });
   const settings = await client.readSettings(OWNER, REPO);
-  assert.equal(settings.private, false);
+  assert.equal(settings.visibility, undefined);
   assert.equal(settings.codeSecurity, undefined);
 });
 

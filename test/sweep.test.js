@@ -1389,7 +1389,6 @@ async function codeSecuritySweep({
   const settingsClient = {
     readSettings: async () => ({
       visibility: isPrivate ? "private" : "public",
-      private: isPrivate,
       privateVulnerabilityReportingEnabled: isPrivate ? undefined : true,
       codeSecurity: state.codeSecurity ? "enabled" : "disabled",
       vulnerabilityAlertsEnabled: true,

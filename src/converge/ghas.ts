@@ -43,7 +43,7 @@ export type PrivateCodeSecurity = "enable" | "leave-as-is";
 /** Full result of converging one repo's GHAS + merge-button settings. */
 export interface GhasConvergeResult {
   readonly results: readonly SettingResult[];
-  /** The repo object's `private` flag, `true` for an internal repo too. */
+  /** `true` when the repo's visibility is `private` or `internal`. */
   readonly privateRepo: boolean;
   /**
    * `true` when the repo's property is `enable` and Code Security is on:
@@ -53,12 +53,12 @@ export interface GhasConvergeResult {
   readonly codeSecurityEnabled: boolean;
   /**
    * `true` when every setting was already-converged — i.e. no
-   * drift-correcting write was needed. The push-protection-bypass
-   * enablement is the one exception: GitHub exposes no stable per-repo
+   * drift-correcting write was needed. Three results are exempt. The
+   * push-protection-bypass enablement: GitHub exposes no stable per-repo
    * `GET` for its current state (per the issue's own constraint), so
    * that one call is always attempted best-effort on every converge
    * pass and always reports `changed` on success — its own outcome
-   * does not gate `noop`. Neither does private vulnerability reporting's
+   * does not gate `noop`. Nor does private vulnerability reporting's
    * `skipped` on a repo that is not public, where GitHub does not offer
    * it, nor Code Security's `skipped` under `leave-as-is`.
    */
@@ -96,6 +96,9 @@ export async function convergeGhasSettings(
   privateCodeSecurity: PrivateCodeSecurity = "leave-as-is",
 ): Promise<GhasConvergeResult> {
   const current = await client.readSettings(owner, repo);
+  // Both visibility-dependent arms below classify the repo from
+  // `visibility` alone; an unrecognized one is neither public nor private.
+  const privateRepo = current.visibility === "private" || current.visibility === "internal";
   const results: SettingResult[] = [];
   // Results that report a setting the repo cannot carry, or the sweep is
   // told to leave, rather than drift, so they never make a converged
@@ -146,9 +149,9 @@ export async function convergeGhasSettings(
   }
 
   // Code Security — converged on a private repo only, where it is billed
-  // per active committer, so each repo's property value decides. A public
+  // per active committer, so each repo's property value decides. Any other
   // repo gets no result for it.
-  if (current.private) {
+  if (privateRepo) {
     if (privateCodeSecurity !== "enable") {
       const skip: SettingResult = {
         setting: SETTING_NAMES.codeSecurity,
@@ -299,7 +302,7 @@ export async function convergeGhasSettings(
   )?.outcome;
   return {
     results,
-    privateRepo: current.private,
+    privateRepo,
     codeSecurityEnabled:
       codeSecurityOutcome === "already-converged" || (codeSecurityOutcome === "changed" && !dryRun),
     noop: noopEligible.every((r) => r.outcome === "already-converged"),

@@ -46,8 +46,6 @@ export type RepoVisibility = "public" | "private" | "internal";
 export interface RepoSecuritySettings {
   /** `undefined` when the repo object carries no recognized visibility. */
   readonly visibility: RepoVisibility | undefined;
-  /** The repo object's `private` flag, `true` for an internal repo too. */
-  readonly private: boolean;
   /**
    * Private vulnerability reporting's state on a public repo, or
    * `undefined` on any other visibility, where it is never read.
@@ -71,7 +69,6 @@ interface RawSecurityAndAnalysisEntry {
 
 interface RawRepo {
   readonly visibility?: string;
-  readonly private?: boolean;
   readonly security_and_analysis?: {
     readonly secret_scanning?: RawSecurityAndAnalysisEntry;
     readonly secret_scanning_push_protection?: RawSecurityAndAnalysisEntry;
@@ -120,11 +117,11 @@ export class RepoSettingsClient {
    * Read the full current-state snapshot this converger cares about:
    * Dependabot alerts, Dependabot security updates, secret scanning +
    * push protection and Code Security status, the merge-button settings,
-   * the repo's visibility and `private` flag, and, on a public repo only,
-   * private vulnerability reporting. One extra round-trip
+   * the repo's visibility, and, on a public repo only, private
+   * vulnerability reporting. One extra round-trip
    * (`GET /repos/{o}/{r}`) is shared by the security sub-keys, the
-   * merge-button settings, the visibility and the `private` flag since
-   * they live on the same repo object; the private vulnerability
+   * merge-button settings and the visibility since they live on the
+   * same repo object; the private vulnerability
    * reporting read waits on it for the visibility.
    */
   async readSettings(owner: string, repo: string): Promise<RepoSecuritySettings> {
@@ -146,7 +143,6 @@ export class RepoSettingsClient {
     const secAnalysis = rawRepo.security_and_analysis;
     return {
       visibility: asVisibility(rawRepo.visibility),
-      private: rawRepo.private ?? false,
       privateVulnerabilityReportingEnabled: pvrEnabled,
       vulnerabilityAlertsEnabled,
       automatedSecurityFixesEnabled,

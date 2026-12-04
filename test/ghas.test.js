@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { convergeGhasSettings } from "../dist/index.js";
+import { convergeGhasSettings, RepoSettingsClient } from "../dist/index.js";
 
 const OWNER = "TheVoskamps";
 const REPO = "example";
@@ -46,7 +46,6 @@ function fakeClient({ current, writeStatuses = {} }, calls = []) {
 function fullyConverged() {
   return {
     visibility: "public",
-    private: false,
     privateVulnerabilityReportingEnabled: true,
     codeSecurity: undefined,
     vulnerabilityAlertsEnabled: true,
@@ -64,7 +63,6 @@ function fullyConverged() {
 function nothingConverged() {
   return {
     visibility: "public",
-    private: false,
     privateVulnerabilityReportingEnabled: false,
     codeSecurity: undefined,
     vulnerabilityAlertsEnabled: false,
@@ -303,7 +301,6 @@ for (const visibility of ["private", "internal"]) {
     const current = {
       ...fullyConverged(),
       visibility,
-      private: true,
       privateVulnerabilityReportingEnabled: undefined,
     };
     const result = await convergeGhasSettings(fakeClient({ current }, calls), OWNER, REPO, false);
@@ -322,7 +319,6 @@ function privateRepo(codeSecurity) {
   return {
     ...fullyConverged(),
     visibility: "private",
-    private: true,
     privateVulnerabilityReportingEnabled: undefined,
     codeSecurity,
   };
@@ -431,6 +427,54 @@ test("leave-as-is on a private repo writes no Code Security and reports it skipp
   );
   assert.equal(result.noop, true);
 });
+
+for (const visibility of ["private", "internal"]) {
+  test(`a repo object with visibility ${visibility} and no private field gets both arms' non-public treatment`, async () => {
+    const calls = [];
+    const fetch = async (url, init = {}) => {
+      const method = init.method ?? "GET";
+      calls.push(`${method} ${new URL(url).pathname} ${init.body ?? ""}`.trimEnd());
+      const reply = (status, body = {}) => ({
+        ok: status < 400,
+        status,
+        statusText: "",
+        json: async () => body,
+      });
+      if (url.endsWith("/vulnerability-alerts")) return reply(204);
+      if (url.endsWith("/automated-security-fixes")) {
+        return reply(200, { enabled: true, paused: false });
+      }
+      if (method === "GET" && url.endsWith(`/repos/${OWNER}/${REPO}`)) {
+        return reply(200, {
+          visibility,
+          security_and_analysis: {
+            secret_scanning: { status: "enabled" },
+            secret_scanning_push_protection: { status: "enabled" },
+            code_security: { status: "disabled" },
+          },
+          allow_merge_commit: true,
+          allow_squash_merge: false,
+          allow_rebase_merge: false,
+          allow_auto_merge: true,
+          delete_branch_on_merge: true,
+        });
+      }
+      return reply(204);
+    };
+    const client = new RepoSettingsClient({ token: "t", fetch });
+    const result = await convergeGhasSettings(client, OWNER, REPO, false, "enable");
+    assert.equal(pvrResult(result).outcome, "skipped");
+    assert.ok(!calls.some((c) => c.includes("/private-vulnerability-reporting")));
+    assert.equal(codeSecurityResult(result).outcome, "changed");
+    assert.ok(
+      calls.includes(
+        `PATCH /repos/${OWNER}/${REPO} ` +
+          JSON.stringify({ security_and_analysis: { code_security: { status: "enabled" } } }),
+      ),
+    );
+    assert.equal(result.privateRepo, true);
+  });
+}
 
 test("a public repo neither writes nor reports Code Security, whatever the property holds", async () => {
   for (const privateCodeSecurity of ["enable", "leave-as-is"]) {
