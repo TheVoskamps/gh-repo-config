@@ -31,8 +31,8 @@
  * Production modes:
  *
  * - **rendered `.yml` workflows** — the asset is a template with `__…__`
- *   placeholders; it is rendered per repo and asserted free of
- *   unresolved tokens. Workflows land under `.github/workflows/`.
+ *   placeholders; it is rendered per repo and its own text asserted
+ *   free of unresolved tokens. Workflows land under `.github/workflows/`.
  * - **rendered `.yml` config at a fixed non-workflow path** — the same
  *   render + token assertion, but landing at a bespoke path (the CodeQL
  *   config lands at `.github/codeql/codeql-config.yml`, the path the
@@ -413,9 +413,11 @@ export function sweeperPolicyReleasesHold(
 
 /**
  * Build the full set of files the converger wants present in a target
- * repo, for the given per-repo context. Rendered templates are asserted
- * free of unresolved tokens (an unresolved token throws, failing the
- * repo's converge); verbatim scripts are shipped as-is.
+ * repo, for the given per-repo context. Each rendered template's own
+ * text is asserted free of unresolved tokens (an unresolved token
+ * throws, failing the repo's converge), while an org-config value it
+ * renders verbatim may still hold a `__…__` run; verbatim scripts are
+ * shipped as-is.
  *
  * The returned list is stable-ordered (dependabot, then workflows, then
  * the sweeper workflow when this repo is the sweeper, then
