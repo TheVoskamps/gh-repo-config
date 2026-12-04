@@ -37,7 +37,9 @@ export interface GhasConvergeResult {
    * `GET` for its current state (per the issue's own constraint), so
    * that one call is always attempted best-effort on every converge
    * pass and always reports `changed` on success — its own outcome
-   * does not gate `noop`.
+   * does not gate `noop`. Neither does private vulnerability reporting's
+   * `skipped` on a repo that is not public, where GitHub does not offer
+   * it.
    */
   readonly noop: boolean;
 }
@@ -48,6 +50,7 @@ const SETTING_NAMES = {
   secretScanning: "secret-scanning",
   secretScanningPushProtection: "secret-scanning-push-protection",
   pushProtectionBypass: "push-protection-delegated-bypass",
+  privateVulnerabilityReporting: "private-vulnerability-reporting",
   mergeButton: "merge-button-settings",
 } as const;
 
@@ -68,6 +71,9 @@ export async function convergeGhasSettings(
 ): Promise<GhasConvergeResult> {
   const current = await client.readSettings(owner, repo);
   const results: SettingResult[] = [];
+  // Results that report a setting the repo cannot carry rather than
+  // drift, so they never make a converged repo's `noop` false.
+  const noopExempt = new Set<SettingResult>();
 
   // Dependabot alerts.
   if (current.vulnerabilityAlertsEnabled) {
@@ -87,6 +93,29 @@ export async function convergeGhasSettings(
   } else {
     const res = await client.enableAutomatedSecurityFixes(owner, repo);
     results.push(outcomeFromResponse(SETTING_NAMES.automatedSecurityFixes, res));
+  }
+
+  // Private vulnerability reporting — GitHub offers it on public repos
+  // only, so any other visibility is neither read nor written. It is
+  // only ever enabled: a repo that goes private needs nothing undone.
+  if (current.visibility !== "public") {
+    const skip: SettingResult = {
+      setting: SETTING_NAMES.privateVulnerabilityReporting,
+      outcome: "skipped",
+      reason: `not offered on a ${current.visibility ?? "non-public"} repo`,
+    };
+    results.push(skip);
+    noopExempt.add(skip);
+  } else if (current.privateVulnerabilityReportingEnabled) {
+    results.push({
+      setting: SETTING_NAMES.privateVulnerabilityReporting,
+      outcome: "already-converged",
+    });
+  } else if (dryRun) {
+    results.push({ setting: SETTING_NAMES.privateVulnerabilityReporting, outcome: "changed" });
+  } else {
+    const res = await client.enablePrivateVulnerabilityReporting(owner, repo);
+    results.push(outcomeFromResponse(SETTING_NAMES.privateVulnerabilityReporting, res));
   }
 
   // Secret scanning + push protection — PATCH only the sub-keys that
@@ -200,8 +229,11 @@ export async function convergeGhasSettings(
   // calculation: it is always attempted best-effort (no stable read of
   // its current state exists) and always reports `changed` on success,
   // so including it would make `noop` false on every single converge
-  // pass, defeating its purpose as "nothing else needed correcting."
-  const noopEligible = results.filter((r) => r.setting !== SETTING_NAMES.pushProtectionBypass);
+  // pass, defeating its purpose as "nothing else needed correcting." So
+  // are the results in `noopExempt`.
+  const noopEligible = results.filter(
+    (r) => r.setting !== SETTING_NAMES.pushProtectionBypass && !noopExempt.has(r),
+  );
   return {
     results,
     noop: noopEligible.every((r) => r.outcome === "already-converged"),

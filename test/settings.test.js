@@ -111,6 +111,55 @@ test("readSettings: missing security_and_analysis / merge-button keys read as un
   assert.equal(settings.deleteBranchOnMerge, false);
 });
 
+test("readSettings: a public repo also reads private vulnerability reporting, and nothing else extra", async () => {
+  const fetch = fakeFetch([
+    { match: "/private-vulnerability-reporting", body: { enabled: true } },
+    { match: "/vulnerability-alerts", status: 204 },
+    { match: "/automated-security-fixes", body: { enabled: true, paused: false } },
+    { match: `/repos/${OWNER}/${REPO}`, body: { visibility: "public" } },
+  ]);
+  const client = new RepoSettingsClient({ token: "t", fetch });
+  const settings = await client.readSettings(OWNER, REPO);
+  assert.equal(settings.visibility, "public");
+  assert.equal(settings.privateVulnerabilityReportingEnabled, true);
+  const paths = fetch.calls.map((c) => `${c.method} ${new URL(c.url).pathname}`).sort();
+  assert.deepEqual(paths, [
+    `GET /repos/${OWNER}/${REPO}`,
+    `GET /repos/${OWNER}/${REPO}/automated-security-fixes`,
+    `GET /repos/${OWNER}/${REPO}/private-vulnerability-reporting`,
+    `GET /repos/${OWNER}/${REPO}/vulnerability-alerts`,
+  ]);
+});
+
+for (const visibility of ["private", "internal"]) {
+  test(`readSettings: a ${visibility} repo never reads private vulnerability reporting`, async () => {
+    const fetch = fakeFetch([
+      { match: "/vulnerability-alerts", status: 204 },
+      { match: "/automated-security-fixes", body: { enabled: true, paused: false } },
+      { match: `/repos/${OWNER}/${REPO}`, body: { visibility } },
+    ]);
+    const client = new RepoSettingsClient({ token: "t", fetch });
+    const settings = await client.readSettings(OWNER, REPO);
+    assert.equal(settings.visibility, visibility);
+    assert.equal(settings.privateVulnerabilityReportingEnabled, undefined);
+    assert.equal(fetch.calls.length, 3);
+    assert.ok(!fetch.calls.some((c) => c.url.includes("/private-vulnerability-reporting")));
+  });
+}
+
+test("enablePrivateVulnerabilityReporting issues a bare PUT and returns the raw response", async () => {
+  const fetch = fakeFetch([
+    { match: "/private-vulnerability-reporting", method: "PUT", status: 204 },
+  ]);
+  const client = new RepoSettingsClient({ token: "t", fetch });
+  const res = await client.enablePrivateVulnerabilityReporting(OWNER, REPO);
+  assert.equal(res.ok, true);
+  assert.deepEqual(
+    fetch.calls.map((c) => `${c.method} ${new URL(c.url).pathname}`),
+    [`PUT /repos/${OWNER}/${REPO}/private-vulnerability-reporting`],
+  );
+});
+
 test("enableVulnerabilityAlerts issues a bare PUT and returns the raw response", async () => {
   const fetch = fakeFetch([{ match: "/vulnerability-alerts", method: "PUT", status: 204 }]);
   const client = new RepoSettingsClient({ token: "t", fetch });
