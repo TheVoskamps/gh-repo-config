@@ -208,9 +208,12 @@ if [ "$MODE" = "--present" ]; then
 fi
 
 # ---------------------------------------------------------------------
-# Per-mode classifiers. Each prints one `VIOLATION: <detail>` line per
-# violation it finds and exits non-zero when any are found; a clean
-# manifest prints nothing and exits 0.
+# Per-mode classifiers. Each prints one `VIOLATION[<kind>]: <detail>`
+# line per violation it finds and exits non-zero when any are found; a
+# clean manifest prints nothing and exits 0. <kind> is one of non-exact,
+# catalog, unparseable and lockfile, fixed by the classifier rather than
+# read from <detail>, which quotes manifest text; a line break in that
+# text prints as `\n` or `\r`, so it cannot start a line of its own.
 # ---------------------------------------------------------------------
 
 classify_npm() {
@@ -323,7 +326,7 @@ def check_block(block, label, exempt_protocol=True):
         if exempt_protocol and is_protocol_spec(spec):
             continue
         if not is_exact(spec):
-            violations.append(f"{label}: {name} = \"{spec}\" (not an exact x.y.z)")
+            violations.append(("non-exact", f"{label}: {name} = \"{spec}\" (not an exact x.y.z)"))
 
 # Direct dependency blocks: must be exact.
 check_block(data.get("dependencies"), "dependencies")
@@ -345,7 +348,7 @@ def check_override_value(node, path):
         if is_catalog_ref(node):
             catalog_refs.append((path, "(override)", node))
         elif not is_protocol_spec(node) and not is_exact(node):
-            violations.append(f"overrides value \"{node}\" (not an exact x.y.z)")
+            violations.append(("non-exact", f"overrides value \"{node}\" (not an exact x.y.z)"))
     elif isinstance(node, dict):
         for k, v in node.items():
             # "." carries the version for the keyed package in npm
@@ -364,7 +367,7 @@ if "resolutions" in data:
             if is_catalog_ref(v):
                 catalog_refs.append((f'resolutions "{k}"', "(resolution)", v))
             elif not is_protocol_spec(v) and not is_exact(v):
-                violations.append(f"resolutions \"{k}\" -> \"{v}\" (not an exact x.y.z)")
+                violations.append(("non-exact", f"resolutions \"{k}\" -> \"{v}\" (not an exact x.y.z)"))
 
 # engines (node/npm) are toolchain floors, not deps -- ignored.
 
@@ -672,22 +675,24 @@ for block_label, pkg_name, spec in catalog_refs:
     ref_label = catalog_label_for_ref(spec)
     covering_root, resolved, defined_labels = resolve_catalog_ref(dirpath, ref_label)
     if covering_root is None:
-        violations.append(
+        violations.append((
+            "catalog",
             f'{block_label}: {pkg_name} = "{spec}" (unresolved catalog '
             f"reference -- no ancestor pnpm-workspace.yaml covers this "
             f"manifest; consulted the path from {dirpath or '.'} up to "
-            f"the repo root)"
-        )
+            f"the repo root)",
+        ))
     elif not resolved:
         rel_root = os.path.relpath(covering_root, os.getcwd())
         rel_root = "." if rel_root == "" else rel_root
         available = ", ".join(defined_labels) if defined_labels else "(none)"
-        violations.append(
+        violations.append((
+            "catalog",
             f'{block_label}: {pkg_name} = "{spec}" (unresolved catalog '
             f"reference -- covering workspace root {rel_root}/"
             f"pnpm-workspace.yaml does not define \"{ref_label}\"; "
-            f"labels it DOES define: {available})"
-        )
+            f"labels it DOES define: {available})",
+        ))
     # else: resolved -- the definition's own exactness is checked once,
     # at the covering root, by the catalog-definition-exactness pass
     # below (when THIS manifest happens to be that root).
@@ -697,12 +702,13 @@ declares_deps = any(
 )
 if declares_deps:
     if not has_lockfile(dirpath) and not find_workspace_root_lockfile(dirpath):
-        violations.append(
+        violations.append((
+            "lockfile",
             "no lockfile beside a deps-declaring package.json, and no "
             "workspace-root lockfile covers it "
             "(package-lock.json / pnpm-lock.yaml / yarn.lock) -- "
-            "exact specs still float transitively without a lockfile"
-        )
+            "exact specs still float transitively without a lockfile",
+        ))
 
 # Catalog-definition exactness: a member manifest's `catalog:` /
 # `catalog:<name>` spec is exempt from direct exactness checking above
@@ -718,12 +724,14 @@ if os.path.exists(pnpm_ws_here):
     for label, entries in catalogs.items():
         for pkg, spec in entries.items():
             if not is_exact(spec):
-                violations.append(
-                    f"pnpm-workspace.yaml {label}: {pkg} = \"{spec}\" (not an exact x.y.z)"
-                )
+                violations.append((
+                    "non-exact",
+                    f"pnpm-workspace.yaml {label}: {pkg} = \"{spec}\" (not an exact x.y.z)",
+                ))
 
-for v in violations:
-    print(f"VIOLATION: {v}")
+for kind, v in violations:
+    v = v.replace("\r", "\\r").replace("\n", "\\n")
+    print(f"VIOLATION[{kind}]: {v}")
 sys.exit(1 if violations else 0)
 PY
 }
@@ -756,18 +764,18 @@ def check_req(req, label):
     # Drop a URL form (name @ url) -- a direct reference, classify as
     # non-exact unless it carries an immutable ref; conservatively flag.
     if "@" in s_nomarker and "==" not in s_nomarker:
-        violations.append(f"{label}: \"{s}\" (URL/direct reference, not an exact ==)")
+        violations.append(("non-exact", f"{label}: \"{s}\" (URL/direct reference, not an exact ==)"))
         return
     m = re.match(r'^([A-Za-z0-9._\-]+)\s*(\[[^\]]*\])?\s*(.*)$', s_nomarker)
     if not m:
-        violations.append(f"{label}: \"{s}\" (unparseable requirement)")
+        violations.append(("unparseable", f"{label}: \"{s}\" (unparseable requirement)"))
         return
     spec = m.group(3).strip()
     if spec == "":
-        violations.append(f"{label}: \"{s}\" (bare name, not pinned)")
+        violations.append(("non-exact", f"{label}: \"{s}\" (bare name, not pinned)"))
         return
     if not EXACT_OP.match(spec):
-        violations.append(f"{label}: \"{s}\" (not an exact == / ===)")
+        violations.append(("non-exact", f"{label}: \"{s}\" (not an exact == / ===)"))
 
 project = data.get("project", {})
 # [project].dependencies
@@ -789,25 +797,29 @@ for name, spec in (poetry.get("dependencies", {}) or {}).items():
         s = spec.strip()
         # poetry uses bare "1.2.3" to mean caret; "==1.2.3" is exact.
         if not re.match(r'^(===|==)\s*[^,\s]+$', s):
-            violations.append(
-                f"tool.poetry.dependencies.{name}: \"{spec}\" (not an exact ==)"
-            )
+            violations.append((
+                "non-exact",
+                f"tool.poetry.dependencies.{name}: \"{spec}\" (not an exact ==)",
+            ))
     elif isinstance(spec, dict):
         # {version = "...", ...} or {path=...} / {git=...}
         if "path" in spec or "git" in spec or "url" in spec:
             continue  # local/protocol dep, no registry version
         ver = spec.get("version")
         if ver is None:
-            violations.append(
-                f"tool.poetry.dependencies.{name}: no version (not pinned)"
-            )
+            violations.append((
+                "non-exact",
+                f"tool.poetry.dependencies.{name}: no version (not pinned)",
+            ))
         elif not re.match(r'^(===|==)\s*[^,\s]+$', str(ver).strip()):
-            violations.append(
-                f"tool.poetry.dependencies.{name}: \"{ver}\" (not an exact ==)"
-            )
+            violations.append((
+                "non-exact",
+                f"tool.poetry.dependencies.{name}: \"{ver}\" (not an exact ==)",
+            ))
 
-for v in violations:
-    print(f"VIOLATION: {v}")
+for kind, v in violations:
+    v = v.replace("\r", "\\r").replace("\n", "\\n")
+    print(f"VIOLATION[{kind}]: {v}")
 sys.exit(1 if violations else 0)
 PY
   else
@@ -847,21 +859,21 @@ with open(manifest) as f:
         spec_part = spec_part.split(";", 1)[0].strip()
         # Direct URL reference (name @ url) is not an exact pin.
         if "@" in spec_part and "==" not in spec_part:
-            violations.append(f"line {lineno}: \"{line}\" (URL/direct reference, not ==)")
+            violations.append(("non-exact", f"line {lineno}: \"{line}\" (URL/direct reference, not ==)"))
             continue
         m = re.match(r'^([A-Za-z0-9._\-]+)\s*(\[[^\]]*\])?\s*(.*)$', spec_part)
         if not m:
-            violations.append(f"line {lineno}: \"{line}\" (unparseable)")
+            violations.append(("unparseable", f"line {lineno}: \"{line}\" (unparseable)"))
             continue
         spec = m.group(3).strip()
         if spec == "":
-            violations.append(f"line {lineno}: \"{line}\" (bare name, not pinned)")
+            violations.append(("non-exact", f"line {lineno}: \"{line}\" (bare name, not pinned)"))
             continue
         if not EXACT_OP.match(spec):
-            violations.append(f"line {lineno}: \"{line}\" (not an exact == / ===)")
+            violations.append(("non-exact", f"line {lineno}: \"{line}\" (not an exact == / ===)"))
 
-for v in violations:
-    print(f"VIOLATION: {v}")
+for kind, v in violations:
+    print(f"VIOLATION[{kind}]: {v}")
 sys.exit(1 if violations else 0)
 PY
   fi
@@ -908,7 +920,7 @@ with open(manifest) as f:
             )
 
 for v in violations:
-    print(f"VIOLATION: {v}")
+    print(f"VIOLATION[non-exact]: {v}")
 sys.exit(1 if violations else 0)
 PY
 }
@@ -989,7 +1001,7 @@ for raw in lines:
         )
 
 for v in violations:
-    print(f"VIOLATION: {v}")
+    print(f"VIOLATION[non-exact]: {v}")
 sys.exit(1 if violations else 0)
 PY
 }
@@ -1064,7 +1076,7 @@ for raw in lines:
         )
 
 for v in violations:
-    print(f"VIOLATION: {v}")
+    print(f"VIOLATION[non-exact]: {v}")
 sys.exit(1 if violations else 0)
 PY
 }
@@ -1125,21 +1137,19 @@ while IFS= read -r line; do
   MANIFESTS+=("$line")
 done < <(discover)
 
-# violation_kinds <classifier output> -> the kinds its `VIOLATION:`
+# violation_kinds <classifier output> -> the kinds its `VIOLATION[<kind>]:`
 # lines fall into, each once, comma-separated, in the order non-exact,
-# unresolved catalog reference, unparseable, missing lockfile. Every
-# violation that is not one of the last three counts as non-exact. Prints
-# nothing when the output carries no `VIOLATION:` line. The patterns match
-# the detail text the classifiers above print, so rewording that text
-# changes the pattern here too, or the violation is counted as non-exact.
+# unresolved catalog reference, unparseable, missing lockfile. It reads
+# only the <kind> tag, never the detail after it. Prints nothing when the
+# output carries no `VIOLATION[<kind>]:` line.
 violation_kinds() {
   local nonexact=0 catalog=0 unparseable=0 lockfile=0 line kinds=""
   while IFS= read -r line; do
     case "$line" in
-      "VIOLATION: "*'" (unresolved catalog reference -- '*) catalog=1 ;;
-      "VIOLATION: "*" (unparseable requirement)" | "VIOLATION: "*" (unparseable)") unparseable=1 ;;
-      "VIOLATION: no lockfile beside "*) lockfile=1 ;;
-      "VIOLATION: "*) nonexact=1 ;;
+      "VIOLATION[non-exact]: "*) nonexact=1 ;;
+      "VIOLATION[catalog]: "*) catalog=1 ;;
+      "VIOLATION[unparseable]: "*) unparseable=1 ;;
+      "VIOLATION[lockfile]: "*) lockfile=1 ;;
     esac
   done <<< "$1"
   [ "$nonexact" -eq 1 ] && kinds="$kinds, non-exact"

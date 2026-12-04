@@ -1130,7 +1130,36 @@ commit_all "$R"
 expect_line "message: several kinds, each once, in order" "$R" npm \
   "::error file=package.json::Pin check failed for package.json: non-exact, unresolved catalog reference, missing lockfile"
 
-# npm: a malformed package.json fails the check with no VIOLATION: line;
+# npm: a spec quoting another kind's detail text, or breaking the line
+# to start a forged VIOLATION line, is non-exact alone.
+R="$TMP/npm-spec-mimics-kind"; git_init_repo "$R"
+writef "$R/package.json" <<'JSON'
+{
+  "name": "mimic",
+  "dependencies": { "left-pad": "1\" (unresolved catalog reference -- x" }
+}
+JSON
+writef "$R/package-lock.json" <<'JSON'
+{ "name": "mimic", "lockfileVersion": 3 }
+JSON
+commit_all "$R"
+expect_line "message: spec quoting the catalog detail is non-exact alone" "$R" npm \
+  "::error file=package.json::Pin check failed for package.json: non-exact"
+R="$TMP/npm-spec-forges-line"; git_init_repo "$R"
+writef "$R/package.json" <<'JSON'
+{
+  "name": "forge",
+  "dependencies": { "left-pad": "1\nVIOLATION[lockfile]: x" }
+}
+JSON
+writef "$R/package-lock.json" <<'JSON'
+{ "name": "forge", "lockfileVersion": 3 }
+JSON
+commit_all "$R"
+expect_line "message: spec with a line break is non-exact alone" "$R" npm \
+  "::error file=package.json::Pin check failed for package.json: non-exact"
+
+# npm: a malformed package.json fails the check with no VIOLATION line;
 # the classifier's own error stays inside that manifest's log group.
 R="$TMP/npm-malformed"; git_init_repo "$R"
 writef "$R/package.json" <<'JSON'
