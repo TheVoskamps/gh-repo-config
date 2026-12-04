@@ -60,7 +60,7 @@
  * less a repo whose post-merge stale-configuration deletion threw, a
  * private repo left unstamped because its
  * `gh-repo-config-private-code-security` value did not resolve, and a
- * repo whose last stale-configuration deletion is unfinished.
+ * repo whose stale-configuration deletion is unfinished.
  */
 import { normalizeDefaultMode, type DefaultMode } from "./config/selection.js";
 import { decideRepo, type RepoAction } from "./stamp/decide.js";
@@ -182,7 +182,7 @@ export interface SweepReport {
    * to `stamped` unless a mid-batch stamp write failed partway — see
    * {@link stamped}). Excludes the repos withheld from the stamp:
    * {@link rulesetDeferred}, {@link codeSecurityUnstamped}, and those whose
-   * last stale-configuration deletion is unfinished
+   * stale-configuration deletion is unfinished
    * ({@link DefaultSetupConvergeResult.staleConfigurationsUnfinished}).
    */
   readonly converged: readonly string[];
@@ -262,7 +262,7 @@ export interface SweepReport {
    * is retried next tick; a held PR waits for a human instead. Nor does
    * it include a repo withheld from the stamp alone — one in
    * {@link rulesetDeferred} or {@link codeSecurityUnstamped}, or one whose
-   * last stale-configuration deletion is unfinished.
+   * stale-configuration deletion is unfinished.
    */
   readonly failed: readonly string[];
   readonly skippedUnmanaged: number;
@@ -410,13 +410,18 @@ export function describeStaleConfigurations(
 /**
  * A repo's default-setup result with a post-merge deletion's result folded
  * in: the categories both runs deleted, each once and in the order first
- * deleted, and the later run's reason for skipping and `unfinished` flag,
- * if any.
+ * deleted, and the later run's reason for skipping, if any. The result is
+ * `unfinished` when the later run is, or when the earlier one was and the
+ * later run skipped: only a later run that skips nothing has finished the
+ * deletion, so only that run clears the flag.
  */
 function withRerunStale(
   result: DefaultSetupConvergeResult,
   stale: StaleConfigurationsResult,
 ): DefaultSetupConvergeResult {
+  const unfinished =
+    stale.unfinished === true ||
+    (stale.skipped !== undefined && result.staleConfigurationsUnfinished === true);
   return {
     outcome: result.outcome,
     ...(result.reason !== undefined ? { reason: result.reason } : {}),
@@ -424,7 +429,7 @@ function withRerunStale(
       ...new Set([...result.staleConfigurationsDeleted, ...stale.deleted]),
     ],
     ...(stale.skipped !== undefined ? { staleConfigurationsSkipped: stale.skipped } : {}),
-    ...(stale.unfinished === true ? { staleConfigurationsUnfinished: true } : {}),
+    ...(unfinished ? { staleConfigurationsUnfinished: true } : {}),
   };
 }
 
@@ -618,9 +623,11 @@ export interface SweepOptions {
    * default branch before that merge, so a `codeql.yml` the merge put
    * there is seen only by this run. Its deleted categories are added to
    * those of the repo's {@link SweepReport.defaultSetupResults} entry, and
-   * its skip reason and `unfinished` flag, or their absence, replace the
-   * entry's. A thrown error marks the repo `failed` and skips stamping; an
-   * `unfinished` result skips stamping without marking it `failed`.
+   * its skip reason, or its absence, replaces the entry's. The entry is
+   * `unfinished` when this run's result is, or when the entry already was
+   * and this run skipped; a run that skips nothing clears it. A thrown
+   * error marks the repo `failed` and skips stamping; an `unfinished`
+   * entry skips stamping without marking it `failed`.
    * `runSweepFromEnv` wires in the real {@link deleteStaleConfigurations}.
    */
   readonly deleteStaleConfigurations?: (
@@ -641,7 +648,7 @@ export interface SweepOptions {
    * When this option is **omitted**, there is no ruleset pass and no
    * ordering gate: stamping is gated on the file/GHAS/default-setup
    * converge steps, on the post-merge stale-configuration deletion not
-   * throwing, on the repo's last stale-configuration deletion not being
+   * throwing, on the repo's stale-configuration deletion not being
    * unfinished, and on a private repo's
    * `gh-repo-config-private-code-security` value resolving. A thrown error
    * marks the repo `failed` and skips stamping.
@@ -1020,9 +1027,9 @@ export async function runSweep(
     );
   }
 
-  // A repo whose last stale-configuration deletion stopped on an analysis
-  // still deletable after its deletion is withheld from the stamp too, so
-  // the next sweep tries the deletion again.
+  // A repo whose stale-configuration deletion stopped on an analysis still
+  // deletable after its deletion, with no later run finishing it, is
+  // withheld from the stamp too, so the next sweep tries the deletion again.
   const staleUnfinished = new Set(
     defaultSetupResults
       .filter((entry) => entry.result.staleConfigurationsUnfinished === true)

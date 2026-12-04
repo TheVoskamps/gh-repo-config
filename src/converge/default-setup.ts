@@ -92,7 +92,11 @@ export interface DefaultSetupConvergeResult {
   readonly staleConfigurationsDeleted: readonly string[];
   /** Why the stale-configuration deletion did not run, or stopped. */
   readonly staleConfigurationsSkipped?: string;
-  /** The stale-configuration deletion's {@link StaleConfigurationsResult.unfinished}. */
+  /**
+   * Set when a stale-configuration deletion stopped
+   * {@link StaleConfigurationsResult.unfinished} and no later run of it
+   * this sweep finished the deletion.
+   */
   readonly staleConfigurationsUnfinished?: true;
 }
 

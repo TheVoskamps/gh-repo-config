@@ -1289,6 +1289,88 @@ test("a post-merge deletion that finishes clears the default-setup step's unfini
   });
 });
 
+// Each way the post-merge deletion can end, after a default-setup step
+// whose deletion did or did not stop unfinished. Only a run that skips
+// nothing clears an unfinished deletion; a skipping run keeps it.
+const RERUN_ENDINGS = [
+  { name: "finishes", end: () => ({ deleted: ["/language:go"] }), keeps: false },
+  { name: "is unfinished", end: () => STILL_DELETABLE, keeps: true, sets: true },
+  {
+    name: "gets a 403 on its list",
+    end: () => ({ deleted: [], skipped: "code scanning analyses unavailable (403)" }),
+    keeps: true,
+  },
+  {
+    name: "gets a 404 on its list",
+    end: () => ({ deleted: [], skipped: "code scanning analyses unavailable (404)" }),
+    keeps: true,
+  },
+  {
+    name: "gets a 403 on a deletion",
+    end: () => ({
+      deleted: [],
+      skipped: "code scanning analysis deletion unavailable (403) at /language:go",
+    }),
+    keeps: true,
+  },
+  {
+    name: "gets a 404 on a deletion",
+    end: () => ({
+      deleted: [],
+      skipped: "code scanning analysis deletion unavailable (404) at /language:go",
+    }),
+    keeps: true,
+  },
+  {
+    name: "stops at the missing-workflow guard",
+    end: () => ({ deleted: [], skipped: GUARD_SKIP }),
+    keeps: true,
+  },
+  {
+    name: "throws",
+    end: () => {
+      throw new Error("Failed to list code-scanning analyses: 500");
+    },
+    throws: true,
+  },
+];
+
+for (const firstUnfinished of [true, false]) {
+  for (const { name, end, keeps, sets, throws } of RERUN_ENDINGS) {
+    const first = firstUnfinished ? "an unfinished" : "a finished";
+    test(`a post-merge deletion that ${name}, after ${first} default-setup deletion`, async () => {
+      const { client, options } = staleRerunSweep({
+        repos: ["fixture-a"],
+        merges: ["fixture-a"],
+        defaultSetup: () =>
+          firstUnfinished
+            ? {
+                outcome: "already-converged",
+                staleConfigurationsDeleted: [],
+                staleConfigurationsSkipped: STILL_DELETABLE.skipped,
+                staleConfigurationsUnfinished: true,
+              }
+            : { outcome: "already-converged", staleConfigurationsDeleted: [] },
+        deleteStale: end,
+      });
+
+      const report = await runSweep(client, "TheVoskamps", V, options);
+
+      const unfinished = sets === true || (firstUnfinished && keeps === true);
+      const stamped = throws !== true && !unfinished;
+      assert.deepEqual(report.stamped, stamped ? ["fixture-a"] : []);
+      assert.deepEqual(report.converged, stamped ? ["fixture-a"] : []);
+      assert.deepEqual(report.failed, throws === true ? ["fixture-a"] : []);
+      if (throws !== true) {
+        assert.equal(
+          report.defaultSetupResults[0].result.staleConfigurationsUnfinished,
+          unfinished ? true : undefined,
+        );
+      }
+    });
+  }
+}
+
 test("the post-merge deletion skips a repo whose PR did not merge, or whose default setup was skipped", async () => {
   const { client, events, options } = staleRerunSweep({
     repos: ["fixture-open", "fixture-unavailable"],
