@@ -2,8 +2,9 @@
  * The GHAS / repo-security + merge-button settings-convergence step
  * (issue #15). Pure API mutations — no files, no PR. Reads the current
  * state via {@link RepoSettingsClient.readSettings} and writes only
- * what differs, so a converged repo produces zero mutations on a
- * repeat sweep.
+ * what differs, so a converged repo produces no mutation on a repeat
+ * sweep but the push-protection-bypass enablement, which has no stable
+ * read and is written on every pass.
  *
  * Independent-concern error posture: each setting is converged and
  * reported on its own. A 422 entitlement error on a write is
