@@ -57,8 +57,10 @@
  * NOT stamped this tick; the next tick retries. This ordering gate
  * applies only when a ruleset step is injected — without one, every repo
  * whose file/GHAS/default-setup converge steps succeeded is stamped,
- * less a private repo left unstamped because its
- * `gh-repo-config-private-code-security` value did not resolve.
+ * less a repo whose post-merge stale-configuration deletion threw, a
+ * private repo left unstamped because its
+ * `gh-repo-config-private-code-security` value did not resolve, and a
+ * repo whose last stale-configuration deletion is unfinished.
  */
 import { normalizeDefaultMode, type DefaultMode } from "./config/selection.js";
 import { decideRepo, type RepoAction } from "./stamp/decide.js";
@@ -175,10 +177,13 @@ export interface SweepReport {
   readonly dryRun: boolean;
   readonly results: readonly SweepRepoResult[];
   /**
-   * Repos whose converge step succeeded and that were selected for
+   * Repos whose converge steps succeeded and that were selected for
    * stamping (in dry-run, "would have been stamped"; otherwise identical
    * to `stamped` unless a mid-batch stamp write failed partway — see
-   * {@link stamped}).
+   * {@link stamped}). Excludes the repos withheld from the stamp:
+   * {@link rulesetDeferred}, {@link codeSecurityUnstamped}, and those whose
+   * last stale-configuration deletion is unfinished
+   * ({@link DefaultSetupConvergeResult.staleConfigurationsUnfinished}).
    */
   readonly converged: readonly string[];
   /**
@@ -243,17 +248,21 @@ export interface SweepReport {
   readonly stamped: readonly string[];
   /**
    * Repos that did not end the sweep successfully: a converge step
-   * threw or returned a `failed` outcome, convergence succeeded but the
-   * subsequent `stampVersion` batch write for that repo failed, or that
-   * repo's merge-pass work (listing or evaluating/merging its open PRs)
-   * threw an unexpected error. Not
+   * (file, GHAS, default-setup or ruleset) threw or returned a `failed`
+   * outcome, the post-merge stale-configuration deletion threw,
+   * convergence succeeded but the subsequent `stampVersion` batch write
+   * for that repo failed, or that repo's merge-pass work (listing or
+   * evaluating/merging its open PRs) threw an unexpected error. Not
    * stamped, not up to date, not confirmed merged — must be retried on
    * the next sweep. A non-empty `failed` means the sweep as a whole did
    * not fully succeed; see `runSweepFromEnv`'s exit-code contract in
    * `bin/gh-repo-config.js`. Does NOT include repos whose PRs are simply
    * `awaitingChecks` (red/pending/405-409/held for a human) — that
    * is expected and not a failure. Every one of those but the held case
-   * is retried next tick; a held PR waits for a human instead.
+   * is retried next tick; a held PR waits for a human instead. Nor does
+   * it include a repo withheld from the stamp alone — one in
+   * {@link rulesetDeferred} or {@link codeSecurityUnstamped}, or one whose
+   * last stale-configuration deletion is unfinished.
    */
   readonly failed: readonly string[];
   readonly skippedUnmanaged: number;
@@ -584,7 +593,11 @@ export interface SweepOptions {
    * discard the other steps' results. `runSweepFromEnv` wires in the real
    * {@link convergeDefaultSetup}. A stub returning nothing contributes no
    * {@link SweepReport.defaultSetupResults} entry. A `failed` outcome
-   * marks the repo `failed` with its reason and skips stamping. It runs
+   * marks the repo `failed` with its reason and skips stamping. A result
+   * with {@link DefaultSetupConvergeResult.staleConfigurationsUnfinished}
+   * skips stamping without marking the repo `failed`, unless
+   * {@link deleteStaleConfigurations} runs for the repo again and finishes
+   * its deletion. It runs
    * after {@link convergeGhas}, so it sees Code Security that step
    * enabled; `codeSecurityEnabled` and `codeSecurityEnabledThisPass` are
    * that step's {@link GhasConvergeResult.codeSecurityEnabled} and
@@ -605,8 +618,10 @@ export interface SweepOptions {
    * default branch before that merge, so a `codeql.yml` the merge put
    * there is seen only by this run. Its deleted categories are added to
    * those of the repo's {@link SweepReport.defaultSetupResults} entry, and
-   * its skip reason, or its lack of one, replaces the entry's. A thrown
-   * error marks the repo `failed` and skips stamping. `runSweepFromEnv`
+   * its skip reason and `unfinished` flag, or their absence, replace the
+   * entry's. A thrown error marks the repo `failed` and skips stamping; an
+   * `unfinished` result skips stamping without marking it `failed`.
+   * `runSweepFromEnv`
    * wires in the real {@link deleteStaleConfigurations}.
    */
   readonly deleteStaleConfigurations?: (
@@ -626,7 +641,9 @@ export interface SweepOptions {
    *
    * When this option is **omitted**, there is no ruleset pass and no
    * ordering gate: stamping is gated on the file/GHAS/default-setup
-   * converge steps and on a private repo's
+   * converge steps, on the post-merge stale-configuration deletion not
+   * throwing, on the repo's last stale-configuration deletion not being
+   * unfinished, and on a private repo's
    * `gh-repo-config-private-code-security` value resolving. A thrown error
    * marks the repo `failed` and skips stamping.
    */
@@ -724,7 +741,8 @@ export async function runSweep(
   // Repos whose per-repo converge steps (file + GHAS + default-setup) all
   // succeeded this tick — the ones the stale-configuration rerun and the
   // ruleset pass below run on, and the stamp candidates, pending the
-  // ruleset ordering gate and less `codeSecurityUnresolvedRepos` and the
+  // ruleset ordering gate and less a repo the rerun throws on (which the
+  // rerun removes from this list), `codeSecurityUnresolvedRepos` and the
   // repos whose stale-configuration deletion is unfinished. Kept as an
   // ordered list plus a per-repo record of whether the file convergence
   // was a no-op (no PR to merge), which the ordering gate reads.
@@ -959,7 +977,8 @@ export async function runSweep(
   //   - file PR opened this tick but not yet merged                 -> DEFER
   //     the ruleset AND skip stamping (retried next tick).
   // The gate applies only when a ruleset step is injected. Without one,
-  // there is no ruleset pass, so `convergedOk` is the stamp set directly.
+  // there is no ruleset pass, so `convergedOk` is the stamp candidates
+  // directly, before the withholdings below.
   const toStamp: string[] = [];
   if (convergeRulesetStep) {
     for (const repo of convergedOk) {
@@ -1044,10 +1063,10 @@ export async function runSweep(
     log(`[dry-run] would stamp ${toStamp.length} repo(s) with ${version}`);
   }
 
-  // Computed after the merge pass loop and ruleset pass (not before) so a
-  // merge-pass or ruleset failure recorded above is reflected in `failed`
-  // too — the same `results` array the convergence loop's failures already
-  // flow through.
+  // Computed after the merge pass loop, stale-configuration rerun, ruleset
+  // pass and stamp write (not before) so a failure any of them recorded
+  // above is reflected in `failed` too — the same `results` array the
+  // convergence loop's failures already flow through.
   const failed = results.filter((r) => r.action === "failed").map((r) => r.repo);
 
   return {
