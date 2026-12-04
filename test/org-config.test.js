@@ -327,6 +327,45 @@ test("a partial pr-automation-identity is a hard error naming the missing sub-ke
   );
 });
 
+test("a pr-automation-identity value carrying a non-per-repo __…__ run is a hard error naming the key", () => {
+  for (const [key, value, token] of [
+    ["app-client-id-secret", "MY__ID__SECRET", "__ID__"],
+    ["bot-slug", "x__BOT__y", "__BOT__"],
+    ["app-name", "__APP_NAME__", "__APP_NAME__"],
+    ["app-private-key-secret", "__GH_REPO____KEY__", "__KEY__"],
+  ]) {
+    assert.throws(
+      () =>
+        parseOrgConfig(
+          JSON.stringify({ "pr-automation-identity": { ...IDENTITY_JSON, [key]: value } }),
+        ),
+      (error) =>
+        error instanceof Error &&
+        error.message.includes(
+          `"pr-automation-identity.${key}": must carry no __…__ placeholder`,
+        ) &&
+        error.message.endsWith(`got ${token}`),
+      `${key}: ${value}`,
+    );
+  }
+});
+
+test("a pr-automation-identity value carrying only per-repo tokens is accepted and renders per repo", () => {
+  const config = parseOrgConfig(
+    JSON.stringify({
+      "pr-automation-identity": { ...IDENTITY_JSON, "bot-slug": "__GH_REPO__-auto-rebase[bot]" },
+    }),
+  );
+  assert.equal(config.prAutomationIdentity.botSlug, "__GH_REPO__-auto-rebase[bot]");
+  const rebaseOf = (repo) =>
+    buildDesiredFiles(
+      { org: ORG, repo, defaultBranch: "main" },
+      { prAutomationIdentity: config.prAutomationIdentity },
+    ).find((f) => f.path === ".github/workflows/auto-rebase-prs.yml").content;
+  assert.match(rebaseOf(REPO), /fixture-behind-auto-rebase\[bot\]/);
+  assert.match(rebaseOf("other"), /other-auto-rebase\[bot\]/);
+});
+
 test("a malformed version-pin is a hard error", () => {
   for (const bad of ["1.2.3", "v1.2", "v1.2.3-rc.1", "latest", 3]) {
     assert.throws(

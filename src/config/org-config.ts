@@ -40,6 +40,7 @@ import {
   type DependabotRegistries,
   type NamedDependabotGroups,
   type PrAutomationIdentity,
+  renderTemplate,
 } from "../converge/render.js";
 
 /**
@@ -289,6 +290,19 @@ function requireIdentityString(raw: Record<string, unknown>, key: string): strin
   if (typeof value !== "string" || value.length === 0) {
     throw new Error(
       `org config "pr-automation-identity.${key}": required, must be a non-empty string`,
+    );
+  }
+  // An identity value is spliced into the PR-automation templates before
+  // their per-repo tokens resolve, so any other `__…__` run would survive
+  // the render and fail every repo's unresolved-token assertion. The
+  // per-repo tokens are resolved to a character outside the token
+  // alphabet first, so only a run the render would leave behind remains.
+  const leftover = renderTemplate(value, { org: "-", repo: "-", defaultBranch: "-" }).match(
+    /__[A-Z0-9_]+__/g,
+  );
+  if (leftover !== null) {
+    throw new Error(
+      `org config "pr-automation-identity.${key}": must carry no __…__ placeholder but __GH_ORG__, __GH_REPO__ and __DEFAULT_BRANCH__, got ${[...new Set(leftover)].join(", ")}`,
     );
   }
   return value;
