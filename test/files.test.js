@@ -588,6 +588,54 @@ test("the install gate and the lockfile regen install pnpm with a SHA-pinned pnp
   assert.doesNotMatch(rebase, /corepack/i);
 });
 
+test("the lockfile-regen pass authenticates against CodeArtifact and starts the regen without the AWS session, OIDC variables or App token", () => {
+  const files = buildDesiredFiles(CTX);
+  const rebase = files.find((f) => f.path === ".github/workflows/auto-rebase-prs.yml").content;
+  const at = (needle) => rebase.indexOf(needle);
+
+  // The workflow-level block stays empty; the job's own block replaces
+  // it with exactly one grant.
+  assert.match(rebase, /^permissions: \{\}$/m);
+  assert.match(rebase, /\n {4}permissions:\n {6}id-token: write\n {4}steps:\n/);
+  assert.equal((rebase.match(/^\s*id-token: write$/gm) ?? []).length, 1);
+  assert.deepEqual(workflowJobIds(rebase), ["rebase"]);
+
+  // The step runs the default-branch copy of the action: after the
+  // checkout and before any pass checks out a PR head. It is armed only
+  // when the default branch tracks a Node lockfile, and a failed role
+  // assumption fails the job.
+  assert.match(
+    rebase,
+    /- name: Authenticate against CodeArtifact\n\s+if: \$\{\{ steps\.node-lockfile\.outputs\.present == 'true' \}\}\n\s+uses: \.\/\.github\/actions\/codeartifact-auth\n\s+with:\n\s+role: \$\{\{ vars\.CODEARTIFACT_ROLE \}\}\n\n/,
+  );
+  assert.match(rebase, /git ls-files '\*package-lock\.json' '\*pnpm-lock\.yaml' '\*yarn\.lock'/);
+  assert.doesNotMatch(rebase, /^\s*continue-on-error:/m);
+  assert.ok(at("- name: Checkout") < at("- name: Detect a tracked Node lockfile"));
+  assert.ok(at("- name: Set up Node") < at("- name: Detect a tracked Node lockfile"));
+  assert.ok(
+    at("- name: Detect a tracked Node lockfile") < at("- name: Authenticate against CodeArtifact"),
+  );
+  assert.ok(at("- name: Authenticate against CodeArtifact") < at("- name: Rebase eligible PRs"));
+
+  // The regen script is the one process that runs package managers on a
+  // PR head's manifests, so it starts with every credential but the
+  // package-manager configuration removed.
+  const launch = /set \+e\n\s+env \\\n((?:\s+-u \w+ \\\n)+)\s+bash "\$REGEN"\n/.exec(rebase);
+  assert.ok(launch, "the regen script is started through env -u");
+  const scrubbed = [...launch[1].matchAll(/-u (\w+)/g)].map((m) => m[1]).sort();
+  assert.deepEqual(scrubbed, [
+    "ACTIONS_ID_TOKEN_REQUEST_TOKEN",
+    "ACTIONS_ID_TOKEN_REQUEST_URL",
+    "AWS_ACCESS_KEY_ID",
+    "AWS_DEFAULT_REGION",
+    "AWS_REGION",
+    "AWS_SECRET_ACCESS_KEY",
+    "AWS_SESSION_TOKEN",
+    "GH_TOKEN",
+  ]);
+  assert.equal((rebase.match(/bash "\$REGEN"/g) ?? []).length, 1);
+});
+
 test("the sweeper workflow is a payload under manual and auto, and under neither off nor a non-sweeper repo (issue #92)", () => {
   const has = (options) =>
     buildDesiredFiles(CTX, options).some((f) => f.path === SWEEPER_WORKFLOW_PATH);
