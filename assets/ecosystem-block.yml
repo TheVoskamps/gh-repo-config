@@ -63,8 +63,9 @@
 #                                `dependabot-ignore`, on every ecosystem;
 #                                empty (line dropped) when neither applies.
 #   __EXCLUDE_PATTERNS_BLOCK__   An `exclude-patterns:` list of every
-#                                `dependabot-ignore` pattern, on each group;
-#                                empty (line dropped) when none is set.
+#                                `dependabot-ignore` pattern, on each
+#                                catch-all group; empty (line dropped)
+#                                when none is set.
 #   __DEFAULT_BRANCH__           Default branch of the target repo.
 #   __REGISTRIES_LIST_BLOCK__    A `registries:` list naming each registry
 #                                in the org config's
@@ -118,8 +119,8 @@
 #
 # Because a grouped update bypasses `ignore:`, each `dependabot-ignore`
 # pattern is also excluded from every group: the named groups carry it
-# in their own `exclude-patterns:`, and the two catch-alls through
-# __EXCLUDE_PATTERNS_BLOCK__.
+# in their own `exclude-patterns:`, and the `*-minor-and-patch` and
+# `*-security` catch-alls through __EXCLUDE_PATTERNS_BLOCK__.
 #
 # Indentation is two spaces because this block nests under `updates:`.
   - package-ecosystem: "__ECOSYSTEM__"

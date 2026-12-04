@@ -644,7 +644,7 @@ export function assertDependabotIgnore(
 /**
  * The rendered form of {@link DEFAULT_NAMED_DEPENDABOT_GROUPS} — the
  * exact text every ecosystem block carries when neither a per-org
- * registry nor a `dependabot-ignore` list is supplied. Kept as an export
+ * named-group registry nor a `dependabot-ignore` list is supplied. Kept as an export
  * so a caller can compare against the default without re-rendering it.
  */
 export const NAMED_DEPENDABOT_GROUPS: string = renderNamedGroupsBlock(
@@ -707,7 +707,8 @@ function stripLeadingComments(text: string): string {
  * carry their own absolute indent. When a block is empty for a class
  * (`__VERSIONING_STRATEGY_BLOCK__` off npm/pip, `__IGNORE_BLOCK__` on
  * github-actions with no `dependabot-ignore` pattern, or
- * `__NAMED_GROUPS_BLOCK__` for an org whose registry is empty), the
+ * `__NAMED_GROUPS_BLOCK__` for an org whose named-group registry is
+ * empty), the
  * whole placeholder line is dropped so no whitespace-only line remains.
  * `__NAMED_GROUPS_BLOCK__` renders the same `namedGroupsBlock` (already
  * rendered by {@link renderNamedGroupsBlock}) into every ecosystem.
