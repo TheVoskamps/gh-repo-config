@@ -106,13 +106,14 @@
 #     cdk.out, .build). Runs the per-mode classifier over each.
 #   - Runs the classifier for EVERY discovered manifest, even if an
 #     earlier one has violations (run-all-then-fail, not fail-fast).
-#   - Prints a per-manifest summary; each violation emits an
-#     `::error file=...::` annotation.
+#   - Prints a per-manifest summary; each failing manifest emits one
+#     `::error file=...::` annotation naming the kinds of violation it
+#     carries.
 #   - No manifests found => SUCCESS (exit 0).
 #
 # Exit codes:
 #   0 -- all discovered manifests are strict-pinned (or none found)
-#   1 -- at least one manifest has a non-exact declared dependency
+#   1 -- at least one manifest, or the repo's shape, fails the pin check
 #   2 -- usage error
 #
 # bash 3.2 compatible (no `mapfile`) so the script and its self-test run
@@ -1123,8 +1124,29 @@ while IFS= read -r line; do
   MANIFESTS+=("$line")
 done < <(discover)
 
-failures=()
-nested_out=""
+# violation_kinds <classifier output> -> the kinds its `VIOLATION:`
+# lines fall into, each once, comma-separated, in the order non-exact,
+# unresolved catalog reference, unparseable, missing lockfile. Every
+# violation that is not one of the last three counts as non-exact. Prints
+# nothing when the output carries no `VIOLATION:` line.
+violation_kinds() {
+  local nonexact=0 catalog=0 unparseable=0 lockfile=0 line kinds=""
+  while IFS= read -r line; do
+    case "$line" in
+      "VIOLATION: "*'" (unresolved catalog reference -- '*) catalog=1 ;;
+      "VIOLATION: "*" (unparseable requirement)" | "VIOLATION: "*" (unparseable)") unparseable=1 ;;
+      "VIOLATION: no lockfile beside "*) lockfile=1 ;;
+      "VIOLATION: "*) nonexact=1 ;;
+    esac
+  done <<< "$1"
+  [ "$nonexact" -eq 1 ] && kinds="$kinds, non-exact"
+  [ "$catalog" -eq 1 ] && kinds="$kinds, unresolved catalog reference"
+  [ "$unparseable" -eq 1 ] && kinds="$kinds, unparseable"
+  [ "$lockfile" -eq 1 ] && kinds="$kinds, missing lockfile"
+  printf '%s' "${kinds#, }"
+}
+
+repo_shape_failures=()
 if [ "$MODE" = "npm" ]; then
   echo "::group::npm pin check: nested pnpm workspace roots"
   nested_out="$(check_nested_pnpm_roots)"
@@ -1134,48 +1156,58 @@ if [ "$MODE" = "npm" ]; then
   else
     echo "$nested_out"
     echo "::error::Nested pnpm workspace roots detected"
-    failures+=("(repo-shape) nested pnpm workspace roots")
+    repo_shape_failures+=("(repo-shape) nested pnpm workspace roots")
   fi
   echo "::endgroup::"
 fi
 
+manifest_failures=()
 if [ "${#MANIFESTS[@]}" -eq 0 ]; then
-  if [ "${#failures[@]}" -eq 0 ]; then
+  if [ "${#repo_shape_failures[@]}" -eq 0 ]; then
     echo "No $MODE manifests discovered. Nothing to gate -- success."
     exit 0
-  else
-    echo "FAILED: ${#failures[@]} repo-shape violation(s):"
-    printf '  %s\n' "${failures[@]}"
-    exit 1
   fi
-fi
+else
+  echo "Discovered ${#MANIFESTS[@]} $MODE manifest(s):"
+  printf '  %s\n' "${MANIFESTS[@]}"
+  echo
 
-echo "Discovered ${#MANIFESTS[@]} $MODE manifest(s):"
-printf '  %s\n' "${MANIFESTS[@]}"
-echo
-
-for manifest in "${MANIFESTS[@]}"; do
-  echo "::group::$MODE pin check: $manifest"
-  out="$(classify_one "$manifest")"
-  rc=$?
-  if [ $rc -eq 0 ]; then
-    echo "OK: $manifest (all declared dependencies exact-pinned)"
-  else
-    if [ -n "$out" ]; then
-      echo "$out"
+  for manifest in "${MANIFESTS[@]}"; do
+    echo "::group::$MODE pin check: $manifest"
+    out="$(classify_one "$manifest")"
+    rc=$?
+    if [ $rc -eq 0 ]; then
+      echo "OK: $manifest (all declared dependencies exact-pinned)"
+    else
+      if [ -n "$out" ]; then
+        echo "$out"
+      fi
+      kinds="$(violation_kinds "$out")"
+      echo "::error file=$manifest::Pin check failed for $manifest: ${kinds:-pin check failed}"
+      manifest_failures+=("$manifest")
     fi
-    echo "::error file=$manifest::Non-exact dependency declaration(s) in $manifest"
-    failures+=("$manifest")
-  fi
-  echo "::endgroup::"
-done
+    echo "::endgroup::"
+  done
 
-echo
-if [ "${#failures[@]}" -eq 0 ]; then
-  echo "All ${#MANIFESTS[@]} $MODE manifest(s) are strict-pinned."
-  exit 0
+  echo
+  if [ "${#repo_shape_failures[@]}" -eq 0 ] && [ "${#manifest_failures[@]}" -eq 0 ]; then
+    echo "All ${#MANIFESTS[@]} $MODE manifest(s) are strict-pinned."
+    exit 0
+  fi
 fi
 
-echo "FAILED: ${#failures[@]} of ${#MANIFESTS[@]} $MODE manifest(s) have non-exact declarations:"
-printf '  %s\n' "${failures[@]}"
+# The summary reports repo-shape failures apart from manifest failures,
+# and omits whichever count is zero.
+counts=""
+if [ "${#repo_shape_failures[@]}" -gt 0 ]; then
+  counts="${#repo_shape_failures[@]} repo-shape violation(s)"
+fi
+if [ "${#manifest_failures[@]}" -gt 0 ]; then
+  [ -n "$counts" ] && counts="$counts and "
+  counts="$counts${#manifest_failures[@]} of ${#MANIFESTS[@]} $MODE manifest(s) failing the pin check"
+fi
+echo "FAILED: $counts:"
+for failure in ${repo_shape_failures[@]+"${repo_shape_failures[@]}"} ${manifest_failures[@]+"${manifest_failures[@]}"}; do
+  echo "  $failure"
+done
 exit 1
