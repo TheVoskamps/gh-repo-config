@@ -1,9 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import {
   buildDesiredFiles,
   assertNoUnresolvedTokens,
@@ -549,26 +549,30 @@ test("the install gate and the lockfile regen take Node from the repo's version 
     /for f in \.nvmrc \.node-version \.mise\.toml mise\.toml mise\/config\.toml \.mise\/config\.toml \\\n\s+\.config\/mise\.toml \.config\/mise\/mise\.toml \.config\/mise\/config\.toml \.tool-versions; do/,
   );
   assert.match(block, /git ls-files --stage -- "\$\{f\}"/);
-  assert.match(block, /tomllib\.load\(f\)\.get\("tools", \{\}\)\.get\("node"\)/);
+  assert.match(block, /tomllib\.loads\(contents\)/);
   for (const wf of [gate, rebase]) {
     assert.doesNotMatch(wf, /node-version: 22$/m);
   }
 
-  // A .tool-versions file is chosen only when the line setup-node reads
-  // the version from — the first that is one token, optionally after
-  // `node` or `nodejs` — is a Node line; otherwise Node 22 is used.
+  // A candidate is chosen only when setup-node reads a Node pin from it,
+  // and the step exits 0 whatever the candidates hold; otherwise Node 22
+  // is used.
   const indent = /^\n( +)/.exec(block)[1];
   const script = block
     .replace(/\n +echo "Node version file: $/, "\n")
     .split("\n")
     .map((line) => (line.startsWith(indent) ? line.slice(indent.length) : line))
     .join("\n");
-  const chosen = (toolVersions) => {
+  const chosenFrom = (tree) => {
     const dir = mkdtempSync(join(tmpdir(), "gh-repo-config-test-"));
     try {
       execFileSync("git", ["init", "--quiet"], { cwd: dir });
-      writeFileSync(join(dir, ".tool-versions"), toolVersions);
-      execFileSync("git", ["add", ".tool-versions"], { cwd: dir });
+      for (const [path, body] of Object.entries(tree)) {
+        mkdirSync(dirname(join(dir, path)), { recursive: true });
+        writeFileSync(join(dir, path), body);
+        // Stage the bytes as written, CRLF included, with no warning.
+        execFileSync("git", ["-c", "core.autocrlf=false", "add", path], { cwd: dir });
+      }
       return execFileSync(
         "bash",
         ["-c", `set -euo pipefail\n${script}\nprintf '%s' "\${node_version_file}"`],
@@ -578,13 +582,79 @@ test("the install gate and the lockfile regen take Node from the repo's version 
       rmSync(dir, { recursive: true, force: true });
     }
   };
+  const chosen = (toolVersions) => chosenFrom({ ".tool-versions": toolVersions });
+
+  // .tool-versions: the line setup-node reads the version from — the
+  // first that is one token, optionally after `node` or `nodejs`, with
+  // CR, LF and CRLF each ending a line — must be a Node line.
   assert.equal(chosen("node 20.11.0\n"), ".tool-versions");
   assert.equal(chosen("nodejs v20.11.0\n"), ".tool-versions");
   assert.equal(chosen("python 3.12.1\nnode 20.11.0\n"), ".tool-versions");
+  assert.equal(chosen("nodejs 20.11.0\r\n"), ".tool-versions");
+  assert.equal(chosen("python 3.12.1\r\nnode 20.11.0\r\n"), ".tool-versions");
+  assert.equal(chosen("python 3.12.1\rnode 20.11.0\r"), ".tool-versions");
   assert.equal(chosen("node 20.11.0 # lts\n"), "");
+  assert.equal(chosen("node 20.11.0 # lts\r\n"), "");
   assert.equal(chosen("node 20.11.0 18.19.0\n"), "");
   assert.equal(chosen("golang\nnode 20.11.0\n"), "");
+  assert.equal(chosen("golang\r\nnode 20.11.0\r\n"), "");
   assert.equal(chosen("python 3.12.1\n"), "");
+  assert.equal(chosen("node 20.11.0 \n"), "");
+  assert.equal(chosen(""), "");
+
+  // .nvmrc and .node-version: a version line, or a file that trims to one
+  // token, pins Node; a comment, a blank file or several tokens do not.
+  for (const file of [".nvmrc", ".node-version"]) {
+    const pick = (body) => chosenFrom({ [file]: body });
+    assert.equal(pick("20.11.0\n"), file);
+    assert.equal(pick("v20.11.0\r\n"), file);
+    assert.equal(pick("lts/iron"), file);
+    assert.equal(pick("# the LTS line\n20\n"), file);
+    assert.equal(pick("  20.11.0  \n"), file);
+    assert.equal(pick("\r\n20\r\n"), file);
+    assert.equal(pick("#lts\n20\n"), "");
+    assert.equal(pick("# the LTS line\n"), "");
+    assert.equal(pick("\n \r\n"), "");
+    assert.equal(pick("node 20 \n"), "");
+    assert.equal(pick(""), "");
+  }
+
+  // mise: `[tools] node` must be a non-empty string or a table whose
+  // `version` is one; a file that does not parse is skipped.
+  const mise = (body) => chosenFrom({ "mise.toml": body });
+  assert.equal(mise('[tools]\nnode = "20"\n'), "mise.toml");
+  assert.equal(mise('[tools]\r\nnode = "20"\r\n'), "mise.toml");
+  assert.equal(mise('[tools]\nnode = { version = "20" }\n'), "mise.toml");
+  assert.equal(mise('[tools]\nnode = ""\n'), "");
+  assert.equal(mise('[tools]\nnode = { version = "" }\n'), "");
+  assert.equal(mise("[tools]\nnode = {}\n"), "");
+  assert.equal(mise("[tools]\nnode = 20\n"), "");
+  assert.equal(mise('[tools]\nnode = ["20"]\n'), "");
+  assert.equal(mise('[tools]\npython = "3.12"\n'), "");
+  assert.equal(mise("[tools\nnode = 20\n"), "");
+  assert.equal(mise(`a = ${"[".repeat(20000)}${"]".repeat(20000)}\n`), "");
+  assert.equal(mise(Buffer.from([0xff, 0xfe, 0x00, 0x5b])), "");
+
+  // Candidates are taken in order, and a skipped one passes to the next.
+  assert.equal(
+    chosenFrom({
+      ".nvmrc": "# none\n",
+      "mise.toml": '[tools]\nnode = ""\n',
+      ".tool-versions": "nodejs 20\r\n",
+    }),
+    ".tool-versions",
+  );
+  assert.equal(chosenFrom({ ".nvmrc": "22\n", ".tool-versions": "nodejs 20\n" }), ".nvmrc");
+  assert.equal(
+    chosenFrom({ ".config/mise/config.toml": '[tools]\nnode = "20"\n' }),
+    ".config/mise/config.toml",
+  );
+
+  // A JSON candidate is read as setup-node reads a package.json, and one
+  // nested past every parser's depth is skipped.
+  assert.equal(chosenFrom({ ".nvmrc": '{"engines":{"node":"20"}}' }), ".nvmrc");
+  assert.equal(chosenFrom({ ".nvmrc": '{"name":"x"}' }), "");
+  assert.equal(chosenFrom({ ".nvmrc": "[ ".repeat(200000) }), "");
 
   // The regen job reads the file from the default-branch checkout:
   // after Checkout and before any pass checks out a PR head.
@@ -617,12 +687,28 @@ test("the install gate and the lockfile regen install pnpm with a SHA-pinned pnp
     assert.equal((wf.match(/uses: pnpm\/action-setup@/g) ?? []).length, 1);
     // pnpm/action-setup's bootstrap needs the Node `Set up Node` installs.
     assert.ok(wf.indexOf("- name: Set up Node") < wf.indexOf("- name: Set up pnpm"));
-    // An unreadable root package.json, however it fails to parse, pins
-    // no pnpm rather than failing the step.
-    assert.match(
-      wf,
-      /json\.load\(f\)\.get\("packageManager", ""\)\n\s+except \(OSError, ValueError, AttributeError, RecursionError\):/,
-    );
+    // A root package.json that cannot be read, parsed or printed pins no
+    // pnpm, and the read exits 0 rather than failing the step.
+    const m = /root_pm="\$\(python3 -c '\n([\s\S]+?)\n +'\)"/.exec(wf);
+    assert.ok(m, "a root packageManager read");
+    const read = m[1].replace(/^ {10}/gm, "");
+    const rootPm = (packageJson) => {
+      const dir = mkdtempSync(join(tmpdir(), "gh-repo-config-test-"));
+      try {
+        if (packageJson !== undefined) writeFileSync(join(dir, "package.json"), packageJson);
+        return execFileSync("python3", ["-c", read], { cwd: dir, encoding: "utf8" });
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    };
+    assert.equal(rootPm('{"packageManager":"pnpm@9.15.0"}'), "pnpm@9.15.0\n");
+    assert.equal(rootPm('{"packageManager":"pnpm@9.15.0\\ud800"}'), "\n");
+    assert.equal(rootPm('{"packageManager":5}'), "\n");
+    assert.equal(rootPm('["pnpm@9.15.0"]'), "\n");
+    assert.equal(rootPm("[".repeat(200000)), "\n");
+    assert.equal(rootPm(Buffer.from([0xff, 0xfe])), "\n");
+    assert.equal(rootPm("{"), "\n");
+    assert.equal(rootPm(undefined), "\n");
   }
 
   // The regen pass gets pnpm from `Set up pnpm` alone, never Corepack.
