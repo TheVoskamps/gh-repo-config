@@ -291,10 +291,15 @@ test("a malformed auto-rebase-schedule is a hard error naming the key", () => {
     " 0 9 * * 1-5",
     "0 9 * * 1-5 ",
     "0\t9 * * 1-5",
+    "0 9\u0007 * * 1-5",
+    "0 9 * * 1-5\u007f",
+    "0 9 * * \u00851-5",
+    "0 9 * * 1–5",
+    "0 9 * * \ud8001-5",
   ]) {
     assert.throws(
       () => parseOrgConfig(JSON.stringify({ "auto-rebase-schedule": ["0 15 * * *", entry] })),
-      /"auto-rebase-schedule": every entry must be five cron fields/,
+      /"auto-rebase-schedule": every entry must be five cron fields of printable ASCII/,
       JSON.stringify(entry),
     );
   }

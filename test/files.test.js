@@ -196,6 +196,38 @@ test("a registry name or value, or an ignore pattern, holding a __…__ run buil
   assert.match(a, /^ {10}- "__FOO__"$/m);
 });
 
+test("a named group's name or pattern holding a __…__ run builds an identical dependabot.yml on every repo", () => {
+  const options = {
+    namedDependabotGroups: { "__GH_REPO__-sdk": ["@acme/*"], acme: ["a__B__", "__GH_ORG__-x"] },
+  };
+  const dependabotOf = (ctx) =>
+    buildDesiredFiles(ctx, options).find((f) => f.path === ".github/dependabot.yml").content;
+  const a = dependabotOf(CTX);
+  assert.equal(dependabotOf({ org: "Other", repo: "else", defaultBranch: CTX.defaultBranch }), a);
+  assert.match(a, /^ {6}__GH_REPO__-sdk:$/m);
+  assert.match(a, /^ {10}- "a__B__"$/m);
+  assert.match(a, /^ {10}- "__GH_ORG__-x"$/m);
+});
+
+test("an identity value holding a line and a schedule: key leaves the org's schedule in the template's cron run", () => {
+  const REBASE = ".github/workflows/auto-rebase-prs.yml";
+  const prAutomationIdentity = {
+    appName: "acme-pr-bot",
+    appClientIdSecret: "ACME_ID",
+    appPrivateKeySecret: "ACME_KEY",
+    botSlug: 'acme[bot]\n  schedule:\n    - cron: "1 1 * * *"',
+  };
+  const schedule = ["0 9 * * 1-5"];
+  const content = buildDesiredFiles(CTX, {
+    prAutomationIdentity,
+    autoRebaseSchedule: schedule,
+  }).find((f) => f.path === REBASE).content;
+  const lines = content.split("\n");
+  assert.equal(lines.filter((l) => l === '    - cron: "0 9 * * 1-5"').length, 1);
+  assert.ok(!content.includes("0 15-23 * * 1-5"), "the template's default entries are replaced");
+  assert.ok(content.includes(prAutomationIdentity.botSlug), "the identity value renders as given");
+});
+
 test("the CodeQL config lands at the exact path the workflow's config-file: line references", () => {
   const files = buildDesiredFiles(CTX);
   const workflow = files.find((f) => f.path === ".github/workflows/codeql.yml");
