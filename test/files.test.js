@@ -1,5 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   buildDesiredFiles,
   assertNoUnresolvedTokens,
@@ -545,11 +549,42 @@ test("the install gate and the lockfile regen take Node from the repo's version 
     /for f in \.nvmrc \.node-version \.mise\.toml mise\.toml mise\/config\.toml \.mise\/config\.toml \\\n\s+\.config\/mise\.toml \.config\/mise\/mise\.toml \.config\/mise\/config\.toml \.tool-versions; do/,
   );
   assert.match(block, /git ls-files --stage -- "\$\{f\}"/);
-  assert.match(block, /grep -qE '\^node\(js\)\?\[\[:space:\]\]\+\[\^\[:space:\]\]'/);
   assert.match(block, /tomllib\.load\(f\)\.get\("tools", \{\}\)\.get\("node"\)/);
   for (const wf of [gate, rebase]) {
     assert.doesNotMatch(wf, /node-version: 22$/m);
   }
+
+  // A .tool-versions file is chosen only when the line setup-node reads
+  // the version from — the first that is one token, optionally after
+  // `node` or `nodejs` — is a Node line; otherwise Node 22 is used.
+  const indent = /^\n( +)/.exec(block)[1];
+  const script = block
+    .replace(/\n +echo "Node version file: $/, "\n")
+    .split("\n")
+    .map((line) => (line.startsWith(indent) ? line.slice(indent.length) : line))
+    .join("\n");
+  const chosen = (toolVersions) => {
+    const dir = mkdtempSync(join(tmpdir(), "gh-repo-config-test-"));
+    try {
+      execFileSync("git", ["init", "--quiet"], { cwd: dir });
+      writeFileSync(join(dir, ".tool-versions"), toolVersions);
+      execFileSync("git", ["add", ".tool-versions"], { cwd: dir });
+      return execFileSync(
+        "bash",
+        ["-c", `set -euo pipefail\n${script}\nprintf '%s' "\${node_version_file}"`],
+        { cwd: dir, encoding: "utf8" },
+      );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+  assert.equal(chosen("node 20.11.0\n"), ".tool-versions");
+  assert.equal(chosen("nodejs v20.11.0\n"), ".tool-versions");
+  assert.equal(chosen("python 3.12.1\nnode 20.11.0\n"), ".tool-versions");
+  assert.equal(chosen("node 20.11.0 # lts\n"), "");
+  assert.equal(chosen("node 20.11.0 18.19.0\n"), "");
+  assert.equal(chosen("golang\nnode 20.11.0\n"), "");
+  assert.equal(chosen("python 3.12.1\n"), "");
 
   // The regen job reads the file from the default-branch checkout:
   // after Checkout and before any pass checks out a PR head.
@@ -582,6 +617,12 @@ test("the install gate and the lockfile regen install pnpm with a SHA-pinned pnp
     assert.equal((wf.match(/uses: pnpm\/action-setup@/g) ?? []).length, 1);
     // pnpm/action-setup's bootstrap needs the Node `Set up Node` installs.
     assert.ok(wf.indexOf("- name: Set up Node") < wf.indexOf("- name: Set up pnpm"));
+    // An unreadable root package.json, however it fails to parse, pins
+    // no pnpm rather than failing the step.
+    assert.match(
+      wf,
+      /json\.load\(f\)\.get\("packageManager", ""\)\n\s+except \(OSError, ValueError, AttributeError, RecursionError\):/,
+    );
   }
 
   // The regen pass gets pnpm from `Set up pnpm` alone, never Corepack.

@@ -430,7 +430,10 @@ jobs:
                 grep -qE '^[^[:space:]#]' "${f}" || continue
                 ;;
               .tool-versions)
-                grep -qE '^node(js)?[[:space:]]+[^[:space:]]' "${f}" || continue
+                # setup-node takes the first line that is one token,
+                # optionally after `node` or `nodejs`, as the version.
+                grep -m1 -E '^(node(js)?[[:space:]]+)?v?[^[:space:]]+$' "${f}" \
+                  | grep -qE '^node(js)?[[:space:]]' || continue
                 ;;
               *.toml)
                 python3 -c '
@@ -488,7 +491,7 @@ jobs:
           try:
               with open("package.json") as f:
                   pm = json.load(f).get("packageManager", "")
-          except (OSError, ValueError, AttributeError):
+          except (OSError, ValueError, AttributeError, RecursionError):
               pm = ""
           print(pm if isinstance(pm, str) else "")
           ')"
