@@ -59,14 +59,15 @@ interface RawDefaultSetup {
 
 /**
  * The read outcome, distinguishing an unavailable feature/plan (a 403 or
- * 404, which callers treat as report-and-skip) from a real read.
+ * 404) from a real read.
  */
 export type DefaultSetupReadResult =
   | { readonly kind: "read"; readonly status: DefaultSetupStatus }
   /**
    * The endpoint returned a 403/404 — code scanning is not available on
-   * this repo/plan. Not an error; the caller reports-and-skips the whole
-   * default-setup convergence for this repo.
+   * this repo/plan. Not thrown; the caller reports-and-skips the whole
+   * default-setup convergence for this repo, except that it fails a 403
+   * on a repo whose Code Security it expects on.
    */
   | { readonly kind: "unavailable"; readonly status: number };
 
@@ -150,7 +151,8 @@ export class CodeScanningClient {
   /**
    * Read the current default-setup state. A 403/404 (feature/plan
    * unavailable) is reported as `unavailable` rather than thrown — the
-   * caller report-and-skips this repo's default-setup convergence. Any
+   * caller report-and-skips this repo's default-setup convergence, or
+   * fails it on a 403 when it expects Code Security on. Any
    * other non-ok status is a real failure and throws (auth/scope errors
    * must not be silently swallowed).
    */

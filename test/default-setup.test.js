@@ -1,6 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { CodeScanningClient, convergeDefaultSetup } from "../dist/index.js";
+import {
+  CodeScanningClient,
+  CODE_SECURITY_ENABLE_RETRY_DELAYS_MS,
+  convergeDefaultSetup,
+} from "../dist/index.js";
 
 const SHIPPED_WORKFLOW = "jobs:\n  codeql-required:\n    name: codeql-required\n";
 
@@ -105,6 +109,99 @@ test("default-setup: a 403 read (no plan) is report-and-skip, not a failure", as
     if (url.includes("/default-setup") && method === "GET") return resp(403, {}, false);
   });
   const result = await convergeDefaultSetup(c, "O", "r", false);
+  assert.equal(result.outcome, "skipped");
+});
+
+test("default-setup: a 403 read with Code Security set to enable is a failed outcome naming the cause", async () => {
+  const { client: c, calls } = client((url, method) => {
+    if (url.includes("/default-setup") && method === "GET") return resp(403, {}, false);
+  });
+  const sleeps = [];
+  const result = await convergeDefaultSetup(c, "O", "r", false, true, {
+    sleep: async (ms) => {
+      sleeps.push(ms);
+    },
+  });
+  assert.equal(result.outcome, "failed");
+  assert.equal(result.reason, "code scanning unavailable (403) with Code Security set to enable");
+  assert.deepEqual(result.staleConfigurationsDeleted, []);
+  // Code Security was on before this pass, so the 403 is not re-read.
+  assert.deepEqual(sleeps, []);
+  assert.equal(
+    calls.filter((x) => x.url.includes("/default-setup") && x.method === "GET").length,
+    1,
+  );
+});
+
+// A default-setup read that answers 403 for its first `lag` calls, then
+// `configured`; with `lag` past the retries it never stops answering 403.
+function laggingClient(lag) {
+  let reads = 0;
+  return client((url, method) => {
+    if (url.includes("/default-setup") && method === "GET") {
+      reads++;
+      return reads <= lag
+        ? resp(403, {}, false)
+        : resp(200, { state: "configured", languages: [] });
+    }
+    if (url.includes("/default-setup") && method === "PATCH") return resp(200, {});
+    return noAnalyses(url, method);
+  });
+}
+
+function defaultSetupReads(calls) {
+  return calls.filter((x) => x.url.includes("/default-setup") && x.method === "GET").length;
+}
+
+test("default-setup: a 403 read just after this pass enabled Code Security is re-read until it succeeds", async () => {
+  const { client: c, calls } = laggingClient(2);
+  const sleeps = [];
+  const result = await convergeDefaultSetup(c, "O", "r", false, true, {
+    codeSecurityEnabledThisPass: true,
+    retryDelaysMs: [10, 20, 30],
+    sleep: async (ms) => {
+      sleeps.push(ms);
+    },
+  });
+  assert.equal(result.outcome, "changed");
+  assert.deepEqual(sleeps, [10, 20]);
+  assert.equal(defaultSetupReads(calls), 3);
+});
+
+test("default-setup: a 403 read that persists through every re-read after the enable fails the repo", async () => {
+  const { client: c, calls } = laggingClient(Infinity);
+  const sleeps = [];
+  const result = await convergeDefaultSetup(c, "O", "r", false, true, {
+    codeSecurityEnabledThisPass: true,
+    sleep: async (ms) => {
+      sleeps.push(ms);
+    },
+  });
+  assert.equal(result.outcome, "failed");
+  assert.equal(result.reason, "code scanning unavailable (403) with Code Security set to enable");
+  assert.deepEqual(sleeps, [...CODE_SECURITY_ENABLE_RETRY_DELAYS_MS]);
+  assert.equal(defaultSetupReads(calls), CODE_SECURITY_ENABLE_RETRY_DELAYS_MS.length + 1);
+});
+
+test("default-setup: a dry run never re-reads a 403, whatever the caller reports", async () => {
+  const { client: c, calls } = laggingClient(Infinity);
+  const sleeps = [];
+  const result = await convergeDefaultSetup(c, "O", "r", true, true, {
+    codeSecurityEnabledThisPass: true,
+    sleep: async (ms) => {
+      sleeps.push(ms);
+    },
+  });
+  assert.equal(result.outcome, "failed");
+  assert.deepEqual(sleeps, []);
+  assert.equal(defaultSetupReads(calls), 1);
+});
+
+test("default-setup: a 404 read with Code Security set to enable is still report-and-skip", async () => {
+  const { client: c } = client((url, method) => {
+    if (url.includes("/default-setup") && method === "GET") return resp(404, {}, false);
+  });
+  const result = await convergeDefaultSetup(c, "O", "r", false, true);
   assert.equal(result.outcome, "skipped");
 });
 

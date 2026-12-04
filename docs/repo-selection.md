@@ -6,8 +6,10 @@ levels of the decision: a repo's own value, and — in the same property's
 schema — the `default_value` every repo without a value of its own falls
 back to.
 
-The other property the sweep uses, `gh-repo-config-version`, is the
-per-repo applied-release stamp and takes no part in this decision.
+No other property the sweep uses takes part in this decision:
+`gh-repo-config-version` is the per-repo applied-release stamp, and
+`gh-repo-config-private-code-security` chooses Code Security on a
+private repo that is already managed.
 
 ## Provisioning contract
 

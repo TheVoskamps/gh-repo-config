@@ -91,10 +91,30 @@ test("PROPERTY_NAMES no longer carries a separate org-default property", () => {
   // Issue #68 retired the org-level default property: selection reads one
   // property at both levels, so a second name here would be a second
   // source of truth to drift.
-  assert.deepEqual(Object.keys(PROPERTY_NAMES).sort(), ["mode", "version"]);
+  assert.deepEqual(Object.keys(PROPERTY_NAMES).sort(), ["mode", "privateCodeSecurity", "version"]);
+  assert.equal(PROPERTY_NAMES.privateCodeSecurity, "gh-repo-config-private-code-security");
 });
 
-test("readAllRepoValues projects mode and version, unset -> undefined", async () => {
+test("readPrivateCodeSecurityDefault reads its own property's schema, with provenance", async () => {
+  const cases = [
+    { route: { body: { default_value: "enable" } }, read: { provenance: "set", raw: "enable" } },
+    { route: { body: {} }, read: { provenance: "defined-no-value" } },
+    { route: { status: 404, body: {} }, read: { provenance: "not-defined" } },
+  ];
+  for (const { route, read } of cases) {
+    const fetch = fakeFetch([
+      { match: `/properties/schema/gh-repo-config-private-code-security`, ...route },
+    ]);
+    const client = new OrgPropertiesClient({ org: "Org", token: "t", fetch });
+    assert.deepEqual(await client.readPrivateCodeSecurityDefault(), read);
+    assert.deepEqual(
+      fetch.calls.map((c) => c.method),
+      ["GET"],
+    );
+  }
+});
+
+test("readAllRepoValues projects mode, version and private code security, unset -> undefined", async () => {
   const fetch = fakeFetch([
     {
       match: "/properties/values?",
@@ -104,6 +124,7 @@ test("readAllRepoValues projects mode and version, unset -> undefined", async ()
           properties: [
             { property_name: PROPERTY_NAMES.mode, value: "opt-in" },
             { property_name: PROPERTY_NAMES.version, value: "0.1.0" },
+            { property_name: PROPERTY_NAMES.privateCodeSecurity, value: "enable" },
           ],
         },
         {
@@ -116,8 +137,8 @@ test("readAllRepoValues projects mode and version, unset -> undefined", async ()
   const client = new OrgPropertiesClient({ org: "Org", token: "t", fetch });
   const values = await client.readAllRepoValues();
   assert.deepEqual(values, [
-    { repo: "r1", mode: "opt-in", version: "0.1.0" },
-    { repo: "r2", mode: undefined, version: undefined },
+    { repo: "r1", mode: "opt-in", version: "0.1.0", privateCodeSecurity: "enable" },
+    { repo: "r2", mode: undefined, version: undefined, privateCodeSecurity: undefined },
   ]);
 });
 

@@ -15,11 +15,17 @@
  *   `GET`/`PUT /repos/{o}/{r}/automated-security-fixes` (`GET` returns
  *   `{ enabled, paused }`).
  * - Repo settings (secret scanning + push protection, delegated bypass,
- *   merge-button / PR-hygiene): `GET`/`PATCH /repos/{o}/{r}`.
+ *   Code Security, merge-button / PR-hygiene, visibility):
+ *   `GET`/`PATCH /repos/{o}/{r}`.
+ * - Private vulnerability reporting:
+ *   `GET`/`PUT /repos/{o}/{r}/private-vulnerability-reporting` (`GET`
+ *   returns `{ enabled }`; `PUT` enables it, returning 204).
  *
- * Every write is read-then-PATCH: read the current value first and
- * write only the sub-keys that differ, so an already-converged repo
- * produces zero mutations (a repeat sweep is a no-op).
+ * Every write but the delegated-bypass enablement is read-then-write:
+ * read the current value first and `PUT` or `PATCH` only what differs,
+ * so an already-converged repo produces no other mutation on a repeat
+ * sweep. The delegated bypass has no stable per-repo read, so it is
+ * written on every pass.
  */
 
 /** Config for {@link RepoSettingsClient}. */
@@ -35,12 +41,23 @@ export interface RepoSettingsClientOptions {
 /** A `security_and_analysis` sub-setting's status, as GitHub reports it. */
 export type SecurityAnalysisStatus = "enabled" | "disabled";
 
+/** A repo's visibility, as GitHub reports it on the repo object. */
+export type RepoVisibility = "public" | "private" | "internal";
+
 /** The current state of the settings this client reads/converges. */
 export interface RepoSecuritySettings {
+  /** `undefined` when the repo object carries no recognized visibility. */
+  readonly visibility: RepoVisibility | undefined;
+  /**
+   * Private vulnerability reporting's state on a public repo, or
+   * `undefined` on any other visibility, where it is never read.
+   */
+  readonly privateVulnerabilityReportingEnabled: boolean | undefined;
   readonly vulnerabilityAlertsEnabled: boolean;
   readonly automatedSecurityFixesEnabled: boolean;
   readonly secretScanning: SecurityAnalysisStatus | undefined;
   readonly secretScanningPushProtection: SecurityAnalysisStatus | undefined;
+  readonly codeSecurity: SecurityAnalysisStatus | undefined;
   readonly allowMergeCommit: boolean;
   readonly allowSquashMerge: boolean;
   readonly allowRebaseMerge: boolean;
@@ -53,9 +70,11 @@ interface RawSecurityAndAnalysisEntry {
 }
 
 interface RawRepo {
+  readonly visibility?: string;
   readonly security_and_analysis?: {
     readonly secret_scanning?: RawSecurityAndAnalysisEntry;
     readonly secret_scanning_push_protection?: RawSecurityAndAnalysisEntry;
+    readonly code_security?: RawSecurityAndAnalysisEntry;
   };
   readonly allow_merge_commit?: boolean;
   readonly allow_squash_merge?: boolean;
@@ -67,6 +86,10 @@ interface RawRepo {
 interface RawAutomatedSecurityFixes {
   readonly enabled: boolean;
   readonly paused: boolean;
+}
+
+interface RawPrivateVulnerabilityReporting {
+  readonly enabled: boolean;
 }
 
 /**
@@ -95,24 +118,38 @@ export class RepoSettingsClient {
   /**
    * Read the full current-state snapshot this converger cares about:
    * Dependabot alerts, Dependabot security updates, secret scanning +
-   * push protection status, and the merge-button settings. One extra
-   * round-trip (`GET /repos/{o}/{r}`) is shared by both the security
-   * sub-keys and the merge-button settings since they live on the same
-   * repo object.
+   * push protection and Code Security status, the merge-button settings,
+   * the repo's visibility, and, on a public repo only, private
+   * vulnerability reporting. One extra round-trip (`GET /repos/{o}/{r}`)
+   * is shared by the security sub-keys, the merge-button settings and the
+   * visibility since they live on the same repo object; the private
+   * vulnerability reporting read waits on it for the visibility.
    */
   async readSettings(owner: string, repo: string): Promise<RepoSecuritySettings> {
-    const [vulnerabilityAlertsEnabled, automatedSecurityFixesEnabled, rawRepo] = await Promise.all([
-      this.readVulnerabilityAlertsEnabled(owner, repo),
-      this.readAutomatedSecurityFixesEnabled(owner, repo),
-      this.readRepo(owner, repo),
-    ]);
+    const [vulnerabilityAlertsEnabled, automatedSecurityFixesEnabled, [rawRepo, pvrEnabled]] =
+      await Promise.all([
+        this.readVulnerabilityAlertsEnabled(owner, repo),
+        this.readAutomatedSecurityFixesEnabled(owner, repo),
+        this.readRepo(owner, repo).then(
+          async (raw) =>
+            [
+              raw,
+              asVisibility(raw.visibility) === "public"
+                ? await this.readPrivateVulnerabilityReportingEnabled(owner, repo)
+                : undefined,
+            ] as const,
+        ),
+      ]);
 
     const secAnalysis = rawRepo.security_and_analysis;
     return {
+      visibility: asVisibility(rawRepo.visibility),
+      privateVulnerabilityReportingEnabled: pvrEnabled,
       vulnerabilityAlertsEnabled,
       automatedSecurityFixesEnabled,
       secretScanning: asStatus(secAnalysis?.secret_scanning?.status),
       secretScanningPushProtection: asStatus(secAnalysis?.secret_scanning_push_protection?.status),
+      codeSecurity: asStatus(secAnalysis?.code_security?.status),
       allowMergeCommit: rawRepo.allow_merge_commit ?? false,
       allowSquashMerge: rawRepo.allow_squash_merge ?? false,
       allowRebaseMerge: rawRepo.allow_rebase_merge ?? false,
@@ -160,6 +197,32 @@ export class RepoSettingsClient {
     return body.enabled;
   }
 
+  private async readPrivateVulnerabilityReportingEnabled(
+    owner: string,
+    repo: string,
+  ): Promise<boolean> {
+    const url = `${this.apiBase}/repos/${owner}/${repo}/private-vulnerability-reporting`;
+    const res = await this.doFetch(url, { headers: this.headers() });
+    if (!res.ok) {
+      throw new Error(
+        `Failed to read private-vulnerability-reporting for ${owner}/${repo}: ${res.status} ${res.statusText}`,
+      );
+    }
+    const body = (await res.json()) as RawPrivateVulnerabilityReporting;
+    return body.enabled;
+  }
+
+  /**
+   * `PUT /repos/{o}/{r}/private-vulnerability-reporting` — enable private
+   * vulnerability reporting. GitHub offers it on public repos only.
+   * Returns the raw response so the caller can treat a 422 as
+   * report-and-skip.
+   */
+  async enablePrivateVulnerabilityReporting(owner: string, repo: string): Promise<Response> {
+    const url = `${this.apiBase}/repos/${owner}/${repo}/private-vulnerability-reporting`;
+    return this.doFetch(url, { method: "PUT", headers: this.headers() });
+  }
+
   /**
    * `PUT /repos/{o}/{r}/vulnerability-alerts` — enable Dependabot alerts.
    * Returns the raw response so the caller can treat a 422 (entitlement)
@@ -204,6 +267,17 @@ export class RepoSettingsClient {
     }
     return this.patchRepo(owner, repo, {
       security_and_analysis: securityAndAnalysis,
+    });
+  }
+
+  /**
+   * `PATCH /repos/{o}/{r}` setting `security_and_analysis.code_security`
+   * to `enabled`. Returns the raw response so the caller decides what a
+   * 422 means.
+   */
+  async enableCodeSecurity(owner: string, repo: string): Promise<Response> {
+    return this.patchRepo(owner, repo, {
+      security_and_analysis: { code_security: { status: "enabled" } },
     });
   }
 
@@ -278,6 +352,13 @@ export class RepoSettingsClient {
 function asStatus(status: string | undefined): SecurityAnalysisStatus | undefined {
   if (status === "enabled" || status === "disabled") {
     return status;
+  }
+  return undefined;
+}
+
+function asVisibility(visibility: string | undefined): RepoVisibility | undefined {
+  if (visibility === "public" || visibility === "private" || visibility === "internal") {
+    return visibility;
   }
   return undefined;
 }

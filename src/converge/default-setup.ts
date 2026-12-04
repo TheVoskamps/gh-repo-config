@@ -20,10 +20,15 @@
  *
  * Entitlement / availability responses (403/404 meaning "code scanning
  * not available on this repo/plan") are report-and-skip, scoped to these
- * calls only. Auth/scope errors are real failures that propagate (the
- * client throws), so the sweep's per-repo try/catch records that repo as
- * `failed`.
+ * calls only. The exception is a 403 on the read when the caller reports
+ * Code Security enabled, which is a `failed` outcome the sweep records as
+ * the repo's failure. When the caller's own pass just turned Code Security
+ * on, that 403 is re-read a few times first, since GitHub can take a moment
+ * to apply the enable. Auth/scope errors are real failures that propagate
+ * (the client throws), so the sweep's per-repo try/catch records that
+ * repo as `failed`.
  */
+import { setTimeout as wait } from "node:timers/promises";
 import type { CodeScanningClient } from "../github/code-scanning.js";
 
 /**
@@ -39,6 +44,26 @@ const CODEQL_WORKFLOW_PATH = ".github/workflows/codeql.yml";
 /** The shipped workflow's `codeql-required` job key, under `jobs:`. */
 const CODEQL_REQUIRED_JOB = /^[ \t]+codeql-required:[ \t]*(#.*)?$/m;
 
+/**
+ * The waits, in milliseconds, before each re-read of a 403 default-setup
+ * read on a repo whose Code Security this pass turned on.
+ */
+export const CODE_SECURITY_ENABLE_RETRY_DELAYS_MS: readonly number[] = [2000, 4000, 8000];
+
+/** Options for {@link convergeDefaultSetup}. */
+export interface DefaultSetupOptions {
+  /**
+   * `true` when Code Security was off at the start of this pass and the
+   * pass turned it on. Only then, and outside a dry run, is a 403 on the
+   * read re-read before it fails the repo.
+   */
+  readonly codeSecurityEnabledThisPass?: boolean;
+  /** The waits before each re-read; {@link CODE_SECURITY_ENABLE_RETRY_DELAYS_MS} by default. */
+  readonly retryDelaysMs?: readonly number[];
+  /** Waits `ms` milliseconds; a timer by default. */
+  readonly sleep?: (ms: number) => Promise<void>;
+}
+
 /** One repo's default-setup convergence outcome. */
 export type DefaultSetupOutcome =
   /** Was `configured` (or other non-target) → PATCHed to not-configured. */
@@ -46,16 +71,22 @@ export type DefaultSetupOutcome =
   /** Already `not-configured` — no write needed. */
   | "already-converged"
   /** Feature/plan unavailable (403/404) — reported, not an error. */
-  | "skipped";
+  | "skipped"
+  /**
+   * The read returned 403 on a private repo whose Code Security is set to
+   * `enable` — the sweep records the repo as failed and leaves it
+   * unstamped.
+   */
+  | "failed";
 
 /** Full result of converging one repo's CodeQL default-setup state. */
 export interface DefaultSetupConvergeResult {
   readonly outcome: DefaultSetupOutcome;
-  /** Why it was skipped (unavailability), or the prior state on change. */
+  /** Why it was skipped (unavailability) or failed, or the prior state on change. */
   readonly reason?: string;
   /**
    * The `/language:*` categories whose configurations were deleted, or in
-   * a dry run would be. Empty when the outcome is `skipped`.
+   * a dry run would be. Empty when the outcome is `skipped` or `failed`.
    */
   readonly staleConfigurationsDeleted: readonly string[];
   /** Why the stale-configuration deletion did not run, or stopped. */
@@ -81,14 +112,36 @@ export interface StaleConfigurationsResult {
  * @param owner the target repo's owner (org/user).
  * @param repo the target repo's name (without owner).
  * @param dryRun when `true`, decide and report the diff without writing.
+ * @param codeSecurityEnabled `true` on a private repo whose Code Security
+ *   is set to `enable` and is on, where a 403 on the read is a `failed`
+ *   outcome rather than a skip.
+ * @param options when this pass turned Code Security on, and how long to
+ *   wait between re-reads of a 403.
  */
 export async function convergeDefaultSetup(
   client: CodeScanningClient,
   owner: string,
   repo: string,
   dryRun: boolean,
+  codeSecurityEnabled = false,
+  options: DefaultSetupOptions = {},
 ): Promise<DefaultSetupConvergeResult> {
-  const read = await client.readDefaultSetup(owner, repo);
+  let read = await client.readDefaultSetup(owner, repo);
+  if (codeSecurityEnabled && options.codeSecurityEnabledThisPass === true && !dryRun) {
+    const sleep = options.sleep ?? ((ms: number) => wait(ms));
+    for (const ms of options.retryDelaysMs ?? CODE_SECURITY_ENABLE_RETRY_DELAYS_MS) {
+      if (read.kind !== "unavailable" || read.status !== 403) break;
+      await sleep(ms);
+      read = await client.readDefaultSetup(owner, repo);
+    }
+  }
+  if (read.kind === "unavailable" && read.status === 403 && codeSecurityEnabled) {
+    return {
+      outcome: "failed",
+      reason: "code scanning unavailable (403) with Code Security set to enable",
+      staleConfigurationsDeleted: [],
+    };
+  }
   if (read.kind === "unavailable") {
     return {
       outcome: "skipped",

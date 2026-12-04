@@ -2,7 +2,7 @@
  * The selection-loop walking skeleton (issue #13, slice 2), plus the
  * merge pass that makes fan-out runs unattended end to end (issue #24).
  *
- * Reads the selection/stamp org custom properties, applies the
+ * Reads the org custom properties that drive the sweep, applies the
  * precedence table + version-skip to every repo, converges each due
  * repo, and re-stamps the converged repos with the current release
  * version. `runSweep`'s `converge` step is an injectable callback — the
@@ -55,9 +55,10 @@
  * (file convergence was a no-op, or its converger PR merged this tick).
  * A repo whose file PR is still open is DEFERRED (ruleset skipped) and
  * NOT stamped this tick; the next tick retries. This ordering gate
- * applies only when a ruleset step is injected — without one, stamping
- * is gated on the file/GHAS/default-setup converge steps alone, exactly
- * as before issue #16.
+ * applies only when a ruleset step is injected — without one, every repo
+ * whose file/GHAS/default-setup converge steps succeeded is stamped,
+ * less a private repo left unstamped because its
+ * `gh-repo-config-private-code-security` value did not resolve.
  */
 import { normalizeDefaultMode, type DefaultMode } from "./config/selection.js";
 import { decideRepo, type RepoAction } from "./stamp/decide.js";
@@ -76,7 +77,11 @@ import { convergeRepoFiles, type ConvergeResult } from "./converge/writer.js";
 import { readOrgCommunityFiles } from "./converge/community.js";
 import { sweeperHumanApprovalPaths, type CommunityFileContent } from "./converge/files.js";
 import { RepoSettingsClient, type RepoSettingsClientOptions } from "./github/settings.js";
-import { convergeGhasSettings, type GhasConvergeResult } from "./converge/ghas.js";
+import {
+  convergeGhasSettings,
+  type GhasConvergeResult,
+  type PrivateCodeSecurity,
+} from "./converge/ghas.js";
 import { CodeScanningClient, type CodeScanningClientOptions } from "./github/code-scanning.js";
 import {
   convergeDefaultSetup,
@@ -148,6 +153,24 @@ export interface SweepReport {
    * {@link describeDefaultModeProvenanceFailure}).
    */
   readonly defaultModeProvenance: DefaultModeProvenance;
+  /**
+   * Where the `gh-repo-config-private-code-security` schema default came
+   * from. Either no-value provenance resolves every private repo with no
+   * value of its own to `leave-as-is`, leaves it unstamped (see
+   * {@link codeSecurityUnstamped}), and is what the `sweep` CLI
+   * subcommand exits non-zero on (see
+   * {@link describePrivateCodeSecurityProvenanceFailure}).
+   */
+  readonly privateCodeSecurityProvenance: DefaultModeProvenance;
+  /**
+   * Private repos whose converge steps, ruleset included, all succeeded
+   * but that were not stamped, because they carry no
+   * `gh-repo-config-private-code-security` value of their own and the
+   * property has no schema default. Not
+   * failures: the next tick after the property is provisioned converges
+   * and stamps them.
+   */
+  readonly codeSecurityUnstamped: readonly string[];
   /** `true` when no stamping was performed (see {@link SweepOptions}). */
   readonly dryRun: boolean;
   readonly results: readonly SweepRepoResult[];
@@ -219,10 +242,11 @@ export interface SweepReport {
    */
   readonly stamped: readonly string[];
   /**
-   * Repos that did not end the sweep successfully: the converge step
-   * threw, convergence succeeded but the subsequent `stampVersion` batch
-   * write for that repo failed, or that repo's merge-pass work (listing
-   * or evaluating/merging its open PRs) threw an unexpected error. Not
+   * Repos that did not end the sweep successfully: a converge step
+   * threw or returned a `failed` outcome, convergence succeeded but the
+   * subsequent `stampVersion` batch write for that repo failed, or that
+   * repo's merge-pass work (listing or evaluating/merging its open PRs)
+   * threw an unexpected error. Not
    * stamped, not up to date, not confirmed merged — must be retried on
    * the next sweep. A non-empty `failed` means the sweep as a whole did
    * not fully succeed; see `runSweepFromEnv`'s exit-code contract in
@@ -327,9 +351,13 @@ function describeGhasResult(result: GhasConvergeResult): string {
   const changed = result.results.filter((r) => r.outcome === "changed").length;
   const alreadyConverged = result.results.filter((r) => r.outcome === "already-converged").length;
   const skipped = result.results.filter((r) => r.outcome === "skipped");
+  const failed = result.results.filter((r) => r.outcome === "failed");
   const parts = [`${changed} changed`, `${alreadyConverged} already converged`];
   if (skipped.length > 0) {
     parts.push(`${skipped.length} skipped (${skipped.map((s) => s.setting).join(", ")})`);
+  }
+  if (failed.length > 0) {
+    parts.push(`${failed.length} failed (${failed.map((s) => s.setting).join(", ")})`);
   }
   return parts.join(", ");
 }
@@ -346,6 +374,8 @@ function describeDefaultSetupResult(result: DefaultSetupConvergeResult, dryRun: 
       return `default setup: already not-configured; ${describeStaleConfigurations(result, dryRun)}`;
     case "skipped":
       return `default setup: skipped (${result.reason ?? "unavailable"})`;
+    case "failed":
+      return `default setup: failed (${result.reason ?? "unavailable"})`;
   }
 }
 
@@ -467,6 +497,36 @@ export function describeDefaultModeProvenanceFailure(report: SweepReport): strin
   );
 }
 
+/**
+ * The operator-facing error line for a sweep whose
+ * `gh-repo-config-private-code-security` default was never provisioned,
+ * or `undefined` when the read carried a declared default. The `sweep`
+ * CLI subcommand exits non-zero on it, beside
+ * {@link describeDefaultModeProvenanceFailure}.
+ */
+export function describePrivateCodeSecurityProvenanceFailure(
+  report: SweepReport,
+): string | undefined {
+  if (report.privateCodeSecurityProvenance === "set") {
+    return undefined;
+  }
+  const state =
+    report.privateCodeSecurityProvenance === "not-defined"
+      ? `is not defined on ${report.org}`
+      : `is defined on ${report.org} but carries no default_value`;
+  const unstamped =
+    report.codeSecurityUnstamped.length > 0
+      ? ` Every private repo with no value of its own was left as is and not ` +
+        `stamped (${report.codeSecurityUnstamped.join(", ")}).`
+      : "";
+  return (
+    `Code Security control not provisioned: org custom property ` +
+    `${PROPERTY_NAMES.privateCodeSecurity} ${state}.${unstamped} Define ` +
+    `${PROPERTY_NAMES.privateCodeSecurity} as a required single-select over ` +
+    `enable|leave-as-is with a default_value, then re-run.`
+  );
+}
+
 /** How to run the sweep. */
 export interface SweepOptions {
   /**
@@ -504,10 +564,15 @@ export interface SweepOptions {
    * either failure still marks the repo `failed` and skips stamping.
    * Returning normally with a {@link GhasConvergeResult} surfaces it in
    * {@link SweepReport.ghasResults}; a stub that returns nothing
-   * contributes no entry.
+   * contributes no entry. A returned result with a `failed` setting marks
+   * the repo `failed` and skips stamping without discarding the result.
+   * `privateCodeSecurity` is the repo's resolved
+   * `gh-repo-config-private-code-security`: its own value, else the
+   * schema default, else `leave-as-is`.
    */
   readonly convergeGhas?: (
     repo: string,
+    privateCodeSecurity: PrivateCodeSecurity,
   ) => Promise<GhasConvergeResult | void> | GhasConvergeResult | void;
   /**
    * Injectable CodeQL default-setup convergence step (issue #16). A pure
@@ -516,10 +581,18 @@ export interface SweepOptions {
    * thrown error marks the repo `failed` and skips stamping, but does not
    * discard the other steps' results. `runSweepFromEnv` wires in the real
    * {@link convergeDefaultSetup}. A stub returning nothing contributes no
-   * {@link SweepReport.defaultSetupResults} entry.
+   * {@link SweepReport.defaultSetupResults} entry. A `failed` outcome
+   * marks the repo `failed` with its reason and skips stamping. It runs
+   * after {@link convergeGhas}, so it sees Code Security that step
+   * enabled; `codeSecurityEnabled` and `codeSecurityEnabledThisPass` are
+   * that step's {@link GhasConvergeResult.codeSecurityEnabled} and
+   * {@link GhasConvergeResult.codeSecurityEnabledThisPass}, each `false`
+   * when it returned nothing.
    */
   readonly convergeDefaultSetup?: (
     repo: string,
+    codeSecurityEnabled: boolean,
+    codeSecurityEnabledThisPass: boolean,
   ) => Promise<DefaultSetupConvergeResult | void> | DefaultSetupConvergeResult | void;
   /**
    * Injectable stale `/language:*` configuration deletion, run after the
@@ -551,7 +624,8 @@ export interface SweepOptions {
    *
    * When this option is **omitted**, there is no ruleset pass and no
    * ordering gate: stamping is gated on the file/GHAS/default-setup
-   * converge steps alone, exactly as before issue #16. A thrown error
+   * converge steps and on a private repo's
+   * `gh-repo-config-private-code-security` value resolving. A thrown error
    * marks the repo `failed` and skips stamping.
    */
   readonly convergeRuleset?: (
@@ -619,12 +693,19 @@ export async function runSweep(
   const defaultMode = normalizeDefaultMode(
     defaultModeRead.provenance === "set" ? defaultModeRead.raw : undefined,
   );
+  const codeSecurityDefaultRead = await client.readPrivateCodeSecurityDefault();
   const repos = await client.readAllRepoValues();
 
   log(
     `Sweep of ${org}: version=${version}, default=${defaultMode} ` +
       `(${describeDefaultModeRead(defaultModeRead)}), ${repos.length} repo(s)`,
   );
+  if (codeSecurityDefaultRead.provenance !== "set") {
+    log(
+      `  ${PROPERTY_NAMES.privateCodeSecurity} ${codeSecurityDefaultRead.provenance}: ` +
+        `private repos with no value of their own are left as is and not stamped`,
+    );
+  }
 
   const results: SweepRepoResult[] = [];
   const convergeResults: SweepConvergeResult[] = [];
@@ -632,11 +713,18 @@ export async function runSweep(
   const defaultSetupResults: SweepDefaultSetupResult[] = [];
   const rulesetResults: SweepRulesetResult[] = [];
   const rulesetDeferred: string[] = [];
+  const codeSecurityUnstamped: string[] = [];
+  // Members of `convergedOk` that are private, carry no Code Security value
+  // of their own, and have no schema default to inherit. They are converged
+  // in full, ruleset included, and withheld from the stamp alone, so the
+  // tick after the property is provisioned converges them again.
+  const codeSecurityUnresolvedRepos = new Set<string>();
   // Repos whose per-repo converge steps (file + GHAS + default-setup) all
-  // succeeded this tick — the stamp candidates, pending the ruleset
-  // ordering gate below. Kept as an ordered list plus a per-repo record
-  // of whether the file convergence was a no-op (no PR to merge), which
-  // the ordering gate reads.
+  // succeeded this tick — the ones the stale-configuration rerun and the
+  // ruleset pass below run on, and the stamp candidates, pending the
+  // ruleset ordering gate and less `codeSecurityUnresolvedRepos`. Kept as an
+  // ordered list plus a per-repo record of whether the file convergence
+  // was a no-op (no PR to merge), which the ordering gate reads.
   const convergedOk: string[] = [];
   const fileConvergeNoop = new Map<string, boolean>();
   // Repos whose selection decision was NOT skip-unmanaged — i.e. the
@@ -686,12 +774,35 @@ export async function runSweep(
         markFailed(results, repo.repo, `convergence failed: ${msg}`);
       }
 
+      // The repo's own value overrides the schema default; with neither,
+      // or with any value but `enable`, nothing is enabled or billed.
+      const codeSecurityRaw =
+        repo.privateCodeSecurity ??
+        (codeSecurityDefaultRead.provenance === "set" ? codeSecurityDefaultRead.raw : undefined);
+      const privateCodeSecurity: PrivateCodeSecurity =
+        codeSecurityRaw === "enable" ? "enable" : "leave-as-is";
+
       let ghasConvergeOk = true;
+      let privateRepo = false;
+      let codeSecurityEnabled = false;
+      let codeSecurityEnabledThisPass = false;
       try {
-        const ghasResult = await convergeGhas(repo.repo);
+        const ghasResult = await convergeGhas(repo.repo, privateCodeSecurity);
         if (ghasResult) {
           ghasResults.push({ repo: repo.repo, result: ghasResult });
+          privateRepo = ghasResult.privateRepo;
+          codeSecurityEnabled = ghasResult.codeSecurityEnabled;
+          codeSecurityEnabledThisPass = ghasResult.codeSecurityEnabledThisPass;
           log(`  ${repo.repo}: ${describeGhasResult(ghasResult)}`);
+          const failedSettings = ghasResult.results.filter((r) => r.outcome === "failed");
+          if (failedSettings.length > 0) {
+            ghasConvergeOk = false;
+            const msg = failedSettings
+              .map((r) => `${r.setting} failed: ${r.reason ?? "rejected"}`)
+              .join("; ");
+            log(`  ${repo.repo}: GHAS settings convergence failed, not stamping — ${msg}`);
+            markFailed(results, repo.repo, msg);
+          }
         }
       } catch (err) {
         ghasConvergeOk = false;
@@ -702,12 +813,24 @@ export async function runSweep(
 
       // CodeQL default-setup convergence (issue #16): a pure API mutation,
       // independent concern in its own try/catch alongside file + GHAS.
+      // It runs after the GHAS step, whose `codeSecurityEnabled` and
+      // `codeSecurityEnabledThisPass` it takes.
       let defaultSetupOk = true;
       try {
-        const dsResult = await convergeDefaultSetupStep(repo.repo);
+        const dsResult = await convergeDefaultSetupStep(
+          repo.repo,
+          codeSecurityEnabled,
+          codeSecurityEnabledThisPass,
+        );
         if (dsResult) {
           defaultSetupResults.push({ repo: repo.repo, result: dsResult });
           log(`  ${repo.repo}: ${describeDefaultSetupResult(dsResult, dryRun)}`);
+          if (dsResult.outcome === "failed") {
+            defaultSetupOk = false;
+            const msg = dsResult.reason ?? "default-setup convergence failed";
+            log(`  ${repo.repo}: default-setup convergence failed, not stamping — ${msg}`);
+            markFailed(results, repo.repo, msg);
+          }
         }
       } catch (err) {
         defaultSetupOk = false;
@@ -716,9 +839,18 @@ export async function runSweep(
         markFailed(results, repo.repo, `default-setup convergence failed: ${msg}`);
       }
 
+      // A private repo whose Code Security setting fell back to
+      // `leave-as-is` only because the property is unprovisioned is not
+      // stamped, so the tick after provisioning converges it.
+      const codeSecurityUnresolved =
+        privateRepo &&
+        repo.privateCodeSecurity === undefined &&
+        codeSecurityDefaultRead.provenance !== "set";
+
       if (fileConvergeOk && ghasConvergeOk && defaultSetupOk) {
         convergedOk.push(repo.repo);
         fileConvergeNoop.set(repo.repo, repoFileNoop);
+        if (codeSecurityUnresolved) codeSecurityUnresolvedRepos.add(repo.repo);
       }
     }
   }
@@ -824,8 +956,7 @@ export async function runSweep(
   //   - file PR opened this tick but not yet merged                 -> DEFER
   //     the ruleset AND skip stamping (retried next tick).
   // The gate applies only when a ruleset step is injected. Without one,
-  // there is no ruleset pass and stamping is gated on the converge steps
-  // alone (pre-#16 behavior), so `convergedOk` is the stamp set directly.
+  // there is no ruleset pass, so `convergedOk` is the stamp set directly.
   const toStamp: string[] = [];
   if (convergeRulesetStep) {
     for (const repo of convergedOk) {
@@ -854,6 +985,18 @@ export async function runSweep(
     }
   } else {
     toStamp.push(...convergedOk);
+  }
+
+  // A private repo whose Code Security setting fell back to `leave-as-is`
+  // only because the property is unprovisioned has been converged like any
+  // other, and is withheld here from the stamp alone.
+  for (const repo of toStamp.filter((name) => codeSecurityUnresolvedRepos.has(name))) {
+    toStamp.splice(toStamp.indexOf(repo), 1);
+    codeSecurityUnstamped.push(repo);
+    log(
+      `  ${repo}: not stamping — private repo with no ` +
+        `${PROPERTY_NAMES.privateCodeSecurity} value and no schema default`,
+    );
   }
 
   let stamped: string[] = [];
@@ -896,6 +1039,8 @@ export async function runSweep(
     version,
     defaultMode,
     defaultModeProvenance: defaultModeRead.provenance,
+    privateCodeSecurityProvenance: codeSecurityDefaultRead.provenance,
+    codeSecurityUnstamped,
     dryRun,
     results,
     converged: toStamp,
@@ -1084,17 +1229,27 @@ export async function runSweepFromEnv(env: NodeJS.ProcessEnv = process.env): Pro
     // The real GHAS/merge-button settings-convergence step (issue #15):
     // pure API mutations, no files, no PR. Throws on an unexpected
     // (non-422) write failure, which `runSweep` records as that repo's
-    // `failed` outcome. Its per-setting result flows back into
-    // `SweepReport.ghasResults`.
-    convergeGhas: (repo: string) => convergeGhasSettings(settingsClient, org, repo, dryRun),
+    // `failed` outcome. A 422 enabling Code Security returns a `failed`
+    // setting instead of throwing, which `runSweep` records the same way.
+    // Its per-setting result flows back into `SweepReport.ghasResults`.
+    convergeGhas: (repo: string, privateCodeSecurity: PrivateCodeSecurity) =>
+      convergeGhasSettings(settingsClient, org, repo, dryRun, privateCodeSecurity),
     // The real CodeQL default-setup convergence step (issue #16): drive
     // server-side default setup to `not-configured` (mutually exclusive
     // with the advanced workflow), then delete the stale `/language:*`
     // configurations. Read-then-write, report-and-skip on a
-    // 403/404 (feature/plan unavailable). Throws only on an unexpected
+    // 403/404 (feature/plan unavailable), except a 403 where Code Security
+    // is set to enable, which fails the repo, after a few re-reads when
+    // this pass turned Code Security on. Throws only on an unexpected
     // (auth/scope) failure.
-    convergeDefaultSetup: (repo: string) =>
-      convergeDefaultSetup(codeScanningClient, org, repo, dryRun),
+    convergeDefaultSetup: (
+      repo: string,
+      codeSecurityEnabled: boolean,
+      codeSecurityEnabledThisPass: boolean,
+    ) =>
+      convergeDefaultSetup(codeScanningClient, org, repo, dryRun, codeSecurityEnabled, {
+        codeSecurityEnabledThisPass,
+      }),
     // The same deletion, again after the merge pass, for a repo whose
     // converger PR merged this tick.
     deleteStaleConfigurations: (repo: string) =>
