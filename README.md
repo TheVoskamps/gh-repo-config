@@ -95,7 +95,10 @@ The exception is a private repo whose
 422 on enabling Code Security, or a 403 on the default-setup read once
 Code Security is on, fails the repo rather than being skipped. The
 operator asked for a state the sweep could not reach, and a stamp would
-hide that until the next release.
+hide that until the next release. When the same pass turned Code
+Security on, the sweep re-reads that 403 a few times, seconds apart,
+before failing the repo, so an enable that has not yet reached the
+default-setup read does not cost the repo a tick.
 The sweep as a whole fails when any repo did.
 
 ### Private vulnerability reporting is on for every public repo
