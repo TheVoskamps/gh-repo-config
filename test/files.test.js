@@ -451,8 +451,9 @@ test("the install gate and the lockfile regen take Node from the repo's version 
   };
   const chosen = (toolVersions) => chosenFrom({ ".tool-versions": toolVersions });
 
-  // .tool-versions: a line naming `node` or `nodejs` and then a version
-  // pins Node, with CR, LF and CRLF each ending a line.
+  // .tool-versions pins Node when the first line actions/setup-node's
+  // pattern matches is a `node` or `nodejs` line, with CR, LF and CRLF
+  // each ending a line.
   assert.equal(chosen("node 20.11.0\n"), ".tool-versions");
   assert.equal(chosen("nodejs v20.11.0\n"), ".tool-versions");
   assert.equal(chosen("python 3.12.1\nnode 20.11.0\n"), ".tool-versions");
@@ -464,10 +465,13 @@ test("the install gate and the lockfile regen take Node from the repo's version 
   assert.equal(chosen("node\n"), "");
   assert.equal(chosen("node # 20.11.0\n"), "");
   assert.equal(chosen("nodenv 1.0\n"), "");
+  assert.equal(chosen("golang\nnode 20.11.0\n"), "");
+  assert.equal(chosen("golang\r\nnode 20.11.0\r\n"), "");
+  assert.equal(chosen("20.11.0\n"), "");
   assert.equal(chosen(""), "");
 
-  // .nvmrc and .node-version: a line that is neither blank nor a comment
-  // pins Node.
+  // .nvmrc and .node-version pin Node when the first line
+  // actions/setup-node's pattern matches is not a `#` comment.
   for (const file of [".nvmrc", ".node-version"]) {
     const pick = (body) => chosenFrom({ [file]: body });
     assert.equal(pick("20.11.0\n"), file);
@@ -475,7 +479,10 @@ test("the install gate and the lockfile regen take Node from the repo's version 
     assert.equal(pick("lts/iron"), file);
     assert.equal(pick("# the LTS line\n20\n"), file);
     assert.equal(pick("# the LTS line\r20\r"), file);
-    assert.equal(pick("  20.11.0  \n"), file);
+    assert.equal(pick("#lts\n20\n"), "");
+    assert.equal(pick("#lts\r\n20\r\n"), "");
+    assert.equal(pick("#lts\r20\r"), "");
+    assert.equal(pick("  20.11.0  \n"), "");
     assert.equal(pick("# the LTS line\n"), "");
     assert.equal(pick("\n \r\n"), "");
     assert.equal(pick(""), "");
