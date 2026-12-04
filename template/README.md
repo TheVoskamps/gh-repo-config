@@ -220,7 +220,7 @@ When the rendered `auto-rebase-prs` workflow ticks on every managed
 repo, as a non-empty array of cron strings in UTC. Each entry is five
 fields of printable ASCII characters (`!`–`~`) joined by exactly one
 space, and becomes one `schedule:` entry of the workflow, in order,
-exactly as written. Absent means the default schedule: hourly from
+with no token replaced. Absent means the default schedule: hourly from
 15:00 UTC through 02:00 UTC the next day, Monday to Friday, and once at
 15:00 UTC on Saturday and Sunday. When set, the array replaces the
 default entirely.
@@ -285,9 +285,10 @@ Private registries rendered into every managed repo's
 `.github/dependabot.yml`, each mapping a registry name to its Dependabot
 registry definition. A definition is a flat object that carries `type`,
 and each of its values is a non-empty string or a boolean, so a numeric
-field such as an AWS account ID is written as a string. A value is
-rendered as written, a `${{secrets.NAME}}` reference included, with no
-token replaced. Absent, or `{}`, renders no registry.
+field such as an AWS account ID is written as a string. The converger
+replaces no token in a value: a `${{secrets.NAME}}` reference stays a
+reference in the rendered file, and a per-repo token such as
+`__GH_REPO__` stays that text. Absent, or `{}`, renders no registry.
 
 `type` decides which ecosystems' updates use the registry, and any other
 `type` fails the tick:
