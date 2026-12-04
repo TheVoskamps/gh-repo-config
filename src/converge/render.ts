@@ -48,7 +48,7 @@ export interface OrgRenderOptions {
    * catch-all. Defaults to {@link DEFAULT_NAMED_DEPENDABOT_GROUPS}. An
    * empty map renders no named groups at all (the placeholder line is
    * dropped, like any other empty block); a group whose pattern list is
-   * empty makes the render throw (see {@link renderNamedGroupsBlock}).
+   * empty makes the render throw (see {@link renderGroupsWithExclude}).
    */
   readonly namedDependabotGroups?: NamedDependabotGroups;
   /**
@@ -647,15 +647,8 @@ export const DEFAULT_NAMED_DEPENDABOT_GROUPS: NamedDependabotGroups = {
  * line supplies it — and continuation lines carry their own absolute
  * indent. An empty registry renders the empty string. Each group gets
  * an `exclude-patterns:` list of `excludePatterns` after its patterns,
- * and none when that list is empty.
- *
- * A group whose pattern list is empty is rejected, not rendered: the
- * only thing it could emit is a valueless `patterns:` key, which is not
- * the list shape Dependabot's parser accepts, so shipping it would break
- * updates on every repo the block reaches. Same fail-loud posture as
- * {@link assertNoUnresolvedTokens} — an org registry that carries such
- * a group is a defect in the registry, and the sweep must say so rather
- * than render it.
+ * and none when that list is empty. Group names render bare and every
+ * pattern double-quoted, through {@link renderGroupsWithExclude}.
  *
  * @throws when any group's pattern list is empty.
  */
@@ -672,9 +665,21 @@ export function renderNamedGroupsBlock(
 }
 
 /**
- * {@link renderNamedGroupsBlock} with its `exclude-patterns:` list
- * already rendered, as {@link renderExcludePatternsBlock} renders it.
- * Each group name is rendered by `bare` and each pattern by `quote`.
+ * Render `groups` into the value `__NAMED_GROUPS_BLOCK__` substitutes
+ * to, in the layout {@link renderNamedGroupsBlock} describes, placing
+ * `exclude` after each group's patterns: an `exclude-patterns:` list as
+ * {@link renderExcludePatternsBlock} renders it, or the empty string
+ * for none. Each group name is rendered by `bare` and each pattern by
+ * `quote`. {@link renderNamedGroupsBlock} and
+ * {@link renderDependabotYml} both render their named groups through it.
+ *
+ * A group whose pattern list is empty is rejected, not rendered: the
+ * only thing it could emit is a valueless `patterns:` key, which is not
+ * the list shape Dependabot's parser accepts, so shipping it would break
+ * updates on every repo the block reaches. Same fail-loud posture as
+ * {@link assertNoUnresolvedTokens} — an org registry that carries such
+ * a group is a defect in the registry, and the sweep must say so rather
+ * than render it.
  *
  * @throws when any group's pattern list is empty.
  */
