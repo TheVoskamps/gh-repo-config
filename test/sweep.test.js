@@ -1622,6 +1622,7 @@ for (const codeSecurityRead of [
     assert.match(failure, /gh-repo-config-private-code-security/);
     assert.match(failure, /TheVoskamps/);
     assert.match(failure, /fixture-repo/);
+    assert.match(failure, /left as is and not stamped \(fixture-repo\)/);
     assert.match(
       failure,
       codeSecurityRead.provenance === "not-defined" ? /is not defined/ : /no default_value/,
@@ -1659,8 +1660,14 @@ test("with the Code Security property unprovisioned, a private repo with its own
     codeSecurityRead: { provenance: "not-defined" },
   });
   assert.deepEqual(publicRepo.report.stamped, ["fixture-repo"]);
-  // The run still fails loudly either way.
-  assert.ok(describePrivateCodeSecurityProvenanceFailure(publicRepo.report));
+  // The run still fails loudly either way, reporting the provisioning
+  // failure alone, since no repo was withheld from the stamp.
+  for (const { report } of [own, publicRepo]) {
+    assert.deepEqual(report.codeSecurityUnstamped, []);
+    const failure = describePrivateCodeSecurityProvenanceFailure(report);
+    assert.match(failure, /gh-repo-config-private-code-security is not defined on TheVoskamps\./);
+    assert.doesNotMatch(failure, /left as is|not stamped/);
+  }
 });
 
 test("a provisioned Code Security default produces no CLI failure line", async () => {

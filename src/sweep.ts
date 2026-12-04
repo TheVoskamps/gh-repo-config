@@ -515,11 +515,13 @@ export function describePrivateCodeSecurityProvenanceFailure(
       ? `is not defined on ${report.org}`
       : `is defined on ${report.org} but carries no default_value`;
   const unstamped =
-    report.codeSecurityUnstamped.length > 0 ? ` (${report.codeSecurityUnstamped.join(", ")})` : "";
+    report.codeSecurityUnstamped.length > 0
+      ? ` Every private repo with no value of its own was left as is and not ` +
+        `stamped (${report.codeSecurityUnstamped.join(", ")}).`
+      : "";
   return (
     `Code Security control not provisioned: org custom property ` +
-    `${PROPERTY_NAMES.privateCodeSecurity} ${state}. Every private repo with ` +
-    `no value of its own was left as is and not stamped${unstamped}. Define ` +
+    `${PROPERTY_NAMES.privateCodeSecurity} ${state}.${unstamped} Define ` +
     `${PROPERTY_NAMES.privateCodeSecurity} as a required single-select over ` +
     `enable|leave-as-is with a default_value, then re-run.`
   );

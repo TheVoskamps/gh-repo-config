@@ -53,7 +53,8 @@ export const CONVERGER_REQUIRED_PERMISSIONS: Readonly<Record<string, ConvergerPe
   // GET …/commits/{ref}/status.
   statuses: { level: "read", name: "Commit statuses", scope: "repository" },
   // PATCH /repos/{o}/{r}, the ruleset writes, vulnerability-alerts,
-  // automated-security-fixes, and code-scanning default setup.
+  // automated-security-fixes, GET and PUT …/private-vulnerability-reporting,
+  // and code-scanning default setup.
   administration: { level: "write", name: "Administration", scope: "repository" },
   // GET and DELETE …/code-scanning/analyses.
   security_events: { level: "write", name: "Code scanning alerts", scope: "repository" },
