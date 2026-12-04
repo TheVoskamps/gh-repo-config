@@ -429,117 +429,40 @@ jobs:
           if [ "${#candidates[@]}" -gt 0 ]; then
             node_version_file="$(python3 -c '
           # Prints the first candidate that pins Node, or nothing, and exits
-          # 0 whatever a candidate holds. Each candidate is read the way
-          # actions/setup-node reads a node-version-file: as JSON, then as
-          # TOML, then by its line pattern, and last as the whole file
-          # trimmed. A candidate pins Node when that read yields a
-          # non-empty version string the file states as a pin. It yields
-          # none from an empty pin, and no pin from text the later reads
-          # take from a file that is no pin: a TOML line, a comment, a
-          # .tool-versions line of another tool, or a file of several
-          # tokens. A candidate that fails to read or parse is skipped.
-          import json, os, re, sys, tomllib
+          # 0 whatever a candidate holds: a candidate that fails to read,
+          # decode as UTF-8 or parse is skipped. Lines end at LF, CRLF or a
+          # lone CR. .nvmrc and .node-version pin Node with a line that is
+          # neither blank nor a `#` comment. A mise file pins it when its
+          # `[tools] node` entry is a non-empty string, or a table whose
+          # `version` is one. .tool-versions pins it with a line that names
+          # `node` or `nodejs` and then a version.
+          import re, sys, tomllib
 
-          # The characters JavaScript reads as \s and String.trim() strips,
-          # and those a multiline $ matches before.
-          SPACES = "\t\n\v\f\r \xa0" + "".join(
-              map(chr, [0x1680, *range(0x2000, 0x200B), 0x2028, 0x2029, 0x202F, 0x205F, 0x3000, 0xFEFF])
-          )
-          EOL = "[\n\r" + chr(0x2028) + chr(0x2029) + "]"
-          # setup-node line pattern, /^(?:node(js)?\s+)?v?(?<version>[^\s]+)$/m.
-          LINE = re.compile(
-              r"(?:\A|(?<=" + EOL + r"))(?P<tool>node(?:js)?[" + SPACES + r"]+)?v?[^" + SPACES + r"]+(?=" + EOL + r"|\Z)"
-          )
-          SPACE = re.compile("[" + SPACES + "]")
+          LINES = re.compile(r"\r\n|\r|\n")
+          TOOL_VERSIONS_NODE = re.compile(r"node(?:js)?[ \t]+[^ \t#]")
 
 
-          def text(value):
+          def version(value):
               return isinstance(value, str) and value != ""
 
 
-          def truthy(value):
-              if isinstance(value, (bool, int, float)):
-                  return value == value and value != 0
-              return value is not None and value != ""
-
-
-          def field(value, key):
-              return value.get(key) if isinstance(value, dict) else None
-
-
-          def reject(constant):
-              raise ValueError(constant)
-
-
-          def from_json(contents, path, depth):
-              # Raises wherever setup-node goes on to its TOML read.
-              manifest = json.loads(contents, parse_constant=reject)
-              if isinstance(manifest, list):
-                  return False
-              if not isinstance(manifest, dict):
-                  raise ValueError("not a JSON object")
-              volta = field(manifest, "volta")
-              if truthy(field(volta, "node")):
-                  return text(field(volta, "node"))
-              runtime = field(field(manifest, "devEngines"), "runtime")
-              if truthy(runtime):
-                  for entry in runtime if isinstance(runtime, list) else [runtime]:
-                      if entry is None:
-                          raise TypeError("a null devEngines.runtime entry")
-                      name = field(entry, "name")
-                      if name is not None and not isinstance(name, str):
-                          raise TypeError("a devEngines.runtime name that is not a string")
-                      if name is not None and name.lower() == "node" and truthy(field(entry, "version")):
-                          return text(field(entry, "version"))
-              if truthy(field(field(manifest, "engines"), "node")):
-                  return text(field(field(manifest, "engines"), "node"))
-              extends = field(volta, "extends")
-              if truthy(extends):
-                  if not isinstance(extends, str):
-                      raise TypeError("a volta.extends that is not a path")
-                  return pins(os.path.join(os.path.dirname(os.path.abspath(path)), extends), "", depth + 1)
-              return False
-
-
-          def pins(path, kind, depth=0):
-              if depth > 32:
-                  raise RecursionError(path)
+          def pins(path):
               with open(path, "rb") as f:
-                  contents = f.read().decode("utf-8", "replace")
-              try:
-                  return from_json(contents, path, depth)
-              except Exception:
-                  pass
-              try:
-                  table = tomllib.loads(contents)
-              except Exception:
-                  table = None
-              if table is not None:
-                  # Where `[tools] node` is empty or absent, setup-node goes
-                  # on to take TOML text as the version.
-                  node = field(field(table, "tools"), "node")
-                  return text(field(node, "version")) if isinstance(node, dict) else text(node)
-              if kind == "mise":
-                  return False
-              found = LINE.search(contents)
-              if kind == "tool-versions":
-                  return found is not None and found.group("tool") is not None
-              if found is not None:
-                  return not found.group(0).startswith("#")
-              trimmed = contents.strip(SPACES)
-              return trimmed != "" and not trimmed.startswith("#") and SPACE.search(trimmed) is None
-
-
-          def kind(path):
+                  contents = f.read().decode("utf-8")
               if path.endswith(".toml"):
-                  return "mise"
-              return "tool-versions" if path == ".tool-versions" else ""
+                  tools = tomllib.loads(contents).get("tools")
+                  node = tools.get("node") if isinstance(tools, dict) else None
+                  return version(node.get("version")) if isinstance(node, dict) else version(node)
+              lines = LINES.split(contents)
+              if path == ".tool-versions":
+                  return any(TOOL_VERSIONS_NODE.match(line) for line in lines)
+              return any(line.strip() != "" and not line.strip().startswith("#") for line in lines)
 
 
           chosen = ""
           for candidate in sys.argv[1:]:
               try:
-                  pinned = pins(candidate, kind(candidate))
+                  pinned = pins(candidate)
               except Exception:
                   pinned = False
               if pinned:
