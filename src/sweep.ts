@@ -241,9 +241,10 @@ export interface SweepReport {
   readonly stamped: readonly string[];
   /**
    * Repos that did not end the sweep successfully: a converge step
-   * threw or returned a `failed` outcome, convergence succeeded but the subsequent `stampVersion` batch
-   * write for that repo failed, or that repo's merge-pass work (listing
-   * or evaluating/merging its open PRs) threw an unexpected error. Not
+   * threw or returned a `failed` outcome, convergence succeeded but the
+   * subsequent `stampVersion` batch write for that repo failed, or that
+   * repo's merge-pass work (listing or evaluating/merging its open PRs)
+   * threw an unexpected error. Not
    * stamped, not up to date, not confirmed merged — must be retried on
    * the next sweep. A non-empty `failed` means the sweep as a whole did
    * not fully succeed; see `runSweepFromEnv`'s exit-code contract in

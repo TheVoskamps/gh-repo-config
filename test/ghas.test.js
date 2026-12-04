@@ -6,7 +6,7 @@ const OWNER = "TheVoskamps";
 const REPO = "example";
 
 // A minimal fake of RepoSettingsClient — convergeGhasSettings only calls
-// readSettings plus the seven write methods.
+// readSettings plus the write methods below.
 function fakeClient({ current, writeStatuses = {} }, calls = []) {
   const status = (name) => writeStatuses[name] ?? 200;
   const response = (name) => ({ ok: status(name) < 400, status: status(name) });

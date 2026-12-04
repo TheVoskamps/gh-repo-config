@@ -53,14 +53,14 @@ export interface GhasConvergeResult {
   readonly codeSecurityEnabled: boolean;
   /**
    * `true` when every setting was already-converged — i.e. no
-   * drift-correcting write was needed. Three results are exempt. The
-   * push-protection-bypass enablement: GitHub exposes no stable per-repo
-   * `GET` for its current state (per the issue's own constraint), so
-   * that one call is always attempted best-effort on every converge
-   * pass and always reports `changed` on success — its own outcome
-   * does not gate `noop`. Nor does private vulnerability reporting's
-   * `skipped` on a repo that is not public, where GitHub does not offer
-   * it, nor Code Security's `skipped` under `leave-as-is`.
+   * drift-correcting write was needed. These results do not gate it:
+   * the push-protection-bypass enablement, since GitHub exposes no
+   * stable per-repo `GET` for its current state (per the issue's own
+   * constraint), so that one call is always attempted best-effort on
+   * every converge pass and always reports `changed` on success; private
+   * vulnerability reporting's `skipped` on a repo that is not public,
+   * where GitHub does not offer it; and Code Security's `skipped` under
+   * `leave-as-is`.
    */
   readonly noop: boolean;
 }
