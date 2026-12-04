@@ -75,8 +75,9 @@
 #        should commit the changed lockfile(s) and force-push.
 #   1 -- at least one lockfile is UNFIXABLE: its replay failed without
 #        the desync signature, its regen command failed, its regen did
-#        not make the replay pass, no pnpm is installed or its pnpm
-#        version is not the installed one, or its directory tracks both
+#        not make the replay pass, no pnpm is installed, its nearest
+#        `packageManager` cannot be read or pins a pnpm version that is
+#        not the installed one, or its directory tracks both
 #        package-lock.json and pnpm-lock.yaml.
 #        The caller MUST NOT push; leave the PR for a human.
 #   3 -- nothing to do: every npm and pnpm manifest already replays
