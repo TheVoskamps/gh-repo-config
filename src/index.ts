@@ -169,6 +169,8 @@ export {
   convergeDefaultSetup,
   deleteStaleConfigurations,
   STALE_CATEGORY_PREFIX,
+  CODE_SECURITY_ENABLE_RETRY_DELAYS_MS,
+  type DefaultSetupOptions,
   type DefaultSetupOutcome,
   type DefaultSetupConvergeResult,
   type StaleConfigurationsResult,

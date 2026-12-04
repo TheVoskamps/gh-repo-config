@@ -582,13 +582,15 @@ export interface SweepOptions {
    * {@link SweepReport.defaultSetupResults} entry. A `failed` outcome
    * marks the repo `failed` with its reason and skips stamping. It runs
    * after {@link convergeGhas}, so it sees Code Security that step
-   * enabled; `codeSecurityEnabled` is that step's
-   * {@link GhasConvergeResult.codeSecurityEnabled}, or `false` when it
-   * returned nothing.
+   * enabled; `codeSecurityEnabled` and `codeSecurityEnabledThisPass` are
+   * that step's {@link GhasConvergeResult.codeSecurityEnabled} and
+   * {@link GhasConvergeResult.codeSecurityEnabledThisPass}, each `false`
+   * when it returned nothing.
    */
   readonly convergeDefaultSetup?: (
     repo: string,
     codeSecurityEnabled: boolean,
+    codeSecurityEnabledThisPass: boolean,
   ) => Promise<DefaultSetupConvergeResult | void> | DefaultSetupConvergeResult | void;
   /**
    * Injectable stale `/language:*` configuration deletion, run after the
@@ -781,12 +783,14 @@ export async function runSweep(
       let ghasConvergeOk = true;
       let privateRepo = false;
       let codeSecurityEnabled = false;
+      let codeSecurityEnabledThisPass = false;
       try {
         const ghasResult = await convergeGhas(repo.repo, privateCodeSecurity);
         if (ghasResult) {
           ghasResults.push({ repo: repo.repo, result: ghasResult });
           privateRepo = ghasResult.privateRepo;
           codeSecurityEnabled = ghasResult.codeSecurityEnabled;
+          codeSecurityEnabledThisPass = ghasResult.codeSecurityEnabledThisPass;
           log(`  ${repo.repo}: ${describeGhasResult(ghasResult)}`);
           const failedSettings = ghasResult.results.filter((r) => r.outcome === "failed");
           if (failedSettings.length > 0) {
@@ -807,10 +811,15 @@ export async function runSweep(
 
       // CodeQL default-setup convergence (issue #16): a pure API mutation,
       // independent concern in its own try/catch alongside file + GHAS.
-      // It runs after the GHAS step, whose `codeSecurityEnabled` it takes.
+      // It runs after the GHAS step, whose `codeSecurityEnabled` and
+      // `codeSecurityEnabledThisPass` it takes.
       let defaultSetupOk = true;
       try {
-        const dsResult = await convergeDefaultSetupStep(repo.repo, codeSecurityEnabled);
+        const dsResult = await convergeDefaultSetupStep(
+          repo.repo,
+          codeSecurityEnabled,
+          codeSecurityEnabledThisPass,
+        );
         if (dsResult) {
           defaultSetupResults.push({ repo: repo.repo, result: dsResult });
           log(`  ${repo.repo}: ${describeDefaultSetupResult(dsResult, dryRun)}`);
@@ -1228,10 +1237,17 @@ export async function runSweepFromEnv(env: NodeJS.ProcessEnv = process.env): Pro
     // with the advanced workflow), then delete the stale `/language:*`
     // configurations. Read-then-write, report-and-skip on a
     // 403/404 (feature/plan unavailable), except a 403 where Code Security
-    // is set to enable, which fails the repo. Throws only on an unexpected
+    // is set to enable, which fails the repo, after a few re-reads when
+    // this pass turned Code Security on. Throws only on an unexpected
     // (auth/scope) failure.
-    convergeDefaultSetup: (repo: string, codeSecurityEnabled: boolean) =>
-      convergeDefaultSetup(codeScanningClient, org, repo, dryRun, codeSecurityEnabled),
+    convergeDefaultSetup: (
+      repo: string,
+      codeSecurityEnabled: boolean,
+      codeSecurityEnabledThisPass: boolean,
+    ) =>
+      convergeDefaultSetup(codeScanningClient, org, repo, dryRun, codeSecurityEnabled, {
+        codeSecurityEnabledThisPass,
+      }),
     // The same deletion, again after the merge pass, for a repo whose
     // converger PR merged this tick.
     deleteStaleConfigurations: (repo: string) =>

@@ -51,6 +51,11 @@ export interface GhasConvergeResult {
    */
   readonly codeSecurityEnabled: boolean;
   /**
+   * `true` when this run turned Code Security on: it was off when read,
+   * and the enabling write succeeded. Never `true` under a dry run.
+   */
+  readonly codeSecurityEnabledThisPass: boolean;
+  /**
    * `true` when every setting was already-converged — i.e. no
    * drift-correcting write was needed. These results do not gate it:
    * the push-protection-bypass enablement, since GitHub exposes no
@@ -299,11 +304,12 @@ export async function convergeGhasSettings(
   const codeSecurityOutcome = results.find(
     (r) => r.setting === SETTING_NAMES.codeSecurity,
   )?.outcome;
+  const codeSecurityEnabledThisPass = codeSecurityOutcome === "changed" && !dryRun;
   return {
     results,
     privateRepo,
-    codeSecurityEnabled:
-      codeSecurityOutcome === "already-converged" || (codeSecurityOutcome === "changed" && !dryRun),
+    codeSecurityEnabled: codeSecurityOutcome === "already-converged" || codeSecurityEnabledThisPass,
+    codeSecurityEnabledThisPass,
     noop: noopEligible.every((r) => r.outcome === "already-converged"),
   };
 }

@@ -337,6 +337,7 @@ test("enable on a private repo with Code Security disabled PATCHes it and report
   assert.equal(codeSecurityResult(first).outcome, "changed");
   assert.equal(first.privateRepo, true);
   assert.equal(first.codeSecurityEnabled, true);
+  assert.equal(first.codeSecurityEnabledThisPass, true);
 
   const repeatCalls = [];
   const repeat = await convergeGhasSettings(
@@ -349,6 +350,8 @@ test("enable on a private repo with Code Security disabled PATCHes it and report
   assert.ok(!repeatCalls.includes("code-security"));
   assert.equal(codeSecurityResult(repeat).outcome, "already-converged");
   assert.equal(repeat.noop, true);
+  assert.equal(repeat.codeSecurityEnabled, true);
+  assert.equal(repeat.codeSecurityEnabledThisPass, false);
 });
 
 test("enable on a private repo whose read carries no Code Security status sends the same PATCH", async () => {
@@ -377,6 +380,7 @@ test("a dry run under enable reports code-security changed and sends no PATCH", 
   assert.equal(codeSecurityResult(result).outcome, "changed");
   // Nothing was written, so default setup must not expect Code Security on.
   assert.equal(result.codeSecurityEnabled, false);
+  assert.equal(result.codeSecurityEnabledThisPass, false);
 });
 
 test("a 422 enabling Code Security reports code-security failed with the status, without throwing", async () => {
@@ -395,6 +399,7 @@ test("a 422 enabling Code Security reports code-security failed with the status,
   assert.match(codeSecurityResult(result).reason, /422/);
   assert.equal(result.noop, false);
   assert.equal(result.codeSecurityEnabled, false);
+  assert.equal(result.codeSecurityEnabledThisPass, false);
   // The repo's other settings still converge.
   assert.ok(calls.includes("push-protection-bypass"));
 });

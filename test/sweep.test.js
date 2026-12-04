@@ -5,6 +5,7 @@ import {
   runSweepFromEnv,
   convergeGhasSettings,
   convergeDefaultSetup,
+  CODE_SECURITY_ENABLE_RETRY_DELAYS_MS,
   describeDefaultModeProvenanceFailure,
   describePrivateCodeSecurityProvenanceFailure,
   PartialStampError,
@@ -1375,18 +1376,24 @@ test("both no-value provenances produce the CLI's non-zero-exit line", async () 
 // `gh-repo-config-private-code-security`, the real GHAS step enables Code
 // Security under `enable`, and the real default-setup step that runs
 // after it sees the result. One repo's GitHub state is shared by both
-// fake clients: default setup reads 403 until Code Security is on.
+// fake clients: default setup reads 403 until Code Security is on, and
+// for `enableLag` more reads after the enable, as GitHub can take a
+// moment to apply it. `startEnabled` has Code Security on before the pass.
 async function codeSecuritySweep({
   own,
   codeSecurityRead,
   isPrivate = true,
   enableStatus = 200,
   enableTakes = true,
+  enableLag = 0,
+  startEnabled = false,
   dryRun = false,
   convergeRuleset,
 }) {
-  const state = { codeSecurity: false, defaultSetup: "configured" };
+  const state = { codeSecurity: startEnabled, defaultSetup: "configured", lag: enableLag };
   const writes = [];
+  const sleeps = [];
+  let defaultSetupReads = 0;
   const settingsClient = {
     readSettings: async () => ({
       visibility: isPrivate ? "private" : "public",
@@ -1411,10 +1418,15 @@ async function codeSecuritySweep({
     },
   };
   const codeScanningClient = {
-    readDefaultSetup: async () =>
-      state.codeSecurity
-        ? { kind: "read", status: { state: state.defaultSetup, languages: [] } }
-        : { kind: "unavailable", status: 403 },
+    readDefaultSetup: async () => {
+      defaultSetupReads++;
+      if (!state.codeSecurity) return { kind: "unavailable", status: 403 };
+      if (state.lag > 0) {
+        state.lag--;
+        return { kind: "unavailable", status: 403 };
+      }
+      return { kind: "read", status: { state: state.defaultSetup, languages: [] } };
+    },
     setDefaultSetupNotConfigured: async () => {
       writes.push("default-setup");
       state.defaultSetup = "not-configured";
@@ -1432,14 +1444,27 @@ async function codeSecuritySweep({
     dryRun,
     convergeGhas: (repo, privateCodeSecurity) =>
       convergeGhasSettings(settingsClient, "TheVoskamps", repo, dryRun, privateCodeSecurity),
-    convergeDefaultSetup: (repo, codeSecurityEnabled) =>
-      convergeDefaultSetup(codeScanningClient, "TheVoskamps", repo, dryRun, codeSecurityEnabled),
+    convergeDefaultSetup: (repo, codeSecurityEnabled, codeSecurityEnabledThisPass) =>
+      convergeDefaultSetup(codeScanningClient, "TheVoskamps", repo, dryRun, codeSecurityEnabled, {
+        codeSecurityEnabledThisPass,
+        sleep: async (ms) => {
+          sleeps.push(ms);
+        },
+      }),
     convergeRuleset,
   });
   const codeSecurity = report.ghasResults[0]?.result.results.find(
     (r) => r.setting === "code-security",
   );
-  return { report, writes, client, codeSecurity, defaultSetup: report.defaultSetupResults[0] };
+  return {
+    report,
+    writes,
+    client,
+    codeSecurity,
+    defaultSetup: report.defaultSetupResults[0],
+    sleeps,
+    defaultSetupReads,
+  };
 }
 
 test("enable on a private repo turns Code Security on, then default setup converges to not-configured in the same sweep", async () => {
@@ -1454,14 +1479,18 @@ test("enable on a private repo turns Code Security on, then default setup conver
 });
 
 test("a dry run under enable reports code-security changed, writes nothing, and does not fail the repo", async () => {
-  const { report, writes, codeSecurity, defaultSetup } = await codeSecuritySweep({
-    own: "enable",
-    dryRun: true,
-  });
+  const { report, writes, codeSecurity, defaultSetup, sleeps, defaultSetupReads } =
+    await codeSecuritySweep({
+      own: "enable",
+      dryRun: true,
+    });
   assert.equal(codeSecurity.outcome, "changed");
   assert.deepEqual(writes, []);
   assert.equal(defaultSetup.result.outcome, "skipped");
   assert.deepEqual(report.failed, []);
+  // A dry run never re-reads the 403.
+  assert.deepEqual(sleeps, []);
+  assert.equal(defaultSetupReads, 1);
 });
 
 test("a 422 enabling Code Security records the repo failed with the status, without throwing, and leaves it unstamped", async () => {
@@ -1482,8 +1511,8 @@ test("a non-422 error enabling Code Security throws out of the GHAS step and fai
   assert.match(report.results[0].reason, /GHAS settings convergence failed: .*code-security: 500/);
 });
 
-test("enable with a default-setup read still returning 403 records the repo failed and leaves it unstamped", async () => {
-  const { report, defaultSetup } = await codeSecuritySweep({
+test("enable with a default-setup read still returning 403 through every re-read records the repo failed and leaves it unstamped", async () => {
+  const { report, defaultSetup, sleeps, defaultSetupReads } = await codeSecuritySweep({
     own: "enable",
     enableTakes: false,
   });
@@ -1493,6 +1522,38 @@ test("enable with a default-setup read still returning 403 records the repo fail
     report.results[0].reason,
     "code scanning unavailable (403) with Code Security set to enable",
   );
+  assert.deepEqual(report.stamped, []);
+  // The pass turned Code Security on, so the 403 was re-read after each wait.
+  assert.deepEqual(sleeps, [...CODE_SECURITY_ENABLE_RETRY_DELAYS_MS]);
+  assert.equal(defaultSetupReads, CODE_SECURITY_ENABLE_RETRY_DELAYS_MS.length + 1);
+});
+
+test("enable whose default-setup read returns 403 until GitHub applies the enable re-reads it and converges", async () => {
+  const { report, writes, defaultSetup, sleeps, defaultSetupReads } = await codeSecuritySweep({
+    own: "enable",
+    enableLag: 2,
+  });
+  assert.equal(defaultSetup.result.outcome, "changed");
+  assert.deepEqual(writes, ["code-security", "default-setup"]);
+  assert.deepEqual(sleeps, CODE_SECURITY_ENABLE_RETRY_DELAYS_MS.slice(0, 2));
+  assert.equal(defaultSetupReads, 3);
+  assert.deepEqual(report.failed, []);
+  assert.deepEqual(report.stamped, ["fixture-repo"]);
+});
+
+test("enable on a repo whose Code Security was already on fails a default-setup 403 without re-reading it", async () => {
+  const { report, writes, codeSecurity, defaultSetup, sleeps, defaultSetupReads } =
+    await codeSecuritySweep({
+      own: "enable",
+      startEnabled: true,
+      enableLag: 1,
+    });
+  assert.equal(codeSecurity.outcome, "already-converged");
+  assert.deepEqual(writes, []);
+  assert.equal(defaultSetup.result.outcome, "failed");
+  assert.deepEqual(sleeps, []);
+  assert.equal(defaultSetupReads, 1);
+  assert.deepEqual(report.failed, ["fixture-repo"]);
   assert.deepEqual(report.stamped, []);
 });
 
