@@ -2,7 +2,7 @@
  * The selection-loop walking skeleton (issue #13, slice 2), plus the
  * merge pass that makes fan-out runs unattended end to end (issue #24).
  *
- * Reads the selection/stamp org custom properties, applies the
+ * Reads the org custom properties that drive the sweep, applies the
  * precedence table + version-skip to every repo, converges each due
  * repo, and re-stamps the converged repos with the current release
  * version. `runSweep`'s `converge` step is an injectable callback — the
@@ -707,10 +707,10 @@ export async function runSweep(
   const rulesetDeferred: string[] = [];
   const codeSecurityUnstamped: string[] = [];
   // Repos whose per-repo converge steps (file + GHAS + default-setup) all
-  // succeeded this tick — the stamp candidates, pending the ruleset
-  // ordering gate below. Kept as an ordered list plus a per-repo record
-  // of whether the file convergence was a no-op (no PR to merge), which
-  // the ordering gate reads.
+  // succeeded this tick, less those in `codeSecurityUnstamped` — the
+  // stamp candidates, pending the ruleset ordering gate below. Kept as an
+  // ordered list plus a per-repo record of whether the file convergence
+  // was a no-op (no PR to merge), which the ordering gate reads.
   const convergedOk: string[] = [];
   const fileConvergeNoop = new Map<string, boolean>();
   // Repos whose selection decision was NOT skip-unmanaged — i.e. the
@@ -1203,8 +1203,9 @@ export async function runSweepFromEnv(env: NodeJS.ProcessEnv = process.env): Pro
     // The real GHAS/merge-button settings-convergence step (issue #15):
     // pure API mutations, no files, no PR. Throws on an unexpected
     // (non-422) write failure, which `runSweep` records as that repo's
-    // `failed` outcome. Its per-setting result flows back into
-    // `SweepReport.ghasResults`.
+    // `failed` outcome. A 422 enabling Code Security returns a `failed`
+    // setting instead of throwing, which `runSweep` records the same way.
+    // Its per-setting result flows back into `SweepReport.ghasResults`.
     convergeGhas: (repo: string, privateCodeSecurity: PrivateCodeSecurity) =>
       convergeGhasSettings(settingsClient, org, repo, dryRun, privateCodeSecurity),
     // The real CodeQL default-setup convergence step (issue #16): drive

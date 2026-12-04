@@ -20,9 +20,11 @@
  *
  * Entitlement / availability responses (403/404 meaning "code scanning
  * not available on this repo/plan") are report-and-skip, scoped to these
- * calls only. Auth/scope errors are real failures that propagate (the
- * client throws), so the sweep's per-repo try/catch records that repo as
- * `failed`.
+ * calls only. The exception is a 403 on the read when the caller reports
+ * Code Security enabled, which is a `failed` outcome the sweep records as
+ * the repo's failure. Auth/scope errors are real failures that propagate
+ * (the client throws), so the sweep's per-repo try/catch records that
+ * repo as `failed`.
  */
 import type { CodeScanningClient } from "../github/code-scanning.js";
 

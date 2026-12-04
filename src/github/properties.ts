@@ -82,8 +82,9 @@ export interface RepoPropertyValues {
 }
 
 /**
- * Where the `gh-repo-config-mode` schema's `default_value` came from, as
- * distinct from the value the sweep resolves it to.
+ * Where a property schema's `default_value` came from, as distinct from
+ * the value the sweep resolves it to. The sweep reads it for
+ * `gh-repo-config-mode` and `gh-repo-config-private-code-security`.
  *
  * `normalizeDefaultMode` collapses a missing, empty, or unrecognized
  * value to the fail-safe `opt-out`, so a genuine `opt-out` default and an
@@ -104,9 +105,8 @@ export interface RepoPropertyValues {
 export type DefaultModeProvenance = "set" | "defined-no-value" | "not-defined";
 
 /**
- * The result of reading the `gh-repo-config-mode` property schema: the
- * provenance, plus the raw (unvalidated) `default_value` when there is
- * one.
+ * The result of reading a property schema's default: the provenance,
+ * plus the raw (unvalidated) `default_value` when there is one.
  *
  * `raw` is deliberately not normalized here. An unrecognized value such
  * as `"optin"` still lands in the `set` arm and still normalizes to
@@ -217,9 +217,9 @@ export class OrgPropertiesClient {
   }
 
   /**
-   * Read every repo's `mode` and `version` values in one paginated sweep
-   * of `GET /orgs/{org}/properties/values`. Repos with neither property
-   * set still appear (the values endpoint lists all repos), so the sweep
+   * Read every repo's `mode`, `version` and `privateCodeSecurity` values in
+   * one paginated sweep of `GET /orgs/{org}/properties/values`. Repos with
+   * none of them set still appear (the values endpoint lists all repos), so the sweep
    * sees brand-new/unstamped repos too.
    */
   async readAllRepoValues(): Promise<RepoPropertyValues[]> {
