@@ -466,7 +466,8 @@ test("the install gate calls the codeartifact-auth action at the path it ships t
   // Issue #77 collapsed the per-PM matrix into one job, so the guard is
   // no longer `matrix.pm != 'pip'` but a step-level condition off the
   // detect step's output. The guard itself is load-bearing either way:
-  // the action configures npm/pnpm/yarn only, and without it a pip-only
+  // the action configures only npm, pnpm, and, when CODEARTIFACT_ROLE
+  // names no scope, yarn Berry, and without it a pip-only
   // repo would still perform a real role assumption and a real token
   // mint, so an AWS-side failure would redden a REQUIRED check on a repo
   // with no CodeArtifact dependency at all.
