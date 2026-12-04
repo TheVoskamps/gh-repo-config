@@ -656,6 +656,23 @@ test("a registry named as a canonical integer renders first, in the top-level bl
   );
 });
 
+test("canonical-integer registry names render first in ascending numeric order at any size, then the rest in config order", () => {
+  const registry = (name) => `"${name}": { "type": "npm-registry", "url": "https://x.example" }`;
+  const config = ["b", "4294967295", "05", "5", "18446744073709551616", "4294967294"];
+  const out = renderWithRegistries(JSON.parse(`{${config.map(registry).join(", ")}}`));
+  const expected = ["5", "4294967294", "4294967295", "18446744073709551616", "b", "05"];
+  const names = out
+    .split("\n")
+    .filter((l) => /^ {2}"/.test(l))
+    .map((l) => l.trim());
+  assert.deepEqual(
+    names,
+    expected.map((n) => `"${n}":`),
+  );
+  const list = ["    registries:", ...expected.map((n) => `      - "${n}"`)].join("\n");
+  assert.ok(blockFor(out, "npm").includes(`${list}\n`), blockFor(out, "npm"));
+});
+
 /**
  * Decode a rendered double-quoted scalar. YAML's double-quoted style
  * accepts every escape JSON's string syntax has, with the same meaning,

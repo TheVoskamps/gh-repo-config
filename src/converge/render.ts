@@ -299,6 +299,11 @@ export function renderPrAutomationTemplate(
  * comment and blank lines between the key and that first item skipped
  * and kept; nothing reads the default entries' values.
  *
+ * Each entry is written as given, and no token pass or
+ * {@link assertNoUnresolvedTokens} check follows here, so a caller that
+ * wants the entries untouched by either runs this on the template after
+ * both.
+ *
  * @throws when the template has no `schedule:` key or more than one,
  *   when no `- cron:` item follows the key, or when `schedule` is empty.
  */
@@ -396,24 +401,43 @@ export function dependabotRegistryEcosystems(type: unknown): readonly string[] |
 type QuoteScalar = (value: string) => string;
 
 /**
+ * The registry names in render order: names that are canonical
+ * non-negative integers, such as `123`, first in ascending numeric
+ * order, then every other name in the order the object holds it, which
+ * for an object `JSON.parse` built is the org config's order.
+ *
+ * `Object.keys` alone does not give this order: it lists first only the
+ * integer names below 2^32 − 1, and holds every larger one among the
+ * other names in insertion order.
+ */
+function orderedRegistryNames(registries: DependabotRegistries): string[] {
+  const isCanonicalInteger = (name: string): boolean => /^(0|[1-9][0-9]*)$/.test(name);
+  const names = Object.keys(registries);
+  // With no leading zero, a longer digit string is the larger number, so
+  // length then digits compares them at any size.
+  const integers = names
+    .filter(isCanonicalInteger)
+    .sort((a, b) => a.length - b.length || (a < b ? -1 : a > b ? 1 : 0));
+  return [...integers, ...names.filter((name) => !isCanonicalInteger(name))];
+}
+
+/**
  * Render the value `__REGISTRIES_BLOCK__` substitutes to: a top-level
- * `registries:` map holding every registry. Registry names that are
- * canonical non-negative integers, such as `123`, come first in
- * ascending numeric order, then every other name in the order given —
- * the order `Object.entries` walks an object `JSON.parse` built. Each
- * name, field name and string value is rendered by `quote`, so a name
- * such as `true` or `123` stays a string; a boolean value renders bare.
- * An empty set renders the empty string.
+ * `registries:` map holding every registry, in the order
+ * {@link orderedRegistryNames} gives. Each name, field name and string
+ * value is rendered by `quote`, so a name such as `true` or `123` stays a
+ * string; a boolean value renders bare. An empty set renders the empty
+ * string.
  */
 function renderRegistriesBlock(registries: DependabotRegistries, quote: QuoteScalar): string {
-  const entries = Object.entries(registries);
-  if (entries.length === 0) {
+  const names = orderedRegistryNames(registries);
+  if (names.length === 0) {
     return "";
   }
   const lines = ["registries:"];
-  for (const [name, fields] of entries) {
+  for (const name of names) {
     lines.push(`  ${quote(name)}:`);
-    for (const [field, value] of Object.entries(fields)) {
+    for (const [field, value] of Object.entries(registries[name])) {
       lines.push(
         `    ${quote(field)}: ${typeof value === "boolean" ? String(value) : quote(value)}`,
       );
@@ -424,23 +448,22 @@ function renderRegistriesBlock(registries: DependabotRegistries, quote: QuoteSca
 
 /**
  * The registry names whose `type` serves `ecosystem`, in the order
- * {@link renderRegistriesBlock} renders them.
+ * {@link orderedRegistryNames} gives.
  *
  * @throws when a registry's `type` is not one
  *   {@link DEPENDABOT_REGISTRY_ECOSYSTEMS} maps.
  */
 function registriesServing(registries: DependabotRegistries, ecosystem: string): string[] {
-  return Object.entries(registries)
-    .filter(([name, fields]) => {
-      const ecosystems = dependabotRegistryEcosystems(fields.type);
-      if (ecosystems === undefined) {
-        throw new Error(
-          `Dependabot registry ${JSON.stringify(name)} has an unsupported type ${JSON.stringify(fields.type)}`,
-        );
-      }
-      return ecosystems.includes(ecosystem);
-    })
-    .map(([name]) => name);
+  return orderedRegistryNames(registries).filter((name) => {
+    const type = registries[name].type;
+    const ecosystems = dependabotRegistryEcosystems(type);
+    if (ecosystems === undefined) {
+      throw new Error(
+        `Dependabot registry ${JSON.stringify(name)} has an unsupported type ${JSON.stringify(type)}`,
+      );
+    }
+    return ecosystems.includes(ecosystem);
+  });
 }
 
 /**

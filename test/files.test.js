@@ -159,19 +159,41 @@ test("an org auto-rebase schedule reaches auto-rebase-prs.yml's cron run and not
   assert.deepEqual(others(scheduled), others(bare));
 });
 
-test("a registry secret reference holding a __…__ run builds an identical dependabot.yml on every repo", () => {
+test("an auto-rebase schedule entry holding a __…__ run renders as written on every repo", () => {
+  const REBASE = ".github/workflows/auto-rebase-prs.yml";
+  const schedule = ["__FOO__ * * * *", "__GH_ORG__ 9 * * 1-5"];
+  const cronLinesOf = (ctx) =>
+    buildDesiredFiles(ctx, { autoRebaseSchedule: schedule })
+      .find((f) => f.path === REBASE)
+      .content.split("\n")
+      .filter((l) => /^\s*- cron:/.test(l));
+  const expected = ['    - cron: "__FOO__ * * * *"', '    - cron: "__GH_ORG__ 9 * * 1-5"'];
+  assert.deepEqual(cronLinesOf(CTX), expected);
+  assert.deepEqual(
+    cronLinesOf({ org: "Other", repo: "else", defaultBranch: CTX.defaultBranch }),
+    expected,
+  );
+});
+
+test("a registry name or value, or an ignore pattern, holding a __…__ run builds an identical dependabot.yml on every repo", () => {
   const options = {
     dependabotRegistries: {
       npm: { type: "npm-registry", token: "${{secrets.MY__NPM__TOKEN}}" },
+      "__GH_ORG__-pypi": { type: "python-index", url: "https://__GH_REPO__.example" },
     },
-    dependabotIgnore: ["__GH_REPO__-internal"],
+    dependabotIgnore: ["__GH_REPO__-internal", "__FOO__"],
   };
   const dependabotOf = (ctx) =>
     buildDesiredFiles(ctx, options).find((f) => f.path === ".github/dependabot.yml").content;
   const a = dependabotOf(CTX);
   assert.equal(dependabotOf({ org: "Other", repo: "else", defaultBranch: CTX.defaultBranch }), a);
   assert.match(a, /^ {4}"token": "\$\{\{secrets\.MY__NPM__TOKEN\}\}"$/m);
+  assert.match(a, /^ {2}"__GH_ORG__-pypi":$/m);
+  assert.match(a, /^ {4}"url": "https:\/\/__GH_REPO__\.example"$/m);
+  assert.match(a, /^ {6}- "__GH_ORG__-pypi"$/m);
   assert.match(a, /^ {6}- dependency-name: "__GH_REPO__-internal"$/m);
+  assert.match(a, /^ {6}- dependency-name: "__FOO__"$/m);
+  assert.match(a, /^ {10}- "__FOO__"$/m);
 });
 
 test("the CodeQL config lands at the exact path the workflow's config-file: line references", () => {
