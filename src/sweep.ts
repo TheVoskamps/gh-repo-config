@@ -240,8 +240,8 @@ export interface SweepReport {
    */
   readonly stamped: readonly string[];
   /**
-   * Repos that did not end the sweep successfully: the converge step
-   * threw, convergence succeeded but the subsequent `stampVersion` batch
+   * Repos that did not end the sweep successfully: a converge step
+   * threw or returned a `failed` outcome, convergence succeeded but the subsequent `stampVersion` batch
    * write for that repo failed, or that repo's merge-pass work (listing
    * or evaluating/merging its open PRs) threw an unexpected error. Not
    * stamped, not up to date, not confirmed merged — must be retried on
@@ -797,6 +797,7 @@ export async function runSweep(
 
       // CodeQL default-setup convergence (issue #16): a pure API mutation,
       // independent concern in its own try/catch alongside file + GHAS.
+      // It runs after the GHAS step, whose `codeSecurityEnabled` it takes.
       let defaultSetupOk = true;
       try {
         const dsResult = await convergeDefaultSetupStep(repo.repo, codeSecurityEnabled);

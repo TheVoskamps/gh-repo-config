@@ -118,11 +118,10 @@ export class RepoSettingsClient {
    * Dependabot alerts, Dependabot security updates, secret scanning +
    * push protection and Code Security status, the merge-button settings,
    * the repo's visibility, and, on a public repo only, private
-   * vulnerability reporting. One extra round-trip
-   * (`GET /repos/{o}/{r}`) is shared by the security sub-keys, the
-   * merge-button settings and the visibility since they live on the
-   * same repo object; the private vulnerability
-   * reporting read waits on it for the visibility.
+   * vulnerability reporting. One extra round-trip (`GET /repos/{o}/{r}`)
+   * is shared by the security sub-keys, the merge-button settings and the
+   * visibility since they live on the same repo object; the private
+   * vulnerability reporting read waits on it for the visibility.
    */
   async readSettings(owner: string, repo: string): Promise<RepoSecuritySettings> {
     const [vulnerabilityAlertsEnabled, automatedSecurityFixesEnabled, [rawRepo, pvrEnabled]] =

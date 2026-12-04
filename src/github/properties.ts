@@ -219,8 +219,8 @@ export class OrgPropertiesClient {
   /**
    * Read every repo's `mode`, `version` and `privateCodeSecurity` values in
    * one paginated sweep of `GET /orgs/{org}/properties/values`. Repos with
-   * none of them set still appear (the values endpoint lists all repos), so the sweep
-   * sees brand-new/unstamped repos too.
+   * none of them set still appear (the values endpoint lists all repos),
+   * so the sweep sees brand-new/unstamped repos too.
    */
   async readAllRepoValues(): Promise<RepoPropertyValues[]> {
     const perPage = 100;
