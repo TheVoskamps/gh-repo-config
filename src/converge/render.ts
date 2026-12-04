@@ -678,7 +678,8 @@ function stripLeadingComments(text: string): string {
  * The block placeholders (`__DIRECTORY_BLOCK__`,
  * `__VERSIONING_STRATEGY_BLOCK__`, `__COOLDOWN_BLOCK__`,
  * `__IGNORE_BLOCK__`, `__NAMED_GROUPS_BLOCK__`, `__REGISTRIES_LIST_BLOCK__`,
- * `__EXCLUDE_PATTERNS_BLOCK__`) each sit alone on an indented line. The substituted value's first line carries no leading
+ * `__EXCLUDE_PATTERNS_BLOCK__`) each sit alone on an indented line. The
+ * substituted value's first line carries no leading
  * indent (the template's own indent supplies it) and continuation lines
  * carry their own absolute indent. When a block is empty for a class
  * (`__VERSIONING_STRATEGY_BLOCK__` off npm/pip, `__IGNORE_BLOCK__` on
