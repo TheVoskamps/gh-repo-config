@@ -145,9 +145,8 @@ emit() {
 # ---------------------------------------------------------------------
 #
 # Parses CODEARTIFACT_ROLE into an endpoint, a role ARN and an optional
-# npm scope, then parses
-# the domain, domain-owner account, and region out of the endpoint HOST,
-# which encodes all three:
+# npm scope, then parses the domain, domain-owner account, and region out
+# of the endpoint HOST, which encodes all three:
 #
 #   <domain>-<owner-account>.d.codeartifact.<region>.amazonaws.com/npm/<repo>/
 #
