@@ -25,6 +25,8 @@
  *   ({@link PrAutomationIdentity} — per-org, defaulting to
  *   {@link DEFAULT_PR_AUTOMATION_IDENTITY}), and `__BOT_SLUG__` (per-repo,
  *   derived from the identity's `botSlug` pattern and the repo name).
+ * - {@link renderAutoRebaseSchedule} replaces the `- cron:` items under a
+ *   workflow template's `schedule:` key with an org's own entries.
  *
  * Org-specific content is injected through {@link OrgRenderOptions}
  * (issue #87's multi-org fanout): every field is optional, and an
@@ -656,8 +658,8 @@ function stripLeadingComments(text: string): string {
  *
  * The block placeholders (`__DIRECTORY_BLOCK__`,
  * `__VERSIONING_STRATEGY_BLOCK__`, `__COOLDOWN_BLOCK__`,
- * `__IGNORE_BLOCK__`, `__NAMED_GROUPS_BLOCK__`) each sit alone on an
- * indented line. The substituted value's first line carries no leading
+ * `__IGNORE_BLOCK__`, `__NAMED_GROUPS_BLOCK__`, `__REGISTRIES_LIST_BLOCK__`,
+ * `__EXCLUDE_PATTERNS_BLOCK__`) each sit alone on an indented line. The substituted value's first line carries no leading
  * indent (the template's own indent supplies it) and continuation lines
  * carry their own absolute indent. When a block is empty for a class
  * (`__VERSIONING_STRATEGY_BLOCK__` off npm/pip, `__IGNORE_BLOCK__` on
@@ -815,7 +817,10 @@ function substituteBlockLine(placeholderLine: string, value: string): string {
  * @param options per-org inputs; `namedDependabotGroups` defaults to
  *   {@link DEFAULT_NAMED_DEPENDABOT_GROUPS} when absent, and
  *   `dependabotRegistries` and `dependabotIgnore` to none.
- * @throws when `dependabotIgnore` fails {@link assertDependabotIgnore}.
+ * @throws when `dependabotIgnore` fails {@link assertDependabotIgnore},
+ *   when a `dependabotRegistries` entry's `type` is not one
+ *   {@link DEPENDABOT_REGISTRY_ECOSYSTEMS} maps, or when a named group's
+ *   pattern list is empty.
  */
 export function renderDependabotYml(
   outerTemplate: string,
