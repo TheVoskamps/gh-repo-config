@@ -16,7 +16,10 @@ import {
   DEFAULT_PR_AUTOMATION_IDENTITY,
   CURRENT_VERSION,
   PR_AUTOMATION_REQUIRED_PERMISSIONS,
+  renderTemplate,
   runSweepFromEnv,
+  UNRESOLVED_TOKEN_PATTERN,
+  unresolvedTokenWitness,
 } from "../dist/index.js";
 
 const ORG = "TheVoskamps";
@@ -342,11 +345,74 @@ test("a pr-automation-identity value carrying a non-per-repo __…__ run is a ha
       (error) =>
         error instanceof Error &&
         error.message.includes(
-          `"pr-automation-identity.${key}": must carry no __…__ placeholder`,
+          `"pr-automation-identity.${key}": must render no __[A-Z0-9_]+__ run for any org, repo and branch name, resolving only __GH_ORG__, __GH_REPO__, __DEFAULT_BRANCH__;`,
         ) &&
-        error.message.endsWith(`got ${token}`),
+        error.message.endsWith(`it renders ${token}`),
       `${key}: ${value}`,
     );
+  }
+});
+
+test("a pr-automation-identity value whose per-repo token completes a __…__ run for some repo name is a hard error", () => {
+  // Each value is clean once its tokens resolve to `-`, yet a repo named
+  // only in [A-Z0-9_] completes a run with the text beside the token.
+  for (const [value, repo, rendered] of [
+    ["__A__GH_REPO__B__", "X1", "__AX1B__"],
+    ["____GH_REPO____", "X1", "__X1__"],
+    ["x__GH_ORG____GH_REPO__", undefined, undefined],
+    ["__GH_REPO__A__", undefined, undefined],
+    ["A___DEFAULT_BRANCH__", undefined, undefined],
+    ["__GH_REPO___x", undefined, undefined],
+  ]) {
+    assert.throws(
+      () =>
+        parseOrgConfig(
+          JSON.stringify({ "pr-automation-identity": { ...IDENTITY_JSON, "bot-slug": value } }),
+        ),
+      /"pr-automation-identity\.bot-slug": must render no /,
+      value,
+    );
+    if (repo !== undefined) {
+      assert.equal(
+        renderTemplate(value, { org: ORG, repo, defaultBranch: "main" }),
+        rendered,
+        `${value} renders an unresolved token for repo ${repo}`,
+      );
+    }
+  }
+});
+
+test("unresolvedTokenWitness names a context of run-free names under which the value renders a run", () => {
+  const runFree = (name) => name.match(UNRESOLVED_TOKEN_PATTERN) === null;
+  for (const value of ["__A__GH_REPO__B__", "____GH_REPO____", "__GH_ORG____GH_REPO__"]) {
+    const witness = unresolvedTokenWitness(value);
+    assert.notEqual(witness, undefined, value);
+    assert.ok(Object.values(witness.ctx).every(runFree), value);
+    assert.deepEqual(
+      [...new Set(renderTemplate(value, witness.ctx).match(UNRESOLVED_TOKEN_PATTERN))],
+      witness.tokens,
+    );
+  }
+});
+
+test("a pr-automation-identity value that renders clean for every run-free name is accepted", () => {
+  for (const value of [
+    DEFAULT_PR_AUTOMATION_IDENTITY.botSlug,
+    "__GH_ORG__-__GH_REPO__-bot[bot]",
+    "__GH_REPO__",
+    "A__GH_REPO__",
+    "x_y__GH_REPO__-z",
+    "bot-__DEFAULT_BRANCH__.__GH_ORG__",
+    "MY_SECRET_NAME",
+  ]) {
+    assert.equal(unresolvedTokenWitness(value), undefined, value);
+    const config = parseOrgConfig(
+      JSON.stringify({ "pr-automation-identity": { ...IDENTITY_JSON, "bot-slug": value } }),
+    );
+    assert.equal(config.prAutomationIdentity.botSlug, value);
+  }
+  for (const value of Object.values(DEFAULT_PR_AUTOMATION_IDENTITY)) {
+    assert.equal(unresolvedTokenWitness(value), undefined, value);
   }
 });
 

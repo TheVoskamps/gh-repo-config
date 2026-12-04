@@ -133,8 +133,10 @@ export interface PrAutomationIdentity {
    * it is spliced in. The default, `__GH_REPO__-auto-rebase[bot]`, is
    * how the historical `<repo>-auto-rebase[bot]` per-repo derivation is
    * expressed; an org whose bot identity is fixed supplies a plain
-   * string with no token. `parseOrgConfig` rejects any other `__…__`
-   * token in this or any other identity value.
+   * string with no token. `parseOrgConfig` accepts this and every other
+   * identity value only when it renders with no `__…__` run for every
+   * org, repo and branch name that itself holds none — the check
+   * {@link unresolvedTokenWitness} makes.
    */
   readonly botSlug: string;
 }
@@ -180,19 +182,75 @@ export interface RepoContext {
 }
 
 /**
+ * The per-repo tokens {@link renderTemplate} resolves, keyed by the
+ * {@link RepoContext} field each substitutes to, in the order it
+ * substitutes them.
+ */
+export const REPO_CONTEXT_TOKENS: Readonly<Record<keyof RepoContext, string>> = {
+  org: "__GH_ORG__",
+  repo: "__GH_REPO__",
+  defaultBranch: "__DEFAULT_BRANCH__",
+};
+
+/**
+ * An unresolved `__…__` token, as {@link assertNoUnresolvedTokens}
+ * finds it: `__` + one-or-more of `[A-Z0-9_]` + `__`. Global, for
+ * `String.prototype.match`, which resets `lastIndex` on each call.
+ */
+export const UNRESOLVED_TOKEN_PATTERN = /__[A-Z0-9_]+__/g;
+
+/**
  * Substitute the three per-repo tokens in a template string. Every
  * occurrence of each token is replaced (a template may carry a token
  * more than once, e.g. `__DEFAULT_BRANCH__` in both `on:` and a
  * comment). A template with none of the tokens renders to itself.
  */
 export function renderTemplate(template: string, ctx: RepoContext): string {
-  return template
-    .split("__GH_ORG__")
-    .join(ctx.org)
-    .split("__GH_REPO__")
-    .join(ctx.repo)
-    .split("__DEFAULT_BRANCH__")
-    .join(ctx.defaultBranch);
+  let rendered = template;
+  for (const field of ["org", "repo", "defaultBranch"] as const) {
+    rendered = rendered.split(REPO_CONTEXT_TOKENS[field]).join(ctx[field]);
+  }
+  return rendered;
+}
+
+/**
+ * Names that each hold no unresolved-token run but can complete one with
+ * the `[A-Z0-9_]` text beside them: `-` breaks a run, `Z__Q` and `_Q__Z`
+ * close one opened before them, `Q__Z` and `Z__Q_` open one closed after
+ * them. A value renders clean for every org, repo and branch name holding
+ * no run exactly when it renders clean for every assignment of these.
+ */
+const ADVERSARIAL_NAMES = ["-", "Z__Q", "_Q__Z", "Q__Z", "Z__Q_"] as const;
+
+/**
+ * Find a {@link RepoContext} — every name in it holding no
+ * {@link UNRESOLVED_TOKEN_PATTERN} run — under which `value` renders an
+ * unresolved token, and the tokens it renders; `undefined` when `value`
+ * renders clean for every such context.
+ *
+ * A run the value's own text does not already hold is born only where a
+ * name meets the `[A-Z0-9_]` text beside it: text before the name that
+ * holds `__` or ends with `_`, text after it that holds `__` or starts
+ * with `_`, or a second name with only `[A-Z0-9_]` text between the
+ * two. One of {@link ADVERSARIAL_NAMES} completes a run at each of
+ * those, and a value with none of them renders a run for no name, so
+ * trying every assignment of those names decides the question exactly.
+ */
+export function unresolvedTokenWitness(
+  value: string,
+): { readonly ctx: RepoContext; readonly tokens: readonly string[] } | undefined {
+  for (const org of ADVERSARIAL_NAMES) {
+    for (const repo of ADVERSARIAL_NAMES) {
+      for (const defaultBranch of ADVERSARIAL_NAMES) {
+        const ctx = { org, repo, defaultBranch };
+        const tokens = renderTemplate(value, ctx).match(UNRESOLVED_TOKEN_PATTERN);
+        if (tokens !== null) {
+          return { ctx, tokens: [...new Set(tokens)] };
+        }
+      }
+    }
+  }
+  return undefined;
 }
 
 /**
@@ -210,7 +268,7 @@ export function renderTemplate(template: string, ctx: RepoContext): string {
  * @param label a human-readable name for the template, for the error.
  */
 export function assertNoUnresolvedTokens(rendered: string, label: string): void {
-  const matches = rendered.match(/__[A-Z0-9_]+__/g);
+  const matches = rendered.match(UNRESOLVED_TOKEN_PATTERN);
   if (matches && matches.length > 0) {
     const unique = [...new Set(matches)];
     throw new Error(
