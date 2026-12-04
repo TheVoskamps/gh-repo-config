@@ -18,8 +18,11 @@
 #                            ALWAYS written.
 #   __REGISTRIES_BLOCK__     The top-level `registries:` map holding every
 #                            registry in the org config's
-#                            `dependabot-registries`, in config order. The
-#                            line is dropped when none is configured.
+#                            `dependabot-registries`: names that are
+#                            canonical non-negative integers, such as
+#                            `123`, first in ascending numeric order, then
+#                            every other name in config order. The line is
+#                            dropped when none is configured.
 #
 # This file is the OUTER template. renderDependabotYml renders one copy
 # of the per-ecosystem block (kept in `ecosystem-block.yml` alongside

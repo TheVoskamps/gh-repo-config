@@ -437,14 +437,15 @@ export function buildDesiredFiles(
 ): DesiredFile[] {
   const files: DesiredFile[] = [];
 
-  // dependabot.yml — composite ecosystem expansion under .github/.
+  // dependabot.yml — composite ecosystem expansion under .github/. The
+  // render asserts its own templates resolved: an org-config value it
+  // passes through verbatim may hold a `__…__` run.
   const dependabot = renderDependabotYml(
     readAssetText("dependabot.yml"),
     readAssetText("ecosystem-block.yml"),
     ctx,
     options,
   );
-  assertNoUnresolvedTokens(dependabot, ".github/dependabot.yml");
   files.push({
     path: ".github/dependabot.yml",
     content: dependabot,

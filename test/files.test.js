@@ -159,6 +159,21 @@ test("an org auto-rebase schedule reaches auto-rebase-prs.yml's cron run and not
   assert.deepEqual(others(scheduled), others(bare));
 });
 
+test("a registry secret reference holding a __…__ run builds an identical dependabot.yml on every repo", () => {
+  const options = {
+    dependabotRegistries: {
+      npm: { type: "npm-registry", token: "${{secrets.MY__NPM__TOKEN}}" },
+    },
+    dependabotIgnore: ["__GH_REPO__-internal"],
+  };
+  const dependabotOf = (ctx) =>
+    buildDesiredFiles(ctx, options).find((f) => f.path === ".github/dependabot.yml").content;
+  const a = dependabotOf(CTX);
+  assert.equal(dependabotOf({ org: "Other", repo: "else", defaultBranch: CTX.defaultBranch }), a);
+  assert.match(a, /^ {4}"token": "\$\{\{secrets\.MY__NPM__TOKEN\}\}"$/m);
+  assert.match(a, /^ {6}- dependency-name: "__GH_REPO__-internal"$/m);
+});
+
 test("the CodeQL config lands at the exact path the workflow's config-file: line references", () => {
   const files = buildDesiredFiles(CTX);
   const workflow = files.find((f) => f.path === ".github/workflows/codeql.yml");

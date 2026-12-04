@@ -69,8 +69,9 @@
 #   __REGISTRIES_LIST_BLOCK__    A `registries:` list naming each registry
 #                                in the org config's
 #                                `dependabot-registries` whose `type`
-#                                serves this ecosystem, in config order;
-#                                empty (line dropped) when none does.
+#                                serves this ecosystem, in the top-level
+#                                `registries:` map's order; empty (line
+#                                dropped) when none does.
 #   __NAMED_GROUPS_BLOCK__       The org's named lockstep/stack groups,
 #                                identical for every ecosystem — see the
 #                                `groups:` entries below.
