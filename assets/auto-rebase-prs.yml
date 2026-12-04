@@ -353,15 +353,67 @@ jobs:
           git config user.name "__BOT_SLUG__"
           git config user.email "__BOT_SLUG__@users.noreply.github.com"
 
+      # The repo-root file `Set up Node` reads its version from, chosen
+      # exactly as the install gate's detect step chooses it (see that
+      # step for the candidates and what counts as a Node pin). Read here,
+      # from the default-branch checkout, before any pass checks out a PR
+      # head, so no PR chooses the Node this App-token job runs. Empty
+      # means none.
+      - name: Detect the Node version file
+        id: node-version
+        run: |
+          set -euo pipefail
+          node_version_file=""
+          for f in .nvmrc .node-version .mise.toml mise.toml mise/config.toml .mise/config.toml \
+            .config/mise.toml .config/mise/mise.toml .config/mise/config.toml .tool-versions; do
+            [ -f "${f}" ] || continue
+            # git refuses a path through a symlinked directory, and
+            # reports a tracked symlink with mode 120000.
+            mode="$(git ls-files --stage -- "${f}" 2>/dev/null | cut -d' ' -f1)" || continue
+            case "${mode}" in
+              100644 | 100755) ;;
+              *) continue ;;
+            esac
+            case "${f}" in
+              .nvmrc | .node-version)
+                grep -qE '^[^[:space:]#]' "${f}" || continue
+                ;;
+              .tool-versions)
+                grep -qE '^node(js)?[[:space:]]+[^[:space:]]' "${f}" || continue
+                ;;
+              *.toml)
+                python3 -c '
+          import sys, tomllib
+          try:
+              with open(sys.argv[1], "rb") as f:
+                  node = tomllib.load(f).get("tools", {}).get("node")
+          except (OSError, ValueError, AttributeError):
+              sys.exit(1)
+          pinned = isinstance(node, str) or (isinstance(node, dict) and isinstance(node.get("version"), str))
+          sys.exit(0 if pinned else 1)
+          ' "${f}" || continue
+                ;;
+            esac
+            node_version_file="${f}"
+            break
+          done
+          echo "Node version file: ${node_version_file:-none (Node 22)}"
+          echo "file=${node_version_file}" >> "$GITHUB_OUTPUT"
+
       # Needed by the lockfile-regen pass below (`npm ci` / `npm install
-      # --package-lock-only`, and the Corepack that provisions pnpm).
-      # Pinned to node 22 to match the dependency-install-gate job's own
-      # `Set up Node`, so the regen replays the lockfile the same way the
-      # gate will after the force-push.
+      # --package-lock-only`, and the Corepack that provisions pnpm). Picks
+      # its version the way the dependency-install-gate job's own `Set up
+      # Node` does, the repo's version file or Node 22 without one, so the
+      # regen replays the lockfile under the Node the gate will use after
+      # the force-push, unless the PR itself changes that file: the gate
+      # reads the PR head, this job the default branch. setup-node takes
+      # `node-version` over `node-version-file` when both are set, so
+      # exactly one is non-empty.
       - name: Set up Node
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 22
+          node-version-file: ${{ steps.node-version.outputs.file }}
+          node-version: ${{ steps.node-version.outputs.file == '' && '22' || '' }}
           # setup-node otherwise restores an npm cache whenever package.json
           # names npm as its packageManager, which can fail the step when it
           # finds no lockfile, and adds a cache restore to this App-token job.

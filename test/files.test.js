@@ -381,6 +381,54 @@ test("the install gate grants id-token: write on its single job only", () => {
   assert.match(gate.content, /no IAM role's trust policy/);
 });
 
+test("the install gate and the lockfile regen take Node from the repo's version file, falling back to 22", () => {
+  const files = buildDesiredFiles(CTX);
+  const content = (path) => files.find((f) => f.path === path).content;
+  const gate = content(".github/workflows/dependency-install-gate.yml");
+  const rebase = content(".github/workflows/auto-rebase-prs.yml");
+
+  // setup-node takes node-version over node-version-file when both are
+  // set, so exactly one of the two may be non-empty.
+  const setupNode = (output) =>
+    new RegExp(
+      `- name: Set up Node\\n(?:\\s+if: .+\\n)?\\s+uses: actions/setup-node@[0-9a-f]{40} # v\\S+\\n\\s+with:\\n` +
+        `\\s+node-version-file: \\$\\{\\{ ${output} \\}\\}\\n` +
+        `\\s+node-version: \\$\\{\\{ ${output} == '' && '22' \\|\\| '' \\}\\}\\n`,
+    );
+  assert.match(gate, setupNode("steps\\.detect\\.outputs\\.node_version_file"));
+  assert.match(rebase, setupNode("steps\\.node-version\\.outputs\\.file"));
+
+  // Both choose the file with the same text, so they can never disagree
+  // about which file pins Node: the candidate loop, from its reset to
+  // the line that reports the choice.
+  const detection = (wf) => {
+    const m = /\n( +)node_version_file=""\n[\s\S]+?\n\1echo "Node version file: /.exec(wf);
+    assert.ok(m, "a node_version_file detection block");
+    return m[0];
+  };
+  assert.equal(detection(rebase), detection(gate));
+  const block = detection(gate);
+  assert.match(
+    block,
+    /for f in \.nvmrc \.node-version \.mise\.toml mise\.toml mise\/config\.toml \.mise\/config\.toml \\\n\s+\.config\/mise\.toml \.config\/mise\/mise\.toml \.config\/mise\/config\.toml \.tool-versions; do/,
+  );
+  assert.match(block, /git ls-files --stage -- "\$\{f\}"/);
+  assert.match(block, /grep -qE '\^node\(js\)\?\[\[:space:\]\]\+\[\^\[:space:\]\]'/);
+  assert.match(block, /tomllib\.load\(f\)\.get\("tools", \{\}\)\.get\("node"\)/);
+  for (const wf of [gate, rebase]) {
+    assert.doesNotMatch(wf, /node-version: 22$/m);
+  }
+
+  // The regen job reads the file from the default-branch checkout:
+  // after Checkout and before any pass checks out a PR head.
+  const at = (needle) => rebase.indexOf(needle);
+  assert.ok(at("- name: Checkout") < at("- name: Detect the Node version file"));
+  assert.ok(at("- name: Detect the Node version file") < at("- name: Set up Node"));
+  assert.ok(at("- name: Set up Node") < at("- name: Rebase eligible PRs"));
+  assert.deepEqual(workflowJobIds(rebase), ["rebase"]);
+  assert.deepEqual(workflowJobIds(gate), ["install-gate-required"]);
+});
+
 test("the sweeper workflow is a payload under manual and auto, and under neither off nor a non-sweeper repo (issue #92)", () => {
   const has = (options) =>
     buildDesiredFiles(CTX, options).some((f) => f.path === SWEEPER_WORKFLOW_PATH);

@@ -231,17 +231,71 @@ jobs:
             done
           fi
 
+          # `node_version_file` is the repo-root file `Set up Node` reads
+          # its version from, read from the PR head this job checked out:
+          # the first candidate below that git tracks as a regular file,
+          # so never a symlink or a path through one and never a file
+          # outside the tree, and that pins Node. .nvmrc and .node-version
+          # pin it with a line that is neither blank nor a comment. A mise
+          # TOML file pins it with a `[tools] node` entry that is a version
+          # string or a table carrying one, the shapes setup-node reads;
+          # the mise files are listed in mise's own precedence, and
+          # mise.local.toml, environment files and conf.d fragments are
+          # not committed or not the default. .tool-versions pins it with
+          # a `node` or `nodejs` line. Empty means none, and `Set up Node`
+          # falls back to Node 22.
+          node_version_file=""
+          for f in .nvmrc .node-version .mise.toml mise.toml mise/config.toml .mise/config.toml \
+            .config/mise.toml .config/mise/mise.toml .config/mise/config.toml .tool-versions; do
+            [ -f "${f}" ] || continue
+            # git refuses a path through a symlinked directory, and
+            # reports a tracked symlink with mode 120000.
+            mode="$(git ls-files --stage -- "${f}" 2>/dev/null | cut -d' ' -f1)" || continue
+            case "${mode}" in
+              100644 | 100755) ;;
+              *) continue ;;
+            esac
+            case "${f}" in
+              .nvmrc | .node-version)
+                grep -qE '^[^[:space:]#]' "${f}" || continue
+                ;;
+              .tool-versions)
+                grep -qE '^node(js)?[[:space:]]+[^[:space:]]' "${f}" || continue
+                ;;
+              *.toml)
+                python3 -c '
+          import sys, tomllib
+          try:
+              with open(sys.argv[1], "rb") as f:
+                  node = tomllib.load(f).get("tools", {}).get("node")
+          except (OSError, ValueError, AttributeError):
+              sys.exit(1)
+          pinned = isinstance(node, str) or (isinstance(node, dict) and isinstance(node.get("version"), str))
+          sys.exit(0 if pinned else 1)
+          ' "${f}" || continue
+                ;;
+            esac
+            node_version_file="${f}"
+            break
+          done
+          echo "Node version file: ${node_version_file:-none (Node 22)}"
+
           {
             echo "pm_csv=${csv}"
             echo "node=${node}"
             echo "pip=${pip}"
+            echo "node_version_file=${node_version_file}"
           } >> "${GITHUB_OUTPUT}"
 
+      # setup-node takes `node-version` over `node-version-file` when both
+      # are set, so exactly one is non-empty: the repo's own version file
+      # when the detect step found one, Node 22 otherwise.
       - name: Set up Node
         if: ${{ steps.detect.outputs.node == 'true' }}
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 22
+          node-version-file: ${{ steps.detect.outputs.node_version_file }}
+          node-version: ${{ steps.detect.outputs.node_version_file == '' && '22' || '' }}
           # setup-node otherwise restores an npm cache whenever package.json
           # names npm as its packageManager, which can fail the step when it
           # finds no lockfile.
