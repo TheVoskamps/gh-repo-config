@@ -519,7 +519,7 @@ JSON
 commit_all "$R"
 run_case "npm: catalog entry with trailing inline comment (green)" 0 "$R" npm
 
-# Red (issue #49): a bare `catalog:` reference to the DEFAULT catalog,
+# Red: a bare `catalog:` reference to the DEFAULT catalog,
 # in a workspace whose pnpm-workspace.yaml defines no default
 # `catalog:`, must be a violation, not a silent exemption.
 R="$TMP/npm-catalog-undefined-default"; git_init_repo "$R"
@@ -843,7 +843,7 @@ JSON
 commit_all "$R"
 run_case "npm: single pnpm workspace root, not nested (green)" 0 "$R" npm
 
-# Red (issue #49): a root pnpm-workspace.yaml and a nested one under
+# Red: a root pnpm-workspace.yaml and a nested one under
 # packages/nested/, with no manifest declaring dependencies -- the
 # standalone nested-roots check still fires.
 R="$TMP/npm-nested-roots-no-deps"; git_init_repo "$R"
