@@ -1221,6 +1221,74 @@ test("the post-merge deletion keeps what the default-setup step deleted, and rep
   assert.deepEqual(report.stamped, ["fixture-a"]);
 });
 
+const STILL_DELETABLE = {
+  deleted: [],
+  skipped: "analysis 9 in /language:go is still deletable after its deletion",
+  unfinished: true,
+};
+
+test("a repo whose post-merge deletion is unfinished is converged but left unstamped", async () => {
+  const { client, events, options } = staleRerunSweep({
+    repos: ["fixture-a", "fixture-b"],
+    merges: ["fixture-a", "fixture-b"],
+    defaultSetup: () => ({ outcome: "already-converged", staleConfigurationsDeleted: [] }),
+    deleteStale: (repo) => (repo === "fixture-a" ? STILL_DELETABLE : { deleted: [] }),
+  });
+
+  const report = await runSweep(client, "TheVoskamps", V, options);
+
+  assert.ok(events.includes("ruleset fixture-a"));
+  assert.deepEqual(report.stamped, ["fixture-b"]);
+  assert.deepEqual(report.converged, ["fixture-b"]);
+  assert.deepEqual(report.failed, []);
+  assert.equal(report.defaultSetupResults[0].result.staleConfigurationsUnfinished, true);
+});
+
+test("a repo whose default-setup step's deletion is unfinished is left unstamped", async () => {
+  const { client, options } = staleRerunSweep({
+    repos: ["fixture-a"],
+    merges: ["fixture-a"],
+    defaultSetup: () => ({
+      outcome: "already-converged",
+      staleConfigurationsDeleted: [],
+      staleConfigurationsSkipped: STILL_DELETABLE.skipped,
+      staleConfigurationsUnfinished: true,
+    }),
+    deleteStale: () => {
+      throw new Error("must not run");
+    },
+  });
+  delete options.deleteStaleConfigurations;
+
+  const report = await runSweep(client, "TheVoskamps", V, options);
+
+  assert.deepEqual(report.stamped, []);
+  assert.deepEqual(report.converged, []);
+  assert.deepEqual(report.failed, []);
+});
+
+test("a post-merge deletion that finishes clears the default-setup step's unfinished deletion", async () => {
+  const { client, options } = staleRerunSweep({
+    repos: ["fixture-a"],
+    merges: ["fixture-a"],
+    defaultSetup: () => ({
+      outcome: "already-converged",
+      staleConfigurationsDeleted: [],
+      staleConfigurationsSkipped: STILL_DELETABLE.skipped,
+      staleConfigurationsUnfinished: true,
+    }),
+    deleteStale: () => ({ deleted: ["/language:go"] }),
+  });
+
+  const report = await runSweep(client, "TheVoskamps", V, options);
+
+  assert.deepEqual(report.stamped, ["fixture-a"]);
+  assert.deepEqual(report.defaultSetupResults[0].result, {
+    outcome: "already-converged",
+    staleConfigurationsDeleted: ["/language:go"],
+  });
+});
+
 test("the post-merge deletion skips a repo whose PR did not merge, or whose default setup was skipped", async () => {
   const { client, events, options } = staleRerunSweep({
     repos: ["fixture-open", "fixture-unavailable"],

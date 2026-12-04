@@ -383,6 +383,7 @@ test("stale configurations: an analysis still deletable after its deletion stops
   assert.equal(result.outcome, "already-converged");
   assert.deepEqual(result.staleConfigurationsDeleted, ["/language:ruby"]);
   assert.match(result.staleConfigurationsSkipped, /\/language:go/);
+  assert.equal(result.staleConfigurationsUnfinished, true);
   assert.deepEqual(deletes(calls), [
     `${ANALYSIS_URL}9?confirm_delete`,
     `${ANALYSIS_URL}5?confirm_delete`,
@@ -589,7 +590,45 @@ for (const status of [403, 404]) {
     });
     const result = await convergeDefaultSetup(c, "O", "r", false);
     assert.equal(result.outcome, "already-converged");
-    assert.deepEqual(result.staleConfigurationsDeleted, ["/language:python"]);
+    // python's chain ran, but no list has shown it cleared since.
+    assert.deepEqual(result.staleConfigurationsDeleted, []);
+    assert.match(result.staleConfigurationsSkipped, new RegExp(`unavailable \\(${status}\\)`));
+    assert.equal(result.staleConfigurationsUnfinished, undefined);
+  });
+
+  test(`stale configurations: a ${status} on a later pass's deletion keeps only the categories its list shows cleared`, async () => {
+    const analyses = [
+      { id: 44, category: "/language:javascript-typescript", environment: "runner" },
+      { id: 43, category: "/language:javascript-typescript", environment: "" },
+      { id: 5, category: "/language:ruby" },
+    ];
+    const repoRoute = staleRepo("not-configured", analyses);
+    const { client: c, calls } = client((url, method) => {
+      if (url.endsWith("/analyses/43?confirm_delete")) return resp(status, {}, false);
+      return repoRoute(url, method);
+    });
+    const result = await convergeDefaultSetup(c, "O", "r", false);
+    // The second list still shows 43 deletable, so javascript-typescript is
+    // left out although its first chain ran.
+    assert.deepEqual(result.staleConfigurationsDeleted, ["/language:ruby"]);
+    assert.match(result.staleConfigurationsSkipped, new RegExp(`unavailable \\(${status}\\) at`));
+    assert.deepEqual(deletes(calls), [
+      `${ANALYSIS_URL}44?confirm_delete`,
+      `${ANALYSIS_URL}5?confirm_delete`,
+      `${ANALYSIS_URL}43?confirm_delete`,
+    ]);
+  });
+
+  test(`stale configurations: a ${status} on a later pass's list keeps the categories whose chain ran`, async () => {
+    const repoRoute = staleRepo("not-configured");
+    let lists = 0;
+    const { client: c } = client((url, method) => {
+      if (url.includes("/code-scanning/analyses?") && method === "GET" && ++lists > 1)
+        return resp(status, {}, false);
+      return repoRoute(url, method);
+    });
+    const result = await convergeDefaultSetup(c, "O", "r", false);
+    assert.deepEqual(result.staleConfigurationsDeleted, ["/language:python", "/language:actions"]);
     assert.match(result.staleConfigurationsSkipped, new RegExp(`unavailable \\(${status}\\)`));
   });
 }

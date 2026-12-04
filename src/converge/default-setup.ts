@@ -85,23 +85,36 @@ export interface DefaultSetupConvergeResult {
   /** Why it was skipped (unavailability) or failed, or the prior state on change. */
   readonly reason?: string;
   /**
-   * The `/language:*` categories whose configurations were deleted, or in
-   * a dry run would be. Empty when the outcome is `skipped` or `failed`.
+   * The stale-configuration deletion's
+   * {@link StaleConfigurationsResult.deleted}. Empty when the outcome is
+   * `skipped` or `failed`, since the deletion does not run then.
    */
   readonly staleConfigurationsDeleted: readonly string[];
   /** Why the stale-configuration deletion did not run, or stopped. */
   readonly staleConfigurationsSkipped?: string;
+  /** The stale-configuration deletion's {@link StaleConfigurationsResult.unfinished}. */
+  readonly staleConfigurationsUnfinished?: true;
 }
 
 /** What {@link deleteStaleConfigurations} did. */
 export interface StaleConfigurationsResult {
   /**
-   * The `/language:*` categories whose configurations were deleted, or in
-   * a dry run would be, in the order deleted.
+   * The `/language:*` categories a deletion chain ran to its end in, in
+   * that order, less every category the current pass's list shows a
+   * deletable analysis in. A 403/404 on a list leaves the pass with no
+   * list, so `deleted` then keeps the categories whose chain ran in the
+   * pass before, which no list has since shown cleared. Under `dryRun`, the
+   * categories the first list shows a deletable analysis in.
    */
   readonly deleted: readonly string[];
   /** Why the deletion did not run, or stopped before the last category. */
   readonly skipped?: string;
+  /**
+   * Set when the deletion stopped on an analysis still deletable after its
+   * deletion. The sweep then leaves the repo unstamped, so the next sweep
+   * tries again.
+   */
+  readonly unfinished?: true;
 }
 
 /**
@@ -185,7 +198,8 @@ export async function convergeDefaultSetup(
 
 /**
  * A default-setup outcome with its stale-configuration deletion's result,
- * carrying `staleConfigurationsSkipped` only when the deletion set one.
+ * carrying `staleConfigurationsSkipped` and `staleConfigurationsUnfinished`
+ * only when the deletion set them.
  */
 function withStale(
   head: Pick<DefaultSetupConvergeResult, "outcome" | "reason">,
@@ -195,6 +209,7 @@ function withStale(
     ...head,
     staleConfigurationsDeleted: stale.deleted,
     ...(stale.skipped !== undefined ? { staleConfigurationsSkipped: stale.skipped } : {}),
+    ...(stale.unfinished === true ? { staleConfigurationsUnfinished: true } : {}),
   };
 }
 
@@ -210,13 +225,14 @@ function withStale(
  * the first pass would start from are returned.
  *
  * A missing workflow returns `skipped` before anything is listed. A
- * 403/404 on a list, or on any deletion, returns `skipped` with the
- * categories a deletion chain already ran to its end in, which can include
- * one a later pass would have found another deletable analysis in; any
- * other non-ok status throws. A list that still shows as deletable an
- * analysis this call already started a deletion from returns `skipped`
- * naming its category, and leaves out of `deleted` every category that
- * list still shows a deletable analysis in.
+ * 403/404 on a list, or on any deletion, returns `skipped`; any other
+ * non-ok status throws. A list that still shows as deletable an analysis
+ * this call already started a deletion from returns `skipped` naming its
+ * category, and sets `unfinished`. On that return and on a 403/404 on a
+ * deletion, `deleted` leaves out every category the pass's list shows a
+ * deletable analysis in, even one whose chain ran to its end; on a 403/404
+ * on a list it can name a category whose chain ran in the pass before and
+ * that still holds a deletable analysis.
  *
  * It does not read default setup itself, so the caller must already have
  * it at `not-configured`: a `changed` or `already-converged` outcome of
@@ -265,6 +281,7 @@ export async function deleteStaleConfigurations(
         return {
           deleted: finished.filter((c) => !starts.has(c)),
           skipped: `analysis ${id} in ${category} is still deletable after its deletion`,
+          unfinished: true,
         };
       }
     }
@@ -277,7 +294,7 @@ export async function deleteStaleConfigurations(
       }
       if (res.kind === "unavailable") {
         return {
-          deleted: finished,
+          deleted: finished.filter((c) => !starts.has(c)),
           skipped: `code scanning analysis deletion unavailable (${res.status}) at ${category}`,
         };
       }

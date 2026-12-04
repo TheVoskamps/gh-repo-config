@@ -401,7 +401,8 @@ export function describeStaleConfigurations(
 /**
  * A repo's default-setup result with a post-merge deletion's result folded
  * in: the categories both runs deleted, each once and in the order first
- * deleted, and the later run's reason for skipping, if any.
+ * deleted, and the later run's reason for skipping and `unfinished` flag,
+ * if any.
  */
 function withRerunStale(
   result: DefaultSetupConvergeResult,
@@ -414,6 +415,7 @@ function withRerunStale(
       ...new Set([...result.staleConfigurationsDeleted, ...stale.deleted]),
     ],
     ...(stale.skipped !== undefined ? { staleConfigurationsSkipped: stale.skipped } : {}),
+    ...(stale.unfinished === true ? { staleConfigurationsUnfinished: true } : {}),
   };
 }
 
@@ -722,7 +724,8 @@ export async function runSweep(
   // Repos whose per-repo converge steps (file + GHAS + default-setup) all
   // succeeded this tick — the ones the stale-configuration rerun and the
   // ruleset pass below run on, and the stamp candidates, pending the
-  // ruleset ordering gate and less `codeSecurityUnresolvedRepos`. Kept as an
+  // ruleset ordering gate and less `codeSecurityUnresolvedRepos` and the
+  // repos whose stale-configuration deletion is unfinished. Kept as an
   // ordered list plus a per-repo record of whether the file convergence
   // was a no-op (no PR to merge), which the ordering gate reads.
   const convergedOk: string[] = [];
@@ -997,6 +1000,19 @@ export async function runSweep(
       `  ${repo}: not stamping — private repo with no ` +
         `${PROPERTY_NAMES.privateCodeSecurity} value and no schema default`,
     );
+  }
+
+  // A repo whose last stale-configuration deletion stopped on an analysis
+  // still deletable after its deletion is withheld from the stamp too, so
+  // the next sweep tries the deletion again.
+  const staleUnfinished = new Set(
+    defaultSetupResults
+      .filter((entry) => entry.result.staleConfigurationsUnfinished === true)
+      .map((entry) => entry.repo),
+  );
+  for (const repo of toStamp.filter((name) => staleUnfinished.has(name))) {
+    toStamp.splice(toStamp.indexOf(repo), 1);
+    log(`  ${repo}: not stamping — a stale CodeQL configuration is still deletable`);
   }
 
   let stamped: string[] = [];
