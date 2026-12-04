@@ -4,7 +4,7 @@
 // Subcommands:
 //   version  — print the converger's current version (slice 1, #12).
 //   sweep    — run the selection-loop sweep over an org, reading the
-//              selection/stamp custom properties, applying the
+//              org custom properties that drive it, applying the
 //              precedence table + version-skip, converging each due
 //              repo's files (#14) and GHAS/merge-button settings (#15),
 //              stamping processed repos (slice 2, #13), and merging the

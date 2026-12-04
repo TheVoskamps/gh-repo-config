@@ -10,8 +10,8 @@
  * entitlement error, or report-and-continue on some other non-ok
  * response) does not stop the remaining settings for that repo. A 422
  * enabling Code Security is the exception to report-and-skip: it reports
- * the setting `failed`, which the sweep records as the repo's failure. Only an
- * *unexpected* error (a thrown network/parse error, or an unexpected
+ * the setting `failed`, which the sweep records as the repo's failure.
+ * Only an *unexpected* error (a thrown network/parse error, or an unexpected
  * non-ok/non-422 status from a write) propagates, so the sweep's
  * per-repo try/catch can record that repo as `failed`.
  */
@@ -54,9 +54,9 @@ export interface GhasConvergeResult {
    * `true` when every setting was already-converged — i.e. no
    * drift-correcting write was needed. These results do not gate it:
    * the push-protection-bypass enablement, since GitHub exposes no
-   * stable per-repo `GET` for its current state (per the issue's own
-   * constraint), so that one call is always attempted best-effort on
-   * every converge pass and always reports `changed` on success; private
+   * stable per-repo `GET` for its current state, so that one call is
+   * always attempted best-effort on every converge pass and always
+   * reports `changed` on success; private
    * vulnerability reporting's `skipped` on a repo that is not public,
    * where GitHub does not offer it; and Code Security's `skipped` under
    * `leave-as-is`.

@@ -55,9 +55,10 @@
  * (file convergence was a no-op, or its converger PR merged this tick).
  * A repo whose file PR is still open is DEFERRED (ruleset skipped) and
  * NOT stamped this tick; the next tick retries. This ordering gate
- * applies only when a ruleset step is injected — without one, stamping
- * is gated on the file/GHAS/default-setup converge steps alone, exactly
- * as before issue #16.
+ * applies only when a ruleset step is injected — without one, every repo
+ * whose file/GHAS/default-setup converge steps succeeded is stamped,
+ * less a private repo left unstamped because its
+ * `gh-repo-config-private-code-security` value did not resolve.
  */
 import { normalizeDefaultMode, type DefaultMode } from "./config/selection.js";
 import { decideRepo, type RepoAction } from "./stamp/decide.js";
@@ -618,7 +619,8 @@ export interface SweepOptions {
    *
    * When this option is **omitted**, there is no ruleset pass and no
    * ordering gate: stamping is gated on the file/GHAS/default-setup
-   * converge steps alone, exactly as before issue #16. A thrown error
+   * converge steps and on a private repo's
+   * `gh-repo-config-private-code-security` value resolving. A thrown error
    * marks the repo `failed` and skips stamping.
    */
   readonly convergeRuleset?: (
@@ -943,8 +945,7 @@ export async function runSweep(
   //   - file PR opened this tick but not yet merged                 -> DEFER
   //     the ruleset AND skip stamping (retried next tick).
   // The gate applies only when a ruleset step is injected. Without one,
-  // there is no ruleset pass and stamping is gated on the converge steps
-  // alone (pre-#16 behavior), so `convergedOk` is the stamp set directly.
+  // there is no ruleset pass, so `convergedOk` is the stamp set directly.
   const toStamp: string[] = [];
   if (convergeRulesetStep) {
     for (const repo of convergedOk) {
