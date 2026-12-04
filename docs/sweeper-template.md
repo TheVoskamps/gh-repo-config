@@ -258,9 +258,9 @@ gh secret set AUTOMERGE_APP_PRIVATE_KEY --org "$ORG" --app dependabot \
   --visibility all < "<path to the PR-automation App .pem>"
 ```
 
-### 4. Define the two org custom properties
+### 4. Define the org custom properties
 
-Define exactly these two; no third property takes part.
+Define exactly the properties below; no other takes part.
 
 `gh-repo-config-mode` is a single-select over `opt-in` / `opt-out`,
 defined with `required: true` and a schema `default_value`. It must be
@@ -287,6 +287,34 @@ each repo it converges:
 ```bash
 gh api -X PUT "/orgs/$ORG/properties/schema/gh-repo-config-version" \
   -f value_type=string
+```
+
+`gh-repo-config-private-code-security` is a single-select over
+`enable` / `leave-as-is`, defined with `required: true` and a schema
+`default_value`, as `gh-repo-config-mode` is. It decides
+whether the sweep turns Code Security on, and only on a private or
+internal repo, where GitHub bills it per active committer; a public
+repo ignores it. Without the property, or without its default, the
+sweep enables nothing, leaves every private repo that has no value of
+its own unstamped, and exits non-zero. `leave-as-is` starts the org
+with nothing enabled but the repos flagged `enable`:
+
+```bash
+gh api -X PUT "/orgs/$ORG/properties/schema/gh-repo-config-private-code-security" \
+  -f value_type=single_select \
+  -F required=true \
+  -f default_value=leave-as-is \
+  -f "allowed_values[]=enable" \
+  -f "allowed_values[]=leave-as-is"
+```
+
+A repo's own value overrides the default:
+
+```bash
+gh api -X PATCH "/orgs/$ORG/properties/values" \
+  -f "repository_names[]=<repo>" \
+  -f "properties[][property_name]=gh-repo-config-private-code-security" \
+  -f "properties[][value]=enable"
 ```
 
 Flag the sweeper repo `opt-in`. The sweep converges only managed repos,
@@ -327,7 +355,10 @@ gh workflow run sweep.yml --repo "$ORG/gh-repo-config-sweeper"
 The dry run's summary header names the declared default, `opt-out`, and
 lists `gh-repo-config-sweeper` as the only converge candidate. A header
 reporting `gh-repo-config-mode` undefined or without a default is a
-failed step 4.
+failed step 4, and so is a run that ends on
+`Code Security control not provisioned: …`, which names
+`gh-repo-config-private-code-security` as undefined or without a
+default.
 
 The dry run also exercises both App preflights. The workflow's "Check
 converger App permissions" step fails before the sweep starts when the

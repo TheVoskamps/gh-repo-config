@@ -90,7 +90,48 @@ CodeQL default-setup write each run in their own error scope: a failure
 in one is recorded against the repo and the others still run, and the
 repo is left unstamped so the next tick retries it. A setting a repo's
 plan does not entitle it to is reported and skipped rather than failed.
+The exception is a private repo whose
+`gh-repo-config-private-code-security` resolves to `enable`: there a
+422 on enabling Code Security, or a 403 on the default-setup read once
+Code Security is on, fails the repo rather than being skipped. The
+operator asked for a state the sweep could not reach, and a stamp would
+hide that until the next release.
 The sweep as a whole fails when any repo did.
+
+### Private vulnerability reporting is on for every public repo
+
+The sweep enables private vulnerability reporting on each public
+managed repo, so a reporter always has a private channel and a
+vulnerability is never first disclosed in a public issue. GitHub offers
+the feature on public repos only, so a private or internal repo gets
+neither the read nor the write, and its skip is not counted as drift.
+The sweep only ever enables it: a repo that goes private needs nothing
+undone.
+
+### Code Security on a private repo is the operator's choice
+
+GitHub answers a code scanning read with 403 on a private repo where
+Code Security is off, so default setup cannot be driven to
+not-configured there and its stale configurations cannot be deleted.
+Code Security on a private repo is billed per active committer, so the
+sweep never turns it on unasked. The org custom property
+`gh-repo-config-private-code-security` decides: a repo's own value,
+else the property's schema `default_value`.
+
+- `enable` — the sweep turns Code Security on, before the default-setup
+  step of the same pass, so that step reads the repo's real state.
+- `leave-as-is` — the sweep writes nothing, reports default setup
+  skipped where its read answers 403, and stamps the repo.
+
+Private and internal repos are both private here, and a public repo
+ignores the property.
+
+Where the property is not defined on the org, or is defined with no
+`default_value`, every private repo with no value of its own gets
+`leave-as-is`, so nothing is billed on a guess. Those repos are left
+unstamped and the sweep exits non-zero naming the property and the org,
+so the tick after the property is provisioned converges them instead of
+the next release.
 
 ### `protect-main` is a repo-level ruleset
 

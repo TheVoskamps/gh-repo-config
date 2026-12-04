@@ -94,6 +94,18 @@ login.
      managed repos, so an unmanaged sweeper repo never has its sweep
      workflow converged.
    - Org custom property `gh-repo-config-version`: a string.
+   - Org custom property `gh-repo-config-private-code-security`:
+     single-select over `enable` / `leave-as-is`, `required: true`,
+     with a `default_value`. It applies to private and internal repos
+     only, and a public repo ignores it. `enable` has the sweep turn
+     Code Security on, which GitHub bills per active committer on a
+     private repo; `leave-as-is` has it write nothing. A repo's own
+     value overrides the default. Without the property, or without its
+     default, the sweep enables nothing, leaves every private repo that
+     has no value of its own unstamped, and fails the tick. A changed
+     value, the default or a repo's own, lands at the next converger
+     release, or at once after the repo's `gh-repo-config-version` is
+     cleared.
 
 4. **Enable the sweep workflow**, which `consumer-init.sh` left
    disabled:
