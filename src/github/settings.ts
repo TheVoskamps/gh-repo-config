@@ -21,9 +21,11 @@
  *   `GET`/`PUT /repos/{o}/{r}/private-vulnerability-reporting` (`GET`
  *   returns `{ enabled }`; `PUT` enables it, returning 204).
  *
- * Every write is read-then-PATCH: read the current value first and
- * write only the sub-keys that differ, so an already-converged repo
- * produces zero mutations (a repeat sweep is a no-op).
+ * Every write but the delegated-bypass enablement is read-then-write:
+ * read the current value first and `PUT` or `PATCH` only what differs,
+ * so an already-converged repo produces no other mutation on a repeat
+ * sweep. The delegated bypass has no stable per-repo read, so it is
+ * written on every pass.
  */
 
 /** Config for {@link RepoSettingsClient}. */

@@ -39,9 +39,11 @@ on that PR reaching the default branch.
 
 ## The converger's org-level writes are the version stamp alone
 
-The converger reads `gh-repo-config-mode`, schema default and per-repo
-values alike, and never writes either: which repos are managed is the
-operator's decision. It writes `gh-repo-config-version`, and no
+The converger reads `gh-repo-config-mode` and
+`gh-repo-config-private-code-security`, schema defaults and per-repo
+values alike, and never writes any of them: which repos are managed, and
+which private repos get Code Security, are the operator's decisions. It
+writes `gh-repo-config-version`, and no
 org-level ruleset; every ruleset it writes is a repo's own.
 
 ## The two Apps stay separate

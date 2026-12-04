@@ -8,10 +8,9 @@
  * Independent-concern error posture: each setting is converged and
  * reported on its own. A failed setting (report-and-skip on a 422
  * entitlement error, or report-and-continue on some other non-ok
- * response) does not stop the remaining settings for that repo — this
- * mirrors issue #15's "Constraints / decisions" section. A 422 enabling
- * Code Security is the exception to report-and-skip: it reports the
- * setting `failed`, which the sweep records as the repo's failure. Only an
+ * response) does not stop the remaining settings for that repo. A 422
+ * enabling Code Security is the exception to report-and-skip: it reports
+ * the setting `failed`, which the sweep records as the repo's failure. Only an
  * *unexpected* error (a thrown network/parse error, or an unexpected
  * non-ok/non-422 status from a write) propagates, so the sweep's
  * per-repo try/catch can record that repo as `failed`.
