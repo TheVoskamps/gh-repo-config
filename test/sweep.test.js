@@ -1383,6 +1383,7 @@ async function codeSecuritySweep({
   enableStatus = 200,
   enableTakes = true,
   dryRun = false,
+  convergeRuleset,
 }) {
   const state = { codeSecurity: false, defaultSetup: "configured" };
   const writes = [];
@@ -1433,6 +1434,7 @@ async function codeSecuritySweep({
       convergeGhasSettings(settingsClient, "TheVoskamps", repo, dryRun, privateCodeSecurity),
     convergeDefaultSetup: (repo, codeSecurityEnabled) =>
       convergeDefaultSetup(codeScanningClient, "TheVoskamps", repo, dryRun, codeSecurityEnabled),
+    convergeRuleset,
   });
   const codeSecurity = report.ghasResults[0]?.result.results.find(
     (r) => r.setting === "code-security",
@@ -1565,6 +1567,24 @@ for (const codeSecurityRead of [
     );
   });
 }
+
+test("with the Code Security property unprovisioned, a private repo with no own value still gets its protect-main ruleset converged, and only the stamp is withheld", async () => {
+  const rulesetCalls = [];
+  const { report } = await codeSecuritySweep({
+    own: undefined,
+    codeSecurityRead: { provenance: "not-defined" },
+    convergeRuleset: async (repo) => {
+      rulesetCalls.push(repo);
+      return { outcome: "unchanged" };
+    },
+  });
+  assert.deepEqual(rulesetCalls, ["fixture-repo"]);
+  assert.deepEqual(report.rulesetDeferred, []);
+  assert.deepEqual(report.failed, []);
+  assert.deepEqual(report.stamped, []);
+  assert.deepEqual(report.converged, []);
+  assert.deepEqual(report.codeSecurityUnstamped, ["fixture-repo"]);
+});
 
 test("with the Code Security property unprovisioned, a private repo with its own value and a public repo still stamp", async () => {
   const own = await codeSecuritySweep({

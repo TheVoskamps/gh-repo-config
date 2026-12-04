@@ -163,7 +163,7 @@ export interface SweepReport {
    */
   readonly privateCodeSecurityProvenance: DefaultModeProvenance;
   /**
-   * Private repos whose converge steps all succeeded but that were not
+   * Private repos whose converge steps, ruleset included, all succeeded but that were not
    * stamped, because they carry no `gh-repo-config-private-code-security`
    * value of their own and the property has no schema default. Not
    * failures: the next tick after the property is provisioned converges
@@ -709,9 +709,15 @@ export async function runSweep(
   const rulesetResults: SweepRulesetResult[] = [];
   const rulesetDeferred: string[] = [];
   const codeSecurityUnstamped: string[] = [];
+  // Members of `convergedOk` that are private, carry no Code Security value
+  // of their own, and have no schema default to inherit. They are converged
+  // in full, ruleset included, and withheld from the stamp alone, so the
+  // tick after the property is provisioned converges them again.
+  const codeSecurityUnresolvedRepos = new Set<string>();
   // Repos whose per-repo converge steps (file + GHAS + default-setup) all
-  // succeeded this tick, less those in `codeSecurityUnstamped` — the
-  // stamp candidates, pending the ruleset ordering gate below. Kept as an
+  // succeeded this tick — the ones the stale-configuration rerun and the
+  // ruleset pass below run on, and the stamp candidates, pending the
+  // ruleset ordering gate and less `codeSecurityUnresolvedRepos`. Kept as an
   // ordered list plus a per-repo record of whether the file convergence
   // was a no-op (no PR to merge), which the ordering gate reads.
   const convergedOk: string[] = [];
@@ -830,16 +836,9 @@ export async function runSweep(
         codeSecurityDefaultRead.provenance !== "set";
 
       if (fileConvergeOk && ghasConvergeOk && defaultSetupOk) {
-        if (codeSecurityUnresolved) {
-          codeSecurityUnstamped.push(repo.repo);
-          log(
-            `  ${repo.repo}: not stamping — private repo with no ` +
-              `${PROPERTY_NAMES.privateCodeSecurity} value and no schema default`,
-          );
-        } else {
-          convergedOk.push(repo.repo);
-          fileConvergeNoop.set(repo.repo, repoFileNoop);
-        }
+        convergedOk.push(repo.repo);
+        fileConvergeNoop.set(repo.repo, repoFileNoop);
+        if (codeSecurityUnresolved) codeSecurityUnresolvedRepos.add(repo.repo);
       }
     }
   }
@@ -974,6 +973,18 @@ export async function runSweep(
     }
   } else {
     toStamp.push(...convergedOk);
+  }
+
+  // A private repo whose Code Security setting fell back to `leave-as-is`
+  // only because the property is unprovisioned has been converged like any
+  // other, and is withheld here from the stamp alone.
+  for (const repo of toStamp.filter((name) => codeSecurityUnresolvedRepos.has(name))) {
+    toStamp.splice(toStamp.indexOf(repo), 1);
+    codeSecurityUnstamped.push(repo);
+    log(
+      `  ${repo}: not stamping — private repo with no ` +
+        `${PROPERTY_NAMES.privateCodeSecurity} value and no schema default`,
+    );
   }
 
   let stamped: string[] = [];
