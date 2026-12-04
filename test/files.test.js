@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import {
@@ -562,15 +562,31 @@ test("the install gate and the lockfile regen take Node from the repo's version 
     .split("\n")
     .map((line) => (line.startsWith(indent) ? line.slice(indent.length) : line))
     .join("\n");
-  const chosenFrom = (tree) => {
-    const dir = mkdtempSync(join(tmpdir(), "gh-repo-config-test-"));
+  // `tree` and `links` (path to symlink target) are tracked, `untracked`
+  // is written and never staged, and `outside` is written beside the
+  // checkout, at `${OUTSIDE}/<name>`.
+  const OUTSIDE = "<outside>";
+  const chosenFrom = (tree, { links = {}, untracked = {}, outside = {} } = {}) => {
+    const root = mkdtempSync(join(tmpdir(), "gh-repo-config-test-"));
+    const dir = join(root, "checkout");
+    const write = (path, body) => {
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, typeof body === "string" ? body.replaceAll(OUTSIDE, root) : body);
+    };
     try {
+      mkdirSync(dir);
       execFileSync("git", ["init", "--quiet"], { cwd: dir });
+      for (const [name, body] of Object.entries(outside)) write(join(root, name), body);
+      for (const [path, body] of Object.entries(untracked)) write(join(dir, path), body);
       for (const [path, body] of Object.entries(tree)) {
-        mkdirSync(dirname(join(dir, path)), { recursive: true });
-        writeFileSync(join(dir, path), body);
+        write(join(dir, path), body);
         // Stage the bytes as written, CRLF included, with no warning.
         execFileSync("git", ["-c", "core.autocrlf=false", "add", path], { cwd: dir });
+      }
+      for (const [path, target] of Object.entries(links)) {
+        mkdirSync(dirname(join(dir, path)), { recursive: true });
+        symlinkSync(target, join(dir, path));
+        execFileSync("git", ["add", path], { cwd: dir });
       }
       return execFileSync(
         "bash",
@@ -578,7 +594,7 @@ test("the install gate and the lockfile regen take Node from the repo's version 
         { cwd: dir, encoding: "utf8" },
       );
     } finally {
-      rmSync(dir, { recursive: true, force: true });
+      rmSync(root, { recursive: true, force: true });
     }
   };
   const chosen = (toolVersions) => chosenFrom({ ".tool-versions": toolVersions });
@@ -619,7 +635,94 @@ test("the install gate and the lockfile regen take Node from the repo's version 
     assert.equal(pick("\n \r\n"), "");
     assert.equal(pick(""), "");
     assert.equal(pick(Buffer.from([0xff, 0x32, 0x30])), "");
+    assert.equal(pick(`${"2".repeat(1 << 20)}\n`), "");
+
+    // A JSON object or array is read as setup-node reads a package.json:
+    // it pins Node through the first of volta.node, a node
+    // devEngines.runtime entry, engines.node and volta.extends that is set.
+    // A JSON scalar falls back to the line rule.
+    const json = (manifest) => pick(JSON.stringify(manifest));
+    assert.equal(pick("{}"), "");
+    assert.equal(pick("{}\n"), "");
+    assert.equal(pick("[]\n"), "");
+    assert.equal(pick('["20"]\n'), "");
+    assert.equal(pick("20\n"), file);
+    assert.equal(pick("NaN\n"), file);
+    assert.equal(json({ volta: { node: "20.11.0" } }), file);
+    assert.equal(json({ volta: { node: 20 } }), "");
+    assert.equal(json({ volta: { node: "" } }), "");
+    assert.equal(json({ volta: { node: 20 }, engines: { node: "20" } }), "");
+    assert.equal(json({ volta: { node: "" }, engines: { node: ">=20" } }), file);
+    assert.equal(json({ engines: { node: "" } }), "");
+    assert.equal(json({ devEngines: { runtime: { name: "node", version: "20" } } }), file);
+    assert.equal(
+      json({ devEngines: { runtime: [{ name: "bun" }, { name: "Node", version: "^20" }] } }),
+      file,
+    );
+    assert.equal(json({ devEngines: { runtime: { name: "node" } } }), "");
+    assert.equal(json({ devEngines: { runtime: [null, { name: "node", version: "20" }] } }), "");
+    assert.equal(
+      json({ devEngines: { runtime: [{ name: 1 }, { name: "node", version: "20" }] } }),
+      "",
+    );
+    assert.equal(json({ devEngines: { runtime: [{ name: "node", version: "20" }, null] } }), file);
+    assert.equal(json({ name: "app", version: "1.0.0" }), "");
   }
+
+  // volta.extends continues the read in a file relative to the one naming
+  // it, which must be a regular file git tracks inside the checkout with no
+  // symlink in its path; anything else, and a chain past eight hops, pins
+  // nothing, and the step still exits 0.
+  const extendsTo = (target, opts = {}) =>
+    chosenFrom({ ".nvmrc": JSON.stringify({ volta: { extends: target } }), ...opts.tree }, opts);
+  const pinned = JSON.stringify({ volta: { node: "20" } });
+  assert.equal(extendsTo("package.json", { tree: { "package.json": pinned } }), ".nvmrc");
+  assert.equal(extendsTo("./sub/../package.json", { tree: { "package.json": pinned } }), ".nvmrc");
+  assert.equal(extendsTo("sub/.node-version", { tree: { "sub/.node-version": "20\n" } }), ".nvmrc");
+  assert.equal(extendsTo("sub/.node-version", { tree: { "sub/.node-version": "# 20\n" } }), "");
+  assert.equal(
+    extendsTo("sub/a.json", {
+      tree: {
+        "sub/a.json": JSON.stringify({ volta: { extends: "../package.json" } }),
+        "package.json": pinned,
+      },
+    }),
+    ".nvmrc",
+  );
+  assert.equal(
+    extendsTo("mise.toml", { tree: { "mise.toml": '[tools]\nnode = "20"\n' } }),
+    ".nvmrc",
+  );
+  assert.equal(extendsTo("package.json", { tree: { "package.json": "{}" } }), "");
+  assert.equal(extendsTo("package.json", { untracked: { "package.json": pinned } }), "");
+  assert.equal(extendsTo("missing.json"), "");
+  assert.equal(extendsTo("../outside.json", { outside: { "outside.json": pinned } }), "");
+  assert.equal(extendsTo(`${OUTSIDE}/outside.json`, { outside: { "outside.json": pinned } }), "");
+  assert.equal(extendsTo("/dev/zero"), "");
+  assert.equal(
+    extendsTo("link.json", {
+      tree: { "package.json": pinned },
+      links: { "link.json": "package.json" },
+    }),
+    "",
+  );
+  assert.equal(
+    extendsTo("linked/package.json", {
+      tree: { "real/package.json": pinned },
+      links: { linked: "real" },
+    }),
+    "",
+  );
+  assert.equal(extendsTo("sub", { tree: { "sub/package.json": pinned } }), "");
+  assert.equal(extendsTo(".nvmrc"), "");
+  const chain = (hops) => {
+    const tree = { [`h${hops}.json`]: pinned };
+    for (let i = 1; i < hops; i++)
+      tree[`h${i}.json`] = JSON.stringify({ volta: { extends: `h${i + 1}.json` } });
+    return extendsTo("h1.json", { tree });
+  };
+  assert.equal(chain(8), ".nvmrc");
+  assert.equal(chain(9), "");
 
   // mise: `[tools] node` must be a non-empty string or a table whose
   // `version` is one; a file that does not parse is skipped.
