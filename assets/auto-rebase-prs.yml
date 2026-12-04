@@ -215,8 +215,9 @@ on:
 #   `.github/scripts/auto-rebase-lockfile-regen.sh`, which acts ONLY when
 #   the desync is lockfile-only: it regenerates each desynced lockfile
 #   (`npm install --package-lock-only --ignore-scripts`, or
-#   `pnpm install --lockfile-only --ignore-scripts` under Corepack) and
-#   verifies the result replays under `npm ci --ignore-scripts` or
+#   `pnpm install --lockfile-only --ignore-scripts` with the pnpm the
+#   `Set up pnpm` step installs) and verifies the result replays under
+#   `npm ci --ignore-scripts` or
 #   `pnpm install --frozen-lockfile --ignore-scripts`. If a regen
 #   succeeds, this workflow commits the lockfile(s) and force-pushes with
 #   --force-with-lease; the push re-runs the install gate (and any build
@@ -407,8 +408,8 @@ jobs:
           echo "file=${node_version_file}" >> "$GITHUB_OUTPUT"
 
       # Needed by the lockfile-regen pass below (`npm ci` / `npm install
-      # --package-lock-only`, and the Corepack that provisions pnpm). Picks
-      # its version the way the dependency-install-gate job's own `Set up
+      # --package-lock-only`, the regen script's `packageManager` read, and
+      # pnpm itself). Picks its version the way the dependency-install-gate job's own `Set up
       # Node` does, the repo's version file or Node 22 without one, so the
       # regen replays the lockfile under the Node the gate will use after
       # the force-push, unless the PR itself changes that file: the gate
@@ -424,6 +425,45 @@ jobs:
           # names npm as its packageManager, which can fail the step when it
           # finds no lockfile, and adds a cache restore to this App-token job.
           package-manager-cache: false
+
+      # `Set up pnpm` takes no `version` input and fails where the root
+      # package.json's `packageManager` names no pnpm version, which would
+      # end every pass of this job. It therefore runs only where the
+      # default-branch checkout tracks a pnpm lockfile, discovered with
+      # the regen script's exclusions, AND that field pins pnpm. Without
+      # the pin the regen script leaves each pnpm lockfile for a human,
+      # naming it. A missing or unparsable root package.json pins nothing.
+      - name: Detect a pinned pnpm
+        id: pnpm-present
+        run: |
+          set -euo pipefail
+          tracked="$(git ls-files '*pnpm-lock.yaml' \
+            | grep -vE '(^|/)(node_modules|cdk\.out|\.build)/' || true)"
+          root_pm="$(python3 -c '
+          import json
+          try:
+              with open("package.json") as f:
+                  pm = json.load(f).get("packageManager", "")
+          except (OSError, ValueError, AttributeError):
+              pm = ""
+          print(pm if isinstance(pm, str) else "")
+          ')"
+          pnpm=false
+          if [ -n "${tracked}" ]; then
+            case "${root_pm}" in
+              pnpm@*) pnpm=true ;;
+              *) echo "A pnpm lockfile is tracked, but the root package.json's packageManager pins no pnpm version; not installing pnpm." ;;
+            esac
+          fi
+          echo "pnpm=${pnpm}" >> "$GITHUB_OUTPUT"
+
+      # The pnpm the lockfile-regen pass replays and regenerates with, at
+      # the version the root package.json's `packageManager` pins. The
+      # regen script leaves any lockfile whose nearest `packageManager`
+      # pins a different version for a human.
+      - name: Set up pnpm
+        if: ${{ steps.pnpm-present.outputs.pnpm == 'true' }}
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
       - name: Rebase eligible PRs
         env:
@@ -785,9 +825,10 @@ jobs:
             #        commit + force-push.
             #   1 -- a lockfile is unfixable: its replay failed without
             #        the desync signature, its regen failed or left the
-            #        replay red, `corepack enable` failed for it, or its
-            #        directory tracks both package-lock.json and
-            #        pnpm-lock.yaml; leave for a human.
+            #        replay red, no pnpm is installed or its pnpm version
+            #        is not the installed one, or its directory tracks
+            #        both package-lock.json and pnpm-lock.yaml; leave for
+            #        a human.
             #   3 -- nothing to do (no desync); leave alone.
             set +e
             bash "$REGEN"
