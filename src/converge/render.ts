@@ -135,7 +135,8 @@ export interface PrAutomationIdentity {
    * expressed; an org whose bot identity is fixed supplies a plain
    * string with no token. `parseOrgConfig` accepts this and every other
    * identity value only when it renders with no `__…__` run for every
-   * org, repo and branch name that itself holds none — the check
+   * org name GitHub admits, which holds no `_`, and every repo and
+   * branch name that itself holds no run — the check
    * {@link unresolvedTokenWitness} makes.
    */
   readonly botSlug: string;
@@ -214,16 +215,46 @@ export function renderTemplate(template: string, ctx: RepoContext): string {
 }
 
 /**
- * Names that each hold no unresolved-token run but can complete one with
- * the `[A-Z0-9_]` text beside them: `-` breaks a run, `Z__Q` and `_Q__Z`
- * close one opened before them, `Q__Z` and `Z__Q_` open one closed after
- * them. A value renders clean for every org, repo and branch name holding
- * no run exactly when it renders clean for every assignment of these.
+ * Repo and branch names that each hold no unresolved-token run but can
+ * complete one with the `[A-Z0-9_]` text beside them: `-` breaks a run,
+ * `Z__Q` and `_Q__Z` close one opened before them, `Q__Z` and `Z__Q_`
+ * open one closed after them. A value renders clean for every repo and
+ * branch name holding no run exactly when it renders clean for every
+ * assignment of these.
  */
 const ADVERSARIAL_NAMES = ["-", "Z__Q", "_Q__Z", "Q__Z", "Z__Q_"] as const;
 
 /**
- * Find a {@link RepoContext} — every name in it holding no
+ * Org names standing for every name GitHub admits, which holds letters,
+ * digits and hyphens and never an `_`. Holding no `_`, an org name can
+ * neither open nor close a run: it breaks one, lies inside one, or
+ * completes a `__GH_REPO__` or `__DEFAULT_BRANCH__` token that the later
+ * substitutions resolve. `z` stands for every name holding a character
+ * outside `[A-Z0-9]`, and `Z` for every name of `[A-Z0-9]` alone that
+ * completes no such token. Every `_`-free piece of those two tokens is a
+ * name that can complete one, and each is tried as itself.
+ */
+const ADVERSARIAL_ORG_NAMES: readonly string[] = [
+  ...new Set([
+    "z",
+    "Z",
+    ...[REPO_CONTEXT_TOKENS.repo, REPO_CONTEXT_TOKENS.defaultBranch].flatMap((token) =>
+      token
+        .split("_")
+        .flatMap((segment) =>
+          [...segment].flatMap((_, start) =>
+            Array.from({ length: segment.length - start }, (_, i) =>
+              segment.slice(start, start + i + 1),
+            ),
+          ),
+        ),
+    ),
+  ]),
+];
+
+/**
+ * Find a {@link RepoContext} — its org a name GitHub admits, holding no
+ * `_`, and its repo and branch each holding no
  * {@link UNRESOLVED_TOKEN_PATTERN} run — under which `value` renders an
  * unresolved token, and the tokens it renders; `undefined` when `value`
  * renders clean for every such context.
@@ -233,13 +264,15 @@ const ADVERSARIAL_NAMES = ["-", "Z__Q", "_Q__Z", "Q__Z", "Z__Q_"] as const;
  * holds `__` or ends with `_`, text after it that holds `__` or starts
  * with `_`, or a second name with only `[A-Z0-9_]` text between the
  * two. One of {@link ADVERSARIAL_NAMES} completes a run at each of
- * those, and a value with none of them renders a run for no name, so
- * trying every assignment of those names decides the question exactly.
+ * those for a repo or branch name, and one of
+ * {@link ADVERSARIAL_ORG_NAMES} stands for each way an org name meets
+ * them. A value with none of them renders a run for no name, so trying
+ * every assignment of those names decides the question exactly.
  */
 export function unresolvedTokenWitness(
   value: string,
 ): { readonly ctx: RepoContext; readonly tokens: readonly string[] } | undefined {
-  for (const org of ADVERSARIAL_NAMES) {
+  for (const org of ADVERSARIAL_ORG_NAMES) {
     for (const repo of ADVERSARIAL_NAMES) {
       for (const defaultBranch of ADVERSARIAL_NAMES) {
         const ctx = { org, repo, defaultBranch };
