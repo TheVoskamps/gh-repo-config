@@ -119,7 +119,8 @@ Usage: codeartifact-auth.sh <parse|configure>
   parse      Validate CODEARTIFACT_ROLE and emit its parsed fields as
              GitHub Actions step outputs (or to stdout when
              GITHUB_OUTPUT is unset).
-  configure  Mint a CodeArtifact token and configure npm/pnpm/yarn.
+  configure  Mint a CodeArtifact token and configure npm/pnpm, and
+             yarn Berry when CA_SCOPE is empty.
              Requires CA_HOST, CA_PATH, CA_REGISTRY, CA_DOMAIN,
              CA_DOMAIN_OWNER, and CA_REGION -- all emitted by `parse` --
              plus the runner's own RUNNER_TEMP and GITHUB_ENV. An
