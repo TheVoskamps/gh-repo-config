@@ -211,10 +211,12 @@ function withStale(
  *
  * A missing workflow returns `skipped` before anything is listed. A
  * 403/404 on a list, or on any deletion, returns `skipped` with the
- * categories already deleted; any other non-ok status throws. A list that
- * still shows as deletable an analysis this call already started a
- * deletion from returns `skipped` naming its category, and leaves out of
- * `deleted` every category that list still shows a deletable analysis in.
+ * categories a deletion chain already ran to its end in, which can include
+ * one a later pass would have found another deletable analysis in; any
+ * other non-ok status throws. A list that still shows as deletable an
+ * analysis this call already started a deletion from returns `skipped`
+ * naming its category, and leaves out of `deleted` every category that
+ * list still shows a deletable analysis in.
  *
  * It does not read default setup itself, so the caller must already have
  * it at `not-configured`: a `changed` or `already-converged` outcome of
