@@ -163,9 +163,10 @@ export interface SweepReport {
    */
   readonly privateCodeSecurityProvenance: DefaultModeProvenance;
   /**
-   * Private repos whose converge steps, ruleset included, all succeeded but that were not
-   * stamped, because they carry no `gh-repo-config-private-code-security`
-   * value of their own and the property has no schema default. Not
+   * Private repos whose converge steps, ruleset included, all succeeded
+   * but that were not stamped, because they carry no
+   * `gh-repo-config-private-code-security` value of their own and the
+   * property has no schema default. Not
    * failures: the next tick after the property is provisioned converges
    * and stamps them.
    */
