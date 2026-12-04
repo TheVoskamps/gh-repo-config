@@ -295,9 +295,11 @@ gh api -X PUT "/orgs/$ORG/properties/schema/gh-repo-config-version" \
 whether the sweep turns Code Security on, and only on a private or
 internal repo, where GitHub bills it per active committer; a public
 repo ignores it. Without the property, or without its default, the
-sweep enables nothing, leaves every private repo that has no value of
-its own unstamped, and exits non-zero. `leave-as-is` starts the org
-with nothing enabled but the repos flagged `enable`:
+sweep still acts on a repo's own value, so a private repo set to
+`enable` has Code Security turned on, and billed. It turns Code
+Security on in no private repo that has no value of its own, leaves
+each of those unstamped, and exits non-zero. `leave-as-is` starts the
+org with nothing enabled but the repos flagged `enable`:
 
 ```bash
 gh api -X PUT "/orgs/$ORG/properties/schema/gh-repo-config-private-code-security" \
