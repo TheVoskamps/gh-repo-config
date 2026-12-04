@@ -423,21 +423,42 @@ jobs:
           if [ "${#candidates[@]}" -gt 0 ]; then
             node_version_file="$(python3 -c '
           # Prints the first candidate that pins Node, or nothing, and exits
-          # 0 whatever a candidate holds: a candidate that fails to read,
-          # decode as UTF-8 or parse is skipped. A mise file pins Node when
-          # its `[tools] node` entry is a non-empty string, or a table whose
-          # `version` is one. .nvmrc, .node-version and .tool-versions are
-          # read as actions/setup-node reads them. NODE_VERSION is its
+          # 0 whatever a candidate holds. A candidate is skipped when a file
+          # its read opens is not a regular file git tracks at mode 100644 or
+          # 100755 inside the checkout with no symlink in its path, is over
+          # CAP bytes, fails to decode as UTF-8 or parse, or would take more
+          # than HOPS `volta.extends` hops.
+          #
+          # A mise file pins Node when its `[tools] node` entry is a
+          # non-empty string, or a table whose `version` is one.
+          # .nvmrc, .node-version and .tool-versions are read as
+          # actions/setup-node reads them. NODE_VERSION is its
           # pattern, the JavaScript `/^(?:node(js)?\s+)?v?(?<version>[^\s]+)$/m`,
           # spelled out with WS as the JavaScript `\s` set and EOL as the
           # JavaScript line terminators, so LF, CR, CRLF, U+2028 and U+2029
           # each end a line. setup-node reads its version from the first line
           # the pattern matches. .tool-versions pins Node when that line is a
-          # `node` or `nodejs` line, and .nvmrc and .node-version when it is
-          # not a `#` comment. A file with no line the pattern matches pins
-          # nothing.
-          import re, sys, tomllib
+          # `node` or `nodejs` line. A file with no line the pattern matches
+          # pins nothing.
+          #
+          # setup-node parses .nvmrc and .node-version as JSON first, and
+          # reads a JSON object or array as a package.json: it pins Node only
+          # through the first of `volta.node`, a `devEngines.runtime` entry
+          # whose `name` is node and that has a `version`, `engines.node`
+          # and `volta.extends` that is set, in JavaScript truthiness. A
+          # value there that is not a non-empty string pins nothing, and so
+          # does a `devEngines.runtime` entry setup-node fails on, one that
+          # is null or whose `name` is neither null nor a string.
+          # `volta.extends` names the file the read continues in, relative to
+          # the file naming it, and pins nothing when it is absolute or
+          # resolves outside the checkout; that file is read by these rules
+          # as a mise file when its name ends .toml and as .nvmrc otherwise.
+          # Any other .nvmrc or .node-version pins Node when the first line
+          # the pattern matches is not a `#` comment.
+          import json, os, re, stat, subprocess, sys, tomllib
 
+          CAP = 1 << 20
+          HOPS = 8
           WS = r"\t\n\v\f\r \xa0\U00001680\U00002000-\U0000200a\U00002028\U00002029\U0000202f\U0000205f\U00003000\U0000feff"
           EOL = r"\n\r\U00002028\U00002029"
           NODE_VERSION = re.compile(
@@ -449,19 +470,93 @@ jobs:
               return isinstance(value, str) and value != ""
 
 
-          def pins(path):
-              with open(path, "rb") as f:
-                  contents = f.read().decode("utf-8")
+          def truthy(value):
+              # JavaScript truthiness, under which an empty object or array is true.
+              return isinstance(value, (dict, list)) or bool(value)
+
+
+          def get(value, key):
+              return value.get(key) if isinstance(value, dict) else None
+
+
+          def not_json(constant):
+              # JSON.parse rejects NaN and Infinity, which json.loads accepts.
+              raise ValueError(constant)
+
+
+          def read(path):
+              parts = path.split("/")
+              for i in range(len(parts)):
+                  mode = os.lstat("/".join(parts[: i + 1])).st_mode
+                  if stat.S_ISLNK(mode):
+                      raise ValueError(path)
+              staged = subprocess.run(
+                  ["git", "--literal-pathspecs", "ls-files", "--stage", "-z", "--", path],
+                  capture_output=True,
+                  check=True,
+              ).stdout.split(b"\0")
+              meta, _, name = staged[0].partition(b"\t")
+              if (
+                  not stat.S_ISREG(mode)
+                  or staged[1:] != [b""]
+                  or name != os.fsencode(path)
+                  or meta.split(b" ")[0] not in (b"100644", b"100755")
+              ):
+                  raise ValueError(path)
+              with open(path, "rb", opener=lambda p, flags: os.open(p, flags | os.O_NOFOLLOW)) as f:
+                  contents = f.read(CAP + 1)
+              if len(contents) > CAP:
+                  raise ValueError(path)
+              return contents.decode("utf-8")
+
+
+          def extended(path, target):
+              if not version(target) or os.path.isabs(target):
+                  raise ValueError(target)
+              resolved = os.path.normpath(os.path.join(os.path.dirname(path), target))
+              if resolved == "." or resolved.split("/")[0] == "..":
+                  raise ValueError(target)
+              return resolved
+
+
+          def from_manifest(path, manifest, hops):
+              volta = get(manifest, "volta")
+              if truthy(get(volta, "node")):
+                  return version(get(volta, "node"))
+              runtime = get(get(manifest, "devEngines"), "runtime")
+              if truthy(runtime):
+                  for entry in runtime if isinstance(runtime, list) else [runtime]:
+                      name = get(entry, "name")
+                      if entry is None or not (name is None or isinstance(name, str)):
+                          raise ValueError(path)
+                      if name is not None and name.lower() == "node" and truthy(get(entry, "version")):
+                          return version(get(entry, "version"))
+              engines = get(manifest, "engines")
+              if truthy(get(engines, "node")):
+                  return version(get(engines, "node"))
+              if truthy(get(volta, "extends")):
+                  if hops == HOPS:
+                      raise ValueError(path)
+                  return pins(extended(path, get(volta, "extends")), hops + 1)
+              return False
+
+
+          def pins(path, hops=0):
+              contents = read(path)
               if path.endswith(".toml"):
                   tools = tomllib.loads(contents).get("tools")
                   node = tools.get("node") if isinstance(tools, dict) else None
                   return version(node.get("version")) if isinstance(node, dict) else version(node)
               first = NODE_VERSION.search(contents)
-              if first is None:
-                  return False
-              if path == ".tool-versions":
-                  return first.group(1) is not None
-              return not first.group(0).startswith("#")
+              if hops == 0 and path == ".tool-versions":
+                  return first is not None and first.group(1) is not None
+              try:
+                  manifest = json.loads(contents, parse_constant=not_json)
+              except ValueError:
+                  manifest = None
+              if isinstance(manifest, (dict, list)):
+                  return from_manifest(path, manifest, hops)
+              return first is not None and not first.group(0).startswith("#")
 
 
           chosen = ""
