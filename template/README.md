@@ -218,15 +218,18 @@ converger reserves that shape for its own placeholders.
 
 When the rendered `auto-rebase-prs` workflow ticks on every managed
 repo, as a non-empty array of cron strings in UTC. Each entry is five
-fields separated by single spaces, and becomes one `schedule:` entry of
-the workflow, in order, exactly as written. Absent means the default
-schedule: hourly from 15:00 UTC through 02:00 UTC the next day, Monday
-to Friday, and once at 15:00 UTC on Saturday and Sunday. When set, the
-array replaces the default entirely.
+fields of printable ASCII characters (`!`–`~`) joined by exactly one
+space, and becomes one `schedule:` entry of the workflow, in order,
+exactly as written. Absent means the default schedule: hourly from
+15:00 UTC through 02:00 UTC the next day, Monday to Friday, and once at
+15:00 UTC on Saturday and Sunday. When set, the array replaces the
+default entirely.
 
-Only the five-field shape is checked, never a field's value, so an entry
-that is not valid cron, such as `60 * * * *`, passes the check and lands
-in every managed repo's workflow.
+Any other entry fails the tick: one with a tab, a doubled, leading or
+trailing space, or a character outside that range, such as
+`0 0 * * é`. Only that shape is checked, never a field's value, so an
+entry that is not valid cron, such as `60 * * * *`, passes the check
+and lands in every managed repo's workflow.
 
 ```json
 {
@@ -282,9 +285,9 @@ Private registries rendered into every managed repo's
 `.github/dependabot.yml`, each mapping a registry name to its Dependabot
 registry definition. A definition is a flat object that carries `type`,
 and each of its values is a non-empty string or a boolean, so a numeric
-field such as an AWS account ID is written as a string. Every value
-reaches Dependabot as written, a `${{secrets.NAME}}` reference included.
-Absent, or `{}`, renders no registry.
+field such as an AWS account ID is written as a string. A value is
+rendered as written, a `${{secrets.NAME}}` reference included, with no
+token replaced. Absent, or `{}`, renders no registry.
 
 `type` decides which ecosystems' updates use the registry, and any other
 `type` fails the tick:
