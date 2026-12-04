@@ -466,19 +466,25 @@ export function buildDesiredFiles(
   // PR-automation workflows under .github/workflows/ (issue #25):
   // extra fixed-constant + per-org App-identity substitution via
   // renderPrAutomationTemplate, not the plain three-token render.
-  // auto-rebase-prs.yml then takes the org's own schedule entries, when
-  // it sets any. They go in after the token pass and its assertion, so
-  // an entry renders as the org wrote it, whatever `__…__` run it holds.
+  // auto-rebase-prs.yml takes the org's own schedule entries, when it
+  // sets any. The cron run is located on the raw template, and the token
+  // pass and its assertion render only the text around it, so an
+  // identity value cannot add a `schedule:` key, and an entry renders as
+  // the org wrote it, whatever `__…__` run it holds.
   for (const name of RENDERED_PR_AUTOMATION_WORKFLOWS) {
-    const rendered = renderPrAutomationTemplate(readAssetText(name), ctx, options);
-    assertNoUnresolvedTokens(rendered, `.github/workflows/${name}`);
-    const scheduled =
+    const render = (text: string): string => {
+      const rendered = renderPrAutomationTemplate(text, ctx, options);
+      assertNoUnresolvedTokens(rendered, `.github/workflows/${name}`);
+      return rendered;
+    };
+    const template = readAssetText(name);
+    const content =
       name === AUTO_REBASE_WORKFLOW_ASSET && options.autoRebaseSchedule !== undefined
-        ? renderAutoRebaseSchedule(rendered, options.autoRebaseSchedule)
-        : rendered;
+        ? renderAutoRebaseSchedule(template, options.autoRebaseSchedule, render)
+        : render(template);
     files.push({
       path: `.github/workflows/${name}`,
-      content: scheduled,
+      content,
       executable: false,
     });
   }

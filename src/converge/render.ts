@@ -299,15 +299,23 @@ export function renderPrAutomationTemplate(
  * comment and blank lines between the key and that first item skipped
  * and kept; nothing reads the default entries' values.
  *
- * Each entry is written as given, and no token pass or
- * {@link assertNoUnresolvedTokens} check follows here, so a caller that
- * wants the entries untouched by either runs this on the template after
- * both.
+ * The key and the run are located on the template's own lines. Only then
+ * is `renderRest` applied, once to the lines before the run and once to
+ * the lines after it, so a value it substitutes can neither add a
+ * `schedule:` key nor move the run; the entries never pass through it.
+ * A caller whose token pass and {@link assertNoUnresolvedTokens} check
+ * run in `renderRest` leaves each entry written as given.
  *
+ * @param renderRest renders the template text around the run; defaults
+ *   to returning it unchanged.
  * @throws when the template has no `schedule:` key or more than one,
  *   when no `- cron:` item follows the key, or when `schedule` is empty.
  */
-export function renderAutoRebaseSchedule(template: string, schedule: readonly string[]): string {
+export function renderAutoRebaseSchedule(
+  template: string,
+  schedule: readonly string[],
+  renderRest: (text: string) => string = (text) => text,
+): string {
   if (schedule.length === 0) {
     throw new Error("auto-rebase schedule: at least one cron entry is required");
   }
@@ -335,7 +343,10 @@ export function renderAutoRebaseSchedule(template: string, schedule: readonly st
     end++;
   }
   const entries = schedule.map((entry) => `${indent}- cron: ${JSON.stringify(entry)}`);
-  return [...lines.slice(0, first), ...entries, ...lines.slice(end)].join("\n");
+  // The key precedes the run, so at least one line comes before it; an
+  // empty after-part means the run ends the template with no newline.
+  const after = end < lines.length ? [renderRest(lines.slice(end).join("\n"))] : [];
+  return [renderRest(lines.slice(0, first).join("\n")), ...entries, ...after].join("\n");
 }
 
 /**
@@ -564,16 +575,24 @@ export function renderNamedGroupsBlock(
   return renderGroupsWithExclude(
     groups,
     renderExcludePatternsBlock(excludePatterns, JSON.stringify),
+    (name) => name,
+    JSON.stringify,
   );
 }
 
 /**
  * {@link renderNamedGroupsBlock} with its `exclude-patterns:` list
  * already rendered, as {@link renderExcludePatternsBlock} renders it.
+ * Each group name is rendered by `bare` and each pattern by `quote`.
  *
  * @throws when any group's pattern list is empty.
  */
-function renderGroupsWithExclude(groups: NamedDependabotGroups, exclude: string): string {
+function renderGroupsWithExclude(
+  groups: NamedDependabotGroups,
+  exclude: string,
+  bare: (name: string) => string,
+  quote: QuoteScalar,
+): string {
   const empty = Object.entries(groups)
     .filter(([, patterns]) => patterns.length === 0)
     .map(([name]) => name);
@@ -582,8 +601,8 @@ function renderGroupsWithExclude(groups: NamedDependabotGroups, exclude: string)
   }
   return Object.entries(groups)
     .map(([name, patterns], i) => {
-      const key = `${i === 0 ? "" : "      "}${name}:`;
-      const items = patterns.map((p) => `          - ${JSON.stringify(p)}`);
+      const key = `${i === 0 ? "" : "      "}${bare(name)}:`;
+      const items = patterns.map((p) => `          - ${quote(p)}`);
       return [
         key,
         "        patterns:",
@@ -858,12 +877,12 @@ function substituteBlockLine(placeholderLine: string, value: string): string {
  * template, and assert the result free of unresolved tokens (via
  * {@link assertNoUnresolvedTokens}).
  *
- * Every registry name, field name and string value, and every
- * `dependabot-ignore` pattern, is held out of both the per-repo
- * substitution and that assertion: each renders as a placeholder that
- * neither matches, and the placeholders are replaced with the
- * double-quoted values last. So such a value renders verbatim on every
- * repo, whatever `__…__` run it holds.
+ * Every registry name, field name and string value, every named group's
+ * name and patterns, and every `dependabot-ignore` pattern, is held out
+ * of both the per-repo substitution and that assertion: each renders as
+ * a placeholder that neither matches, and the placeholders are replaced
+ * last, a group name bare and every other value double-quoted. So such a
+ * value renders verbatim on every repo, whatever `__…__` run it holds.
  *
  * @param outerTemplate raw `dependabot.yml` payload (with comment header).
  * @param blockTemplate raw `ecosystem-block.yml` payload (with header).
@@ -883,18 +902,19 @@ export function renderDependabotYml(
   ctx: RepoContext,
   options: OrgRenderOptions = {},
 ): string {
-  // A NUL-delimited index: no template carries a NUL, and JSON.stringify
-  // escapes every NUL in a value, so only a placeholder matches.
+  // A NUL-delimited index: no template carries a NUL and every org-config
+  // value is held out as one, so only a placeholder matches.
   const verbatim: string[] = [];
-  const quote: QuoteScalar = (value) => {
-    verbatim.push(JSON.stringify(value));
+  const hold = (text: string): string => {
+    verbatim.push(text);
     return `\0${verbatim.length - 1}\0`;
   };
+  const quote: QuoteScalar = (value) => hold(JSON.stringify(value));
   const namedGroups = options.namedDependabotGroups ?? DEFAULT_NAMED_DEPENDABOT_GROUPS;
   const ignorePatterns = options.dependabotIgnore ?? [];
   assertDependabotIgnore(ignorePatterns, namedGroups);
   const excludePatternsBlock = renderExcludePatternsBlock(ignorePatterns, quote);
-  const namedGroupsBlock = renderGroupsWithExclude(namedGroups, excludePatternsBlock);
+  const namedGroupsBlock = renderGroupsWithExclude(namedGroups, excludePatternsBlock, hold, quote);
   const registries = options.dependabotRegistries ?? {};
   const blockBody = stripLeadingComments(blockTemplate);
   const renderedBlocks = DEPENDABOT_ECOSYSTEMS.map((eco) =>

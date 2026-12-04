@@ -159,10 +159,11 @@ const IDENTITY_KEYS = [
 const VERSION_PIN_PATTERN = /^v\d+\.\d+\.\d+$/;
 
 /**
- * A cron entry's shape: five non-whitespace fields joined by single
- * spaces, with no leading or trailing whitespace.
+ * A cron entry's shape: five fields of printable ASCII characters
+ * (`!`–`~`) joined by single spaces, with no leading or trailing
+ * whitespace, no tab, and no control or non-ASCII character.
  */
-const CRON_ENTRY_PATTERN = /^\S+( \S+){4}$/;
+const CRON_ENTRY_PATTERN = /^[!-~]+( [!-~]+){4}$/;
 
 /** `owner/repo`: exactly one slash, non-empty halves, no whitespace. */
 const SWEEPER_REPO_PATTERN = /^[^/\s]+\/[^/\s]+$/;
@@ -300,7 +301,7 @@ function parseAutoRebaseSchedule(raw: unknown): string[] {
   for (const entry of raw) {
     if (typeof entry !== "string" || !CRON_ENTRY_PATTERN.test(entry)) {
       throw new Error(
-        `org config "auto-rebase-schedule": every entry must be five cron fields separated by single spaces, got ${JSON.stringify(entry)}`,
+        `org config "auto-rebase-schedule": every entry must be five cron fields of printable ASCII separated by single spaces, got ${JSON.stringify(entry)}`,
       );
     }
   }
