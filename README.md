@@ -115,10 +115,9 @@ private.
 
 Where the default-setup read on a private repo answers 403, the sweep
 takes code scanning as unavailable there: it leaves default setup as it
-found it and deletes none of its stale configurations. Turning Code
-Security on is the one write the sweep makes ahead of that read, and
-Code Security on a private repo is billed per active committer, so the
-sweep never turns it on unasked. The org custom property
+found it and deletes none of its stale configurations. Code Security on
+a private repo is billed per active committer, so the sweep never turns
+it on unasked. The org custom property
 `gh-repo-config-private-code-security` decides: a repo's own value,
 else the property's schema `default_value`.
 
