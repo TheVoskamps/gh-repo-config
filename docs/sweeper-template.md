@@ -193,23 +193,29 @@ git push origin HEAD
 #### Reusing an existing PR-automation App
 
 No `gh-create-app` command runs for a reused App, so nothing writes a
-`docs/github-app-pr-automation.md`. The existing App qualifies when all
-of these hold:
+`docs/github-app-pr-automation.md`. The existing App qualifies when
+both of these hold:
 
 - It is installed on the org on **All repositories**, with the
   permissions "Registering a PR-automation App" lists.
-- `pr-automation-identity` in `gh-repo-config.json` names it, in the
-  shape "Registering a PR-automation App" shows: `app-name` is its slug,
-  `app-client-id-secret` and `app-private-key-secret` are the names of
-  the org secrets holding its Client ID and private key, and `bot-slug`
-  is the git identity its rebase commits carry.
-- Both of those secrets exist in both org secret stores, Actions and
-  Dependabot, each visible to all repositories. Secrets that already
-  meet this need no change; otherwise set them with the PR-automation
-  `gh secret set` commands below, under the names the config gives.
+- The org secrets holding its Client ID and its private key exist in
+  both org secret stores, Actions and Dependabot, each visible to all
+  repositories. Secrets that already meet this need no change;
+  otherwise set them with the PR-automation `gh secret set` commands
+  below, under the names the config gives.
 
-Commit the config with the converger App's record, the only one the
-skill wrote:
+Name the App in `gh-repo-config.json`: add the `pr-automation-identity`
+block "Registering a PR-automation App" shows, with the existing App's
+values in place of that example's. `app-name` is its slug,
+`app-client-id-secret` and `app-private-key-secret` are the names of the
+org secrets holding its Client ID and private key, and `bot-slug` is the
+git identity its rebase commits carry. `consumer-init.sh` wrote the file
+without that block, and without it the sweep assumes TheVoskamps' own
+PR-automation App: in any other org it stops before reading a repo,
+reporting that App as not installed.
+
+Commit the edited config with the converger App's record, the only one
+the skill wrote:
 
 ```bash
 git add gh-repo-config.json docs/github-app-converger.md
