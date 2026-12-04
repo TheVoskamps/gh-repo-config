@@ -133,8 +133,8 @@ export interface PrAutomationIdentity {
    * it is spliced in. The default, `__GH_REPO__-auto-rebase[bot]`, is
    * how the historical `<repo>-auto-rebase[bot]` per-repo derivation is
    * expressed; an org whose bot identity is fixed supplies a plain
-   * string with no token. Any other `__…__` token in it fails the
-   * rendered template's unresolved-token assertion, as it should.
+   * string with no token. `parseOrgConfig` rejects any other `__…__`
+   * token in this or any other identity value.
    */
   readonly botSlug: string;
 }
