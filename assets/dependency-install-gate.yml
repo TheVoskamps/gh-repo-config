@@ -269,10 +269,10 @@ jobs:
           # the first candidate below that git tracks as a regular file,
           # so never a symlink or a path through one and never a file
           # outside the tree, and that pins Node by the rules the script
-          # below states. The mise files are listed in mise's own precedence, and
-          # mise.local.toml, environment files and conf.d fragments are
-          # not committed or not the default. Empty means none, and
-          # `Set up Node` falls back to Node 22.
+          # below states. The mise files are listed in mise's own
+          # precedence, and mise.local.toml, environment files and conf.d
+          # fragments are not committed or not the default. Empty means
+          # none, and `Set up Node` falls back to Node 22.
           node_version_file=""
           candidates=()
           for f in .nvmrc .node-version .mise.toml mise.toml mise/config.toml .mise/config.toml \
