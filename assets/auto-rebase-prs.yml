@@ -59,7 +59,7 @@ on:
     # green with no event firing at all. A tick re-enumerates fresh
     # state and picks up whatever those runs skipped.
     #
-    # The three entries below are the DEFAULT schedule. An org's
+    # The entries below are the DEFAULT schedule. An org's
     # `auto-rebase-schedule` key in its gh-repo-config.json replaces them,
     # one `- cron:` entry per item of that key, in order; the rest of this
     # comment describes the default.
