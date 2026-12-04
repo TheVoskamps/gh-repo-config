@@ -663,8 +663,9 @@ export function assertDependabotIgnore(
 /**
  * The rendered form of {@link DEFAULT_NAMED_DEPENDABOT_GROUPS} — the
  * exact text every ecosystem block carries when neither a per-org
- * named-group registry nor a `dependabot-ignore` list is supplied. Kept as an export
- * so a caller can compare against the default without re-rendering it.
+ * named-group registry nor a `dependabot-ignore` list is supplied. Kept
+ * as an export so a caller can compare against the default without
+ * re-rendering it.
  */
 export const NAMED_DEPENDABOT_GROUPS: string = renderNamedGroupsBlock(
   DEFAULT_NAMED_DEPENDABOT_GROUPS,
@@ -719,16 +720,16 @@ function stripLeadingComments(text: string): string {
  *
  * The block placeholders (`__DIRECTORY_BLOCK__`,
  * `__VERSIONING_STRATEGY_BLOCK__`, `__COOLDOWN_BLOCK__`,
- * `__IGNORE_BLOCK__`, `__NAMED_GROUPS_BLOCK__`, `__REGISTRIES_LIST_BLOCK__`,
- * `__EXCLUDE_PATTERNS_BLOCK__`) each sit alone on an indented line. The
- * substituted value's first line carries no leading
- * indent (the template's own indent supplies it) and continuation lines
- * carry their own absolute indent. When a block is empty for a class
- * (`__VERSIONING_STRATEGY_BLOCK__` off npm/pip, `__IGNORE_BLOCK__` on
- * github-actions with no `dependabot-ignore` pattern, or
- * `__NAMED_GROUPS_BLOCK__` for an org whose named-group registry is
- * empty), the
- * whole placeholder line is dropped so no whitespace-only line remains.
+ * `__IGNORE_BLOCK__`, `__NAMED_GROUPS_BLOCK__`,
+ * `__REGISTRIES_LIST_BLOCK__`, `__EXCLUDE_PATTERNS_BLOCK__`) each sit
+ * alone on an indented line. The substituted value's first line carries
+ * no leading indent (the template's own indent supplies it) and
+ * continuation lines carry their own absolute indent. When a block is
+ * empty for a class (`__VERSIONING_STRATEGY_BLOCK__` off npm/pip,
+ * `__IGNORE_BLOCK__` on github-actions with no `dependabot-ignore`
+ * pattern, or `__NAMED_GROUPS_BLOCK__` for an org whose named-group
+ * registry is empty), the whole placeholder line is dropped so no
+ * whitespace-only line remains.
  * `__NAMED_GROUPS_BLOCK__` renders the same `namedGroupsBlock` (already
  * rendered by {@link renderNamedGroupsBlock}) into every ecosystem.
  * `__REGISTRIES_LIST_BLOCK__` renders a `registries:` list of the

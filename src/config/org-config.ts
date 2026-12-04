@@ -6,10 +6,10 @@
  * carries this file as org-owned content the converger never converges.
  * The sweep reads its path from `GH_REPO_CONFIG_FILE` and feeds the
  * parsed render values into the pipeline through `OrgRenderOptions`'s
- * fields. The resolved identity's
- * `appName` is also the slug the sweep ensures as a `protect-main`
- * bypass actor (`src/sweep.ts`), so the org's own App reaches the
- * ruleset and the rendered workflows from this one source.
+ * fields. The resolved identity's `appName` is also the slug the sweep
+ * ensures as a `protect-main` bypass actor (`src/sweep.ts`), so the
+ * org's own App reaches the ruleset and the rendered workflows from
+ * this one source.
  *
  * The format is JSON, not YAML, because the release tarball is
  * dependency-free and runs under bare `node bin/gh-repo-config.js
