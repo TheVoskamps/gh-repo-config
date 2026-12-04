@@ -34,6 +34,8 @@
  */
 import { readFile } from "node:fs/promises";
 import {
+  assertDependabotIgnore,
+  DEFAULT_NAMED_DEPENDABOT_GROUPS,
   dependabotRegistryEcosystems,
   type DependabotRegistries,
   type NamedDependabotGroups,
@@ -81,6 +83,11 @@ export interface OrgConfig {
    * field value a non-empty string or a boolean.
    */
   readonly dependabotRegistries?: DependabotRegistries;
+  /**
+   * Dependency-name patterns Dependabot never updates, none listed
+   * twice and none appearing verbatim in the effective named groups.
+   */
+  readonly dependabotIgnore?: readonly string[];
   /**
    * The org's own PR-automation App. Every sub-key is required together
    * with the rest — mixing one org's App with another's secret names is
@@ -130,6 +137,7 @@ const warnOnStderr: OrgConfigWarningSink = (warning) => {
 const KNOWN_KEYS = [
   "named-dependabot-groups",
   "dependabot-registries",
+  "dependabot-ignore",
   "pr-automation-identity",
   "auto-rebase-schedule",
   "version-pin",
@@ -186,6 +194,22 @@ function parseNamedGroups(raw: unknown): NamedDependabotGroups {
     groups[name] = [...(patterns as string[])];
   }
   return groups;
+}
+
+function parseIgnore(raw: unknown, namedGroups: NamedDependabotGroups | undefined): string[] {
+  if (!Array.isArray(raw) || raw.length === 0) {
+    throw new Error(
+      'org config "dependabot-ignore": must be a non-empty array of dependency-name patterns',
+    );
+  }
+  for (const pattern of raw) {
+    if (typeof pattern !== "string" || pattern.length === 0) {
+      throw new Error('org config "dependabot-ignore": every pattern must be a non-empty string');
+    }
+  }
+  const patterns = [...(raw as string[])];
+  assertDependabotIgnore(patterns, namedGroups ?? DEFAULT_NAMED_DEPENDABOT_GROUPS);
+  return patterns;
 }
 
 function parseRegistries(raw: unknown): DependabotRegistries {
@@ -329,9 +353,14 @@ export function parseOrgConfig(
 
   warnUnknownKeys(parsed, onWarning);
 
+  const namedDependabotGroups =
+    "named-dependabot-groups" in parsed
+      ? parseNamedGroups(parsed["named-dependabot-groups"])
+      : undefined;
   const config: OrgConfig = {
-    ...("named-dependabot-groups" in parsed
-      ? { namedDependabotGroups: parseNamedGroups(parsed["named-dependabot-groups"]) }
+    ...(namedDependabotGroups !== undefined ? { namedDependabotGroups } : {}),
+    ...("dependabot-ignore" in parsed
+      ? { dependabotIgnore: parseIgnore(parsed["dependabot-ignore"], namedDependabotGroups) }
       : {}),
     ...("dependabot-registries" in parsed
       ? { dependabotRegistries: parseRegistries(parsed["dependabot-registries"]) }

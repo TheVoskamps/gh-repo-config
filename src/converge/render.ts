@@ -73,6 +73,14 @@ export interface OrgRenderOptions {
    * neither.
    */
   readonly dependabotRegistries?: DependabotRegistries;
+  /**
+   * Dependency-name patterns Dependabot never updates: each renders as
+   * an `ignore:` entry with no `update-types` in every ecosystem block,
+   * and as an `exclude-patterns:` item on every group, since a grouped
+   * update bypasses an ecosystem-level `ignore:`. Checked by
+   * {@link assertDependabotIgnore}. Absent renders neither.
+   */
+  readonly dependabotIgnore?: readonly string[];
 }
 
 /**
@@ -501,7 +509,9 @@ export const DEFAULT_NAMED_DEPENDABOT_GROUPS: NamedDependabotGroups = {
  * block-placeholder convention ({@link renderEcosystemBlock}), the
  * first line carries no leading indent — the template's placeholder
  * line supplies it — and continuation lines carry their own absolute
- * indent. An empty registry renders the empty string.
+ * indent. An empty registry renders the empty string. Each group gets
+ * an `exclude-patterns:` list of `excludePatterns` after its patterns,
+ * and none when that list is empty.
  *
  * A group whose pattern list is empty is rejected, not rendered: the
  * only thing it could emit is a valueless `patterns:` key, which is not
@@ -513,26 +523,84 @@ export const DEFAULT_NAMED_DEPENDABOT_GROUPS: NamedDependabotGroups = {
  *
  * @throws when any group's pattern list is empty.
  */
-export function renderNamedGroupsBlock(groups: NamedDependabotGroups): string {
+export function renderNamedGroupsBlock(
+  groups: NamedDependabotGroups,
+  excludePatterns: readonly string[] = [],
+): string {
   const empty = Object.entries(groups)
     .filter(([, patterns]) => patterns.length === 0)
     .map(([name]) => name);
   if (empty.length > 0) {
     throw new Error(`Named Dependabot group(s) with an empty pattern list: ${empty.join(", ")}`);
   }
+  const exclude = renderExcludePatternsBlock(excludePatterns);
   return Object.entries(groups)
     .map(([name, patterns], i) => {
       const key = `${i === 0 ? "" : "      "}${name}:`;
       const items = patterns.map((p) => `          - ${JSON.stringify(p)}`);
-      return [key, "        patterns:", ...items].join("\n");
+      return [
+        key,
+        "        patterns:",
+        ...items,
+        ...(exclude === "" ? [] : [`        ${exclude}`]),
+      ].join("\n");
     })
     .join("\n");
 }
 
 /**
+ * Render the `exclude-patterns:` list a group's `__EXCLUDE_PATTERNS_BLOCK__`
+ * substitutes to: the key with no leading indent, its items at 10
+ * spaces, the indent of a group's list items. No pattern renders the
+ * empty string.
+ */
+function renderExcludePatternsBlock(patterns: readonly string[]): string {
+  if (patterns.length === 0) {
+    return "";
+  }
+  return ["exclude-patterns:", ...patterns.map((p) => `          - ${JSON.stringify(p)}`)].join(
+    "\n",
+  );
+}
+
+/**
+ * Check a `dependabot-ignore` pattern list against the named groups it
+ * renders beside: a pattern listed twice, or one that appears verbatim
+ * in a named group's patterns, is rejected. Both `parseOrgConfig` and
+ * {@link renderDependabotYml} run this, so a caller that renders
+ * without parsing cannot emit what the parse rejects.
+ *
+ * @param namedGroups the effective named groups: the org's own, or
+ *   {@link DEFAULT_NAMED_DEPENDABOT_GROUPS} when it sets none.
+ * @throws naming `dependabot-ignore` and the pattern, and for an overlap
+ *   `named-dependabot-groups` and the group too.
+ */
+export function assertDependabotIgnore(
+  patterns: readonly string[],
+  namedGroups: NamedDependabotGroups,
+): void {
+  const seen = new Set<string>();
+  for (const pattern of patterns) {
+    if (seen.has(pattern)) {
+      throw new Error(
+        `org config "dependabot-ignore": pattern ${JSON.stringify(pattern)} is listed more than once`,
+      );
+    }
+    seen.add(pattern);
+    for (const [group, groupPatterns] of Object.entries(namedGroups)) {
+      if (groupPatterns.includes(pattern)) {
+        throw new Error(
+          `org config "dependabot-ignore": pattern ${JSON.stringify(pattern)} appears in "named-dependabot-groups" group ${JSON.stringify(group)}`,
+        );
+      }
+    }
+  }
+}
+
+/**
  * The rendered form of {@link DEFAULT_NAMED_DEPENDABOT_GROUPS} — the
- * exact text every ecosystem block carries when no per-org registry is
- * supplied. Kept as an export so a caller can compare against the
+ * exact text every ecosystem block carries when neither a per-org
+ * registry nor a `dependabot-ignore` list is supplied. Kept as an export so a caller can compare against the
  * default without re-rendering it.
  */
 export const NAMED_DEPENDABOT_GROUPS: string = renderNamedGroupsBlock(
@@ -593,13 +661,15 @@ function stripLeadingComments(text: string): string {
  * indent (the template's own indent supplies it) and continuation lines
  * carry their own absolute indent. When a block is empty for a class
  * (`__VERSIONING_STRATEGY_BLOCK__` off npm/pip, `__IGNORE_BLOCK__` on
- * github-actions, or `__NAMED_GROUPS_BLOCK__` for an org whose registry
+ * github-actions with no `dependabot-ignore` pattern, or `__NAMED_GROUPS_BLOCK__` for an org whose registry
  * is empty), the whole placeholder line is dropped so no whitespace-only
  * line remains.
  * `__NAMED_GROUPS_BLOCK__` renders the same `namedGroupsBlock` (already
  * rendered by {@link renderNamedGroupsBlock}) into every ecosystem.
  * `__REGISTRIES_LIST_BLOCK__` renders a `registries:` list of the
  * registries serving this ecosystem, and is dropped when none does.
+ * Each `__EXCLUDE_PATTERNS_BLOCK__` renders the same
+ * `excludePatternsBlock` into its group, and is dropped when it is empty.
  */
 function renderEcosystemBlock(
   blockTemplate: string,
@@ -607,6 +677,8 @@ function renderEcosystemBlock(
   ctx: RepoContext,
   namedGroupsBlock: string,
   registries: DependabotRegistries,
+  ignorePatterns: readonly string[],
+  excludePatternsBlock: string,
 ): string {
   const cls = ecosystemClass(ecosystem);
 
@@ -642,11 +714,18 @@ function renderEcosystemBlock(
   // semver-major version updates; github-actions takes them after the
   // cooldown, since an action's major release is mostly a runtime move
   // (Node.js 20 to 24) that leaves a pin on a deprecated runtime when
-  // skipped. Empty (line dropped) for github-actions.
-  const ignoreBlock =
-    cls === "github-actions"
-      ? null
-      : 'ignore:\n      - dependency-name: "*"\n        update-types:\n          - "version-update:semver-major"';
+  // skipped. Each `dependabot-ignore` pattern follows as an entry with no
+  // `update-types`, which ignores every version. Empty (line dropped) for
+  // github-actions when no pattern is configured.
+  const ignoreEntries = [
+    ...(cls === "github-actions"
+      ? []
+      : [
+          '      - dependency-name: "*"\n        update-types:\n          - "version-update:semver-major"',
+        ]),
+    ...ignorePatterns.map((p) => `      - dependency-name: ${JSON.stringify(p)}`),
+  ];
+  const ignoreBlock = ignoreEntries.length === 0 ? null : ["ignore:", ...ignoreEntries].join("\n");
 
   const lines = blockTemplate.split("\n");
   const out: string[] = [];
@@ -662,6 +741,12 @@ function renderEcosystemBlock(
     if (trimmed === "__IGNORE_BLOCK__") {
       if (ignoreBlock !== null) {
         out.push(substituteBlockLine(line, ignoreBlock));
+      }
+      continue;
+    }
+    if (trimmed === "__EXCLUDE_PATTERNS_BLOCK__") {
+      if (excludePatternsBlock !== "") {
+        out.push(substituteBlockLine(line, excludePatternsBlock));
       }
       continue;
     }
@@ -729,7 +814,8 @@ function substituteBlockLine(placeholderLine: string, value: string): string {
  * @param ctx per-repo substitution values.
  * @param options per-org inputs; `namedDependabotGroups` defaults to
  *   {@link DEFAULT_NAMED_DEPENDABOT_GROUPS} when absent, and
- *   `dependabotRegistries` to none.
+ *   `dependabotRegistries` and `dependabotIgnore` to none.
+ * @throws when `dependabotIgnore` fails {@link assertDependabotIgnore}.
  */
 export function renderDependabotYml(
   outerTemplate: string,
@@ -737,13 +823,23 @@ export function renderDependabotYml(
   ctx: RepoContext,
   options: OrgRenderOptions = {},
 ): string {
-  const namedGroupsBlock = renderNamedGroupsBlock(
-    options.namedDependabotGroups ?? DEFAULT_NAMED_DEPENDABOT_GROUPS,
-  );
+  const namedGroups = options.namedDependabotGroups ?? DEFAULT_NAMED_DEPENDABOT_GROUPS;
+  const ignorePatterns = options.dependabotIgnore ?? [];
+  assertDependabotIgnore(ignorePatterns, namedGroups);
+  const namedGroupsBlock = renderNamedGroupsBlock(namedGroups, ignorePatterns);
+  const excludePatternsBlock = renderExcludePatternsBlock(ignorePatterns);
   const registries = options.dependabotRegistries ?? {};
   const blockBody = stripLeadingComments(blockTemplate);
   const renderedBlocks = DEPENDABOT_ECOSYSTEMS.map((eco) =>
-    renderEcosystemBlock(blockBody, eco, ctx, namedGroupsBlock, registries),
+    renderEcosystemBlock(
+      blockBody,
+      eco,
+      ctx,
+      namedGroupsBlock,
+      registries,
+      ignorePatterns,
+      excludePatternsBlock,
+    ),
   );
   // Each block body already ends without a trailing newline; join with a
   // newline so the blocks concatenate cleanly under `updates:`.

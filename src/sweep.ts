@@ -1177,6 +1177,7 @@ export async function runSweepFromEnv(env: NodeJS.ProcessEnv = process.env): Pro
       ? { namedDependabotGroups: config.namedDependabotGroups }
       : {}),
     ...(config.dependabotRegistries ? { dependabotRegistries: config.dependabotRegistries } : {}),
+    ...(config.dependabotIgnore ? { dependabotIgnore: config.dependabotIgnore } : {}),
     ...(config.prAutomationIdentity ? { prAutomationIdentity: config.prAutomationIdentity } : {}),
     ...(config.autoRebaseSchedule ? { autoRebaseSchedule: config.autoRebaseSchedule } : {}),
   };
