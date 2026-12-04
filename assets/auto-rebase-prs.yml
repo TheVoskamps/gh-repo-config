@@ -453,13 +453,13 @@ jobs:
 
       # Needed by the lockfile-regen pass below (`npm ci` / `npm install
       # --package-lock-only`, the regen script's `packageManager` read, and
-      # pnpm itself). Picks its version the way the dependency-install-gate job's own `Set up
-      # Node` does, the repo's version file or Node 22 without one, so the
-      # regen replays the lockfile under the Node the gate will use after
-      # the force-push, unless the PR itself changes that file: the gate
-      # reads the PR head, this job the default branch. setup-node takes
-      # `node-version` over `node-version-file` when both are set, so
-      # exactly one is non-empty.
+      # pnpm itself). Picks its version the way the dependency-install-gate
+      # job's own `Set up Node` does, the repo's version file or Node 22
+      # without one, so the regen replays the lockfile under the Node the
+      # gate will use after the force-push, unless the PR itself changes
+      # that file: the gate reads the PR head, this job the default branch.
+      # setup-node takes `node-version` over `node-version-file` when both
+      # are set, so exactly one is non-empty.
       - name: Set up Node
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
