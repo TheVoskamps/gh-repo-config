@@ -302,7 +302,7 @@ function requireIdentityString(raw: Record<string, unknown>, key: string): strin
   if (witness !== undefined) {
     const { ctx, tokens } = witness;
     throw new Error(
-      `org config "pr-automation-identity.${key}": must render no ${UNRESOLVED_TOKEN_PATTERN.source} run for any org, repo and branch name, resolving only ${Object.values(REPO_CONTEXT_TOKENS).join(", ")}; for org ${JSON.stringify(ctx.org)}, repo ${JSON.stringify(ctx.repo)} and branch ${JSON.stringify(ctx.defaultBranch)} it renders ${tokens.join(", ")}`,
+      `org config "pr-automation-identity.${key}": must render no ${UNRESOLVED_TOKEN_PATTERN.source} run for any org name without an underscore and any repo and branch name without such a run, resolving only ${Object.values(REPO_CONTEXT_TOKENS).join(", ")}; for org ${JSON.stringify(ctx.org)}, repo ${JSON.stringify(ctx.repo)} and branch ${JSON.stringify(ctx.defaultBranch)} it renders ${tokens.join(", ")}`,
     );
   }
   return value;

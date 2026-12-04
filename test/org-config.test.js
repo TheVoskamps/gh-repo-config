@@ -345,7 +345,7 @@ test("a pr-automation-identity value carrying a non-per-repo __…__ run is a ha
       (error) =>
         error instanceof Error &&
         error.message.includes(
-          `"pr-automation-identity.${key}": must render no __[A-Z0-9_]+__ run for any org, repo and branch name, resolving only __GH_ORG__, __GH_REPO__, __DEFAULT_BRANCH__;`,
+          `"pr-automation-identity.${key}": must render no __[A-Z0-9_]+__ run for any org name without an underscore and any repo and branch name without such a run, resolving only __GH_ORG__, __GH_REPO__, __DEFAULT_BRANCH__;`,
         ) &&
         error.message.endsWith(`it renders ${token}`),
       `${key}: ${value}`,
@@ -353,13 +353,14 @@ test("a pr-automation-identity value carrying a non-per-repo __…__ run is a ha
   }
 });
 
-test("a pr-automation-identity value whose per-repo token completes a __…__ run for some repo name is a hard error", () => {
+test("a pr-automation-identity value whose per-repo token completes a __…__ run for some org, repo or branch name is a hard error", () => {
   // Each value is clean once its tokens resolve to `-`, yet a repo named
-  // only in [A-Z0-9_] completes a run with the text beside the token.
+  // only in [A-Z0-9_], or an org named only in [A-Z0-9], completes a run
+  // with the text beside the token.
   for (const [value, repo, rendered] of [
     ["__A__GH_REPO__B__", "X1", "__AX1B__"],
     ["____GH_REPO____", "X1", "__X1__"],
-    ["x__GH_ORG____GH_REPO__", undefined, undefined],
+    ["__A__GH_ORG____", undefined, undefined],
     ["__GH_REPO__A__", undefined, undefined],
     ["A___DEFAULT_BRANCH__", undefined, undefined],
     ["__GH_REPO___x", undefined, undefined],
@@ -384,10 +385,11 @@ test("a pr-automation-identity value whose per-repo token completes a __…__ ru
 
 test("unresolvedTokenWitness names a context of run-free names under which the value renders a run", () => {
   const runFree = (name) => name.match(UNRESOLVED_TOKEN_PATTERN) === null;
-  for (const value of ["__A__GH_REPO__B__", "____GH_REPO____", "__GH_ORG____GH_REPO__"]) {
+  for (const value of ["__A__GH_REPO__B__", "____GH_REPO____", "__A__GH_ORG____"]) {
     const witness = unresolvedTokenWitness(value);
     assert.notEqual(witness, undefined, value);
     assert.ok(Object.values(witness.ctx).every(runFree), value);
+    assert.match(witness.ctx.org, /^[A-Za-z0-9-]+$/, value);
     assert.deepEqual(
       [...new Set(renderTemplate(value, witness.ctx).match(UNRESOLVED_TOKEN_PATTERN))],
       witness.tokens,
@@ -400,6 +402,8 @@ test("a pr-automation-identity value that renders clean for every run-free name 
     DEFAULT_PR_AUTOMATION_IDENTITY.botSlug,
     "__GH_ORG__-__GH_REPO__-bot[bot]",
     "__GH_REPO__",
+    "__GH_ORG____GH_REPO__",
+    "x__GH_ORG____GH_REPO__",
     "A__GH_REPO__",
     "x_y__GH_REPO__-z",
     "bot-__DEFAULT_BRANCH__.__GH_ORG__",
