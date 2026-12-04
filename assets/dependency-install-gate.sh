@@ -53,10 +53,10 @@
 #     root package.json pins none and the step was skipped.
 #   - yarn: replays yarn.lock and fails on any package.json/yarn.lock
 #     drift, blocking install/build lifecycle scripts to the same ACE
-#     standard as npm/pnpm. The flag surface is version-
-#     aware: yarn v1 -> `--frozen-lockfile --ignore-scripts`; yarn Berry
-#     (v2+) -> `--immutable --mode=skip-build`. It runs `corepack enable`
-#     first and fails the manifest's check, running no install, when that
+#     standard as npm/pnpm. The flag surface is version-aware: yarn v1
+#     -> `--frozen-lockfile --ignore-scripts`; yarn Berry (v2+) ->
+#     `--immutable --mode=skip-build`. It runs `corepack enable` first
+#     and fails the manifest's check, running no install, when that
 #     fails.
 #   - pip: runs a resolver-only pre-flight over each requirements*.txt,
 #     and over each pyproject.toml that DECLARES dependencies
@@ -190,8 +190,9 @@ if [ "$MODE" = "--present" ]; then
   # re-exported as a job output for its `gate` matrix to consume. The
   # issue-#77 collapse removed that job, and the detect STEP that
   # replaced it captures this stdout and derives its OWN outputs
-  # (`pm_csv`, `node`, `pnpm`, `pip`) from it. Nothing reads a `pms` output any
-  # more, so writing one back would be dead code. Do not reinstate it.
+  # (`pm_csv`, `node`, `pnpm`, `pip`) from it. Nothing reads a `pms`
+  # output any more, so writing one back would be dead code. Do not
+  # reinstate it.
   echo "$json"
   exit 0
 fi
