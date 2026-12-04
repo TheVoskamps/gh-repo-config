@@ -71,7 +71,7 @@
 #                                `dependabot-registries` whose `type`
 #                                serves this ecosystem, in config order;
 #                                empty (line dropped) when none does.
-#   __NAMED_GROUPS_BLOCK__      The org's named lockstep/stack groups,
+#   __NAMED_GROUPS_BLOCK__       The org's named lockstep/stack groups,
 #                                identical for every ecosystem — see the
 #                                `groups:` entries below.
 #
