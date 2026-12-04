@@ -353,7 +353,7 @@ test("a pr-automation-identity value carrying a non-per-repo __…__ run is a ha
   }
 });
 
-test("a pr-automation-identity value whose per-repo token completes a __…__ run for some org, repo or branch name is a hard error", () => {
+test("a pr-automation-identity value whose per-repo token completes a __…__ run for some org name GitHub admits or run-free repo or branch name is a hard error", () => {
   // Each value is clean once its tokens resolve to `-`, yet a repo named
   // only in [A-Z0-9_], or an org named only in [A-Z0-9], completes a run
   // with the text beside the token.
@@ -383,7 +383,7 @@ test("a pr-automation-identity value whose per-repo token completes a __…__ ru
   }
 });
 
-test("unresolvedTokenWitness names a context of run-free names under which the value renders a run", () => {
+test("unresolvedTokenWitness names an org name GitHub admits and run-free repo and branch names under which the value renders a run", () => {
   const runFree = (name) => name.match(UNRESOLVED_TOKEN_PATTERN) === null;
   for (const value of ["__A__GH_REPO__B__", "____GH_REPO____", "__A__GH_ORG____"]) {
     const witness = unresolvedTokenWitness(value);
@@ -397,7 +397,7 @@ test("unresolvedTokenWitness names a context of run-free names under which the v
   }
 });
 
-test("a pr-automation-identity value that renders clean for every run-free name is accepted", () => {
+test("a pr-automation-identity value that renders clean for every org name GitHub admits and every run-free repo and branch name is accepted", () => {
   for (const value of [
     DEFAULT_PR_AUTOMATION_IDENTITY.botSlug,
     "__GH_ORG__-__GH_REPO__-bot[bot]",
