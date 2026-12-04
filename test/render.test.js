@@ -13,6 +13,7 @@ import {
   PR_AUTOMATION_CONSTANTS,
   prAutomationIdentityTokens,
   renderNamedGroupsBlock,
+  parseOrgConfig,
 } from "../dist/index.js";
 import { readAssetText } from "../dist/index.js";
 
@@ -686,6 +687,107 @@ test("dependabot-registries absent or {} renders byte-identical to the templates
   assert.equal(absent, before);
   assert.equal(renderWithRegistries({}), absent);
   assert.doesNotMatch(absent, /registries/);
+});
+
+const IGNORE = ["@acme/*", "acme-core"];
+
+const renderWithIgnore = (options) =>
+  renderDependabotYml(
+    readAssetText("dependabot.yml"),
+    readAssetText("ecosystem-block.yml"),
+    CTX,
+    options,
+  );
+
+/** The lines of a block's `ignore:` list, `ignore:` itself excluded. */
+function ignoreLines(block) {
+  const lines = block.split("\n");
+  const start = lines.indexOf("    ignore:");
+  if (start === -1) return undefined;
+  let end = start + 1;
+  while (end < lines.length && lines[end].startsWith("      ")) end++;
+  return lines.slice(start + 1, end);
+}
+
+test("dependabot-ignore appends one dependency-name-only entry per pattern after the semver-major entry", () => {
+  const out = renderWithIgnore({ dependabotIgnore: IGNORE });
+  assert.doesNotThrow(() => assertNoUnresolvedTokens(out, "dependabot.yml"));
+  for (const eco of DEPENDABOT_ECOSYSTEMS) {
+    const patterns = ['      - dependency-name: "@acme/*"', '      - dependency-name: "acme-core"'];
+    const expected =
+      eco === "github-actions"
+        ? patterns
+        : [
+            '      - dependency-name: "*"',
+            "        update-types:",
+            '          - "version-update:semver-major"',
+            ...patterns,
+          ];
+    assert.deepEqual(ignoreLines(blockFor(out, eco)), expected, eco);
+  }
+});
+
+test("dependabot-ignore excludes each pattern from every group in every ecosystem block", () => {
+  const exclude = ["        exclude-patterns:", '          - "@acme/*"', '          - "acme-core"'];
+  for (const namedDependabotGroups of [undefined, { "django-stack": ["django", "django-*"] }, {}]) {
+    const out = renderWithIgnore({ dependabotIgnore: IGNORE, namedDependabotGroups });
+    const groups = Object.keys(namedDependabotGroups ?? DEFAULT_NAMED_DEPENDABOT_GROUPS);
+    for (const eco of DEPENDABOT_ECOSYSTEMS) {
+      const lines = blockFor(out, eco).split("\n");
+      const groupStarts = lines.flatMap((l, i) => (/^ {6}\S.*:$/.test(l) ? [i] : []));
+      const groupNames = groupStarts.map((i) => lines[i].trim().slice(0, -1));
+      assert.deepEqual(
+        groupNames,
+        [...groups, `${eco}-minor-and-patch`, `${eco}-security`],
+        `${eco} groups`,
+      );
+      for (const [n, start] of groupStarts.entries()) {
+        const end = groupStarts[n + 1] ?? lines.length;
+        const body = lines.slice(start + 1, end);
+        const at = body.indexOf(exclude[0]);
+        assert.notEqual(at, -1, `${eco} ${groupNames[n]} has exclude-patterns`);
+        assert.deepEqual(body.slice(at, at + exclude.length), exclude, `${eco} ${groupNames[n]}`);
+      }
+    }
+  }
+});
+
+test("renderDependabotYml rejects a repeated or named-group dependabot-ignore pattern with parseOrgConfig's message", () => {
+  const cases = [
+    [{ dependabotIgnore: ["x", "x"] }, { "dependabot-ignore": ["x", "x"] }],
+    [{ dependabotIgnore: ["vite"] }, { "dependabot-ignore": ["vite"] }],
+    [
+      { dependabotIgnore: ["django"], namedDependabotGroups: { d: ["django"] } },
+      { "dependabot-ignore": ["django"], "named-dependabot-groups": { d: ["django"] } },
+    ],
+  ];
+  for (const [options, config] of cases) {
+    let parseMessage;
+    assert.throws(
+      () => parseOrgConfig(JSON.stringify(config)),
+      (err) => {
+        parseMessage = err.message;
+        return true;
+      },
+    );
+    assert.throws(
+      () => renderWithIgnore(options),
+      (err) => err.message === parseMessage,
+    );
+    assert.match(parseMessage, /"dependabot-ignore"/);
+  }
+});
+
+test("dependabot-ignore absent renders byte-identical to the templates without its placeholder", () => {
+  assert.match(readAssetText("ecosystem-block.yml"), /^ {8}__EXCLUDE_PATTERNS_BLOCK__$/m);
+  const before = renderDependabotYml(
+    readAssetText("dependabot.yml"),
+    readAssetText("ecosystem-block.yml").replaceAll("        __EXCLUDE_PATTERNS_BLOCK__\n", ""),
+    CTX,
+  );
+  assert.equal(renderWithIgnore({}), before);
+  assert.equal(renderWithIgnore(undefined), before);
+  assert.doesNotMatch(before, /exclude-patterns/);
 });
 
 const cronLines = (text) => text.split("\n").filter((l) => /^\s*- cron:/.test(l));

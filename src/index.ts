@@ -109,6 +109,7 @@ export {
   renderAutoRebaseSchedule,
   assertNoUnresolvedTokens,
   renderNamedGroupsBlock,
+  assertDependabotIgnore,
   prAutomationIdentityTokens,
   DEPENDABOT_ECOSYSTEMS,
   DEPENDABOT_REGISTRY_ECOSYSTEMS,

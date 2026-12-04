@@ -210,6 +210,63 @@ test("DEPENDABOT_REGISTRY_ECOSYSTEMS maps each accepted type to the ecosystems i
   });
 });
 
+test("dependabot-ignore resolves to its patterns, in order", () => {
+  const patterns = ["@acme/*", "acme-core"];
+  const config = parseOrgConfig(JSON.stringify({ "dependabot-ignore": patterns }));
+  assert.deepEqual(config.dependabotIgnore, patterns);
+  assert.equal(parseOrgConfig("{}").dependabotIgnore, undefined);
+});
+
+test("a malformed dependabot-ignore is a hard error naming the key", () => {
+  for (const bad of ["@acme/*", {}, null, []]) {
+    assert.throws(
+      () => parseOrgConfig(JSON.stringify({ "dependabot-ignore": bad })),
+      /"dependabot-ignore": must be a non-empty array/,
+    );
+  }
+  for (const entry of ["", 7, null, ["x"]]) {
+    assert.throws(
+      () => parseOrgConfig(JSON.stringify({ "dependabot-ignore": ["ok", entry] })),
+      /"dependabot-ignore": every pattern must be a non-empty string/,
+    );
+  }
+});
+
+test("a dependabot-ignore pattern listed twice is a hard error naming the key and the pattern", () => {
+  assert.throws(
+    () => parseOrgConfig(JSON.stringify({ "dependabot-ignore": ["a", "@acme/*", "@acme/*"] })),
+    /"dependabot-ignore": pattern "@acme\/\*" is listed more than once/,
+  );
+});
+
+test("a dependabot-ignore pattern in an effective named group is a hard error naming both keys", () => {
+  // The org's own groups are the effective ones when it sets them...
+  assert.throws(
+    () =>
+      parseOrgConfig(
+        JSON.stringify({
+          "named-dependabot-groups": { "acme-sdk": ["@acme/*", "acme-core"] },
+          "dependabot-ignore": ["acme-core"],
+        }),
+      ),
+    /"dependabot-ignore": pattern "acme-core" appears in "named-dependabot-groups" group "acme-sdk"/,
+  );
+  assert.deepEqual(
+    parseOrgConfig(
+      JSON.stringify({
+        "named-dependabot-groups": { "acme-sdk": ["@acme/*"] },
+        "dependabot-ignore": ["vite"],
+      }),
+    ).dependabotIgnore,
+    ["vite"],
+  );
+  // ...and the built-in groups when it does not.
+  assert.throws(
+    () => parseOrgConfig(JSON.stringify({ "dependabot-ignore": ["vite"] })),
+    /"dependabot-ignore": pattern "vite" appears in "named-dependabot-groups" group "vite-toolchain"/,
+  );
+});
+
 test("auto-rebase-schedule resolves to its entries, in order, checked for shape only", () => {
   const entries = ["0 9 * * 1-5", "30 17 * * 1-5", "60 * * * *"];
   const config = parseOrgConfig(JSON.stringify({ "auto-rebase-schedule": entries }));
@@ -569,6 +626,7 @@ test("a populated config file reaches every consumer", async () => {
     JSON.stringify({
       "named-dependabot-groups": { "acme-sdk": ["@acme/*"] },
       "dependabot-registries": REGISTRIES_JSON,
+      "dependabot-ignore": ["@acme/internal-*"],
       "pr-automation-identity": IDENTITY_JSON,
       "auto-rebase-schedule": ["0 9 * * 1-5", "0 21 * * 1-5"],
       "version-pin": `v${CURRENT_VERSION}`,
@@ -597,6 +655,9 @@ test("a populated config file reaches every consumer", async () => {
   // dependabot-registries reaches it too.
   assert.match(dependabot, /^registries:\n {2}"codeartifact":\n/m);
   assert.match(dependabot, /^ {4}registries:\n {6}- "codeartifact"$/m);
+  // So does dependabot-ignore.
+  assert.match(dependabot, /^ {6}- dependency-name: "@acme\/internal-\*"$/m);
+  assert.match(dependabot, /^ {8}exclude-patterns:\n {10}- "@acme\/internal-\*"$/m);
 
   // pr-automation-identity reaches the rendered workflows...
   const workflow = api.written(".github/workflows/auto-rebase-prs.yml");
