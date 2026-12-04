@@ -369,6 +369,8 @@ test("runSweepFromEnv drives runSweep against the real CURRENT_VERSION", async (
 
   const originalFetch = global.fetch;
   const calls = [];
+  // The analyses the stale-configuration deletion has removed.
+  const deletedAnalyses = new Set();
   global.fetch = async (url, init = {}) => {
     const method = init.method ?? "GET";
     calls.push({ url, method, body: init.body });
@@ -482,14 +484,16 @@ test("runSweepFromEnv drives runSweep against the real CURRENT_VERSION", async (
         ok: true,
         status: 200,
         statusText: "OK",
-        json: async () => [
-          { id: 11, category: "/language:actions" },
-          { id: 12, category: "other-tool" },
-          { id: 10, category: "/language:actions" },
-        ],
+        json: async () =>
+          [
+            { id: 11, category: "/language:actions", deletable: true },
+            { id: 12, category: "other-tool", deletable: true },
+            { id: 10, category: "/language:actions", deletable: false },
+          ].filter((a) => !deletedAnalyses.has(a.id)),
       };
     }
-    if (url.endsWith("/code-scanning/analyses/11") && method === "DELETE") {
+    if (url.endsWith("/code-scanning/analyses/11?confirm_delete") && method === "DELETE") {
+      deletedAnalyses.add(11);
       return {
         ok: true,
         status: 200,
@@ -501,6 +505,7 @@ test("runSweepFromEnv drives runSweep against the real CURRENT_VERSION", async (
       };
     }
     if (url.endsWith("/code-scanning/analyses/10?confirm_delete") && method === "DELETE") {
+      deletedAnalyses.add(10);
       return {
         ok: true,
         status: 200,

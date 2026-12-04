@@ -18,9 +18,10 @@
  * - `PATCH /repos/{o}/{r}/code-scanning/default-setup` — set the state
  *   (`{ state: "not-configured" }`).
  * - `GET  /repos/{o}/{r}/code-scanning/analyses` — list one ref's CodeQL
- *   analyses, newest first, to find stale configurations.
+ *   analyses, newest first, with each one's `deletable` flag, to find
+ *   stale configurations.
  * - `DELETE /repos/{o}/{r}/code-scanning/analyses/{id}` — delete one
- *   analysis, with `confirm_delete` when it is its configuration's last.
+ *   analysis; a deletion the client starts always carries `confirm_delete`.
  * - `GET  /repos/{o}/{r}` and `GET /repos/{o}/{r}/contents/{path}` — read
  *   the default branch's name and the CodeQL workflow on it, which gates
  *   the stale-configuration deletion.
@@ -76,11 +77,14 @@ export interface CodeScanningAnalysis {
   readonly id: number;
   /** The analysis category; empty when GitHub reports none. */
   readonly category: string;
+  /** GitHub's `deletable` flag: a deletion can start from this analysis. */
+  readonly deletable: boolean;
 }
 
 interface RawAnalysis {
   readonly id: number;
   readonly category?: string | null;
+  readonly deletable?: boolean | null;
 }
 
 /** A list of analyses, or a 403/404 (code scanning unavailable). */
@@ -90,9 +94,8 @@ export type AnalysesListResult =
 
 /**
  * One analysis deletion. `next` is the URL that deletes the next analysis
- * of the same configuration — the response's `next_analysis_url`, else its
- * `confirm_delete_url` when the next deletion removes the configuration's
- * last analysis — and is absent once the configuration is gone.
+ * in the chain — the response's `confirm_delete_url`, else its
+ * `next_analysis_url` — and is absent when the response carries neither.
  */
 export type AnalysisDeleteResult =
   | { readonly kind: "deleted"; readonly next?: string }
@@ -266,7 +269,11 @@ export class CodeScanningClient {
       }
       const body = (await res.json()) as readonly RawAnalysis[];
       for (const raw of body) {
-        analyses.push({ id: raw.id, category: raw.category ?? "" });
+        analyses.push({
+          id: raw.id,
+          category: raw.category ?? "",
+          deletable: raw.deletable === true,
+        });
       }
       if (body.length < ANALYSES_PAGE_SIZE) {
         return { kind: "listed", analyses };
@@ -275,23 +282,25 @@ export class CodeScanningClient {
   }
 
   /**
-   * Delete one analysis. `confirmDelete` is required when it is the last
-   * analysis of its configuration, and deletes the configuration with it.
-   * A 403/404 is `unavailable`; any other non-ok status throws.
+   * Delete one analysis with `confirm_delete`, which GitHub requires when
+   * it counts the analysis as the last of its type, and which then deletes
+   * the configuration with it. A 403/404 is `unavailable`; any other
+   * non-ok status throws.
    */
   async deleteAnalysis(
     owner: string,
     repo: string,
     analysisId: number,
-    confirmDelete: boolean,
   ): Promise<AnalysisDeleteResult> {
-    const url = `${this.apiBase}/repos/${owner}/${repo}/code-scanning/analyses/${analysisId}`;
-    return this.deleteAnalysisAt(confirmDelete ? `${url}?confirm_delete` : url);
+    return this.deleteAnalysisAt(
+      `${this.apiBase}/repos/${owner}/${repo}/code-scanning/analyses/${analysisId}?confirm_delete`,
+    );
   }
 
   /**
    * Delete the analysis a previous deletion's `next` URL names. A 403/404
-   * is `unavailable`; any other non-ok status throws.
+   * is `unavailable`; any other non-ok status throws with GitHub's
+   * response body, which carries the reason for a refusal.
    */
   async deleteAnalysisAt(url: string): Promise<AnalysisDeleteResult> {
     const res = await this.doFetch(url, { method: "DELETE", headers: this.headers() });
@@ -300,11 +309,11 @@ export class CodeScanningClient {
     }
     if (!res.ok) {
       throw new Error(
-        `Failed to delete code-scanning analysis ${url}: ${res.status} ${res.statusText}`,
+        `Failed to delete code-scanning analysis ${url}: ${res.status} ${res.statusText}: ${await res.text()}`,
       );
     }
     const body = (await res.json()) as RawAnalysisDelete;
-    const next = body.next_analysis_url ?? body.confirm_delete_url ?? undefined;
+    const next = body.confirm_delete_url ?? body.next_analysis_url ?? undefined;
     return next === undefined ? { kind: "deleted" } : { kind: "deleted", next };
   }
 }
