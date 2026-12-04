@@ -605,7 +605,9 @@ jobs:
       # default-branch checkout tracks a pnpm lockfile, discovered with
       # the regen script's exclusions, AND that field pins pnpm. Without
       # the pin the regen script leaves each pnpm lockfile for a human,
-      # naming it. A missing or unparsable root package.json pins nothing.
+      # naming it. A missing or unparsable root package.json pins nothing,
+      # and so does a packageManager value that is not ASCII text, as
+      # every pnpm@<version> pin is.
       - name: Detect a pinned pnpm
         id: pnpm-present
         run: |
