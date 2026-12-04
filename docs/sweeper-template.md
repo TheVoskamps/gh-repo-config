@@ -126,11 +126,16 @@ base, and `scripts/sync-upstream.sh` refuses it later.
 
 ### 2. Register the two Apps
 
-Run each from the root of the clone, in Claude Code. At the install
-step, install the App on **All repositories**. Every sweep checks both
-installations' grants before it reads any repo and stops on a shortfall
-naming each missing permission, so a permission left out here costs a
-failed first run rather than a half-converged org.
+Run each `gh-create-app` command from the root of the clone, in Claude
+Code. At the install step, install the App on **All repositories**.
+Every sweep checks both installations' grants before it reads any repo
+and stops on a shortfall naming each missing permission, so a permission
+left out here costs a failed first run rather than a half-converged org.
+
+An org that already has a PR-automation App reuses it rather than
+registering a second: it registers the converger App, then follows
+"Reusing an existing PR-automation App" in place of "Registering a
+PR-automation App".
 
 The converger App, with **Custom** permissions `Administration: write`,
 `Contents: write`, `Pull requests: write`, `Workflows: write`,
@@ -142,6 +147,19 @@ The converger App, with **Custom** permissions `Administration: write`,
 /github-setup:gh-create-app --scope=org --owner=acme --app-name=acme-repo-config-converger --permissions=custom --secret-scope=organization --app-id-secret=CONVERGER_APP_CLIENT_ID --app-key-secret=CONVERGER_APP_PRIVATE_KEY --metadata-path=docs/github-app-converger.md
 ```
 
+The skill stores the numeric App ID in the secret it is given for it,
+and step 3 overwrites that secret with the Client ID.
+
+Each `--metadata-path` is relative to the root of the sweeper clone the
+skill runs in. There it writes, uncommitted, a record of the App it
+registered: the slug, App ID, settings and install URL, and the
+permissions granted. Each record describes the adopter's own App and
+lives in the adopter's sweeper repo. The converger record's path is also
+the one this repo keeps its own converger App's record under, and
+nothing the runbook runs writes to this repo.
+
+#### Registering a PR-automation App
+
 The PR-automation App, with **Custom** permissions `Contents: write`,
 `Pull requests: write`, `Issues: write`, `Actions: read`,
 `Checks: read`, `Commit statuses: read`, `Metadata: read`:
@@ -150,18 +168,7 @@ The PR-automation App, with **Custom** permissions `Contents: write`,
 /github-setup:gh-create-app --scope=org --owner=acme --app-name=acme-pr-automations --permissions=custom --secret-scope=organization --app-id-secret=AUTOMERGE_APP_CLIENT_ID --app-key-secret=AUTOMERGE_APP_PRIVATE_KEY --metadata-path=docs/github-app-pr-automation.md
 ```
 
-The skill stores the numeric App ID in the secret it is given for it.
-Step 3 overwrites both Client-ID secrets with the Client ID.
-
-Each `--metadata-path` is relative to the root of the sweeper clone the
-skill runs in. There it writes, uncommitted, a record of the App it
-registered: the slug, App ID, settings and install URL, and the
-permissions granted. Both records describe the adopter's own Apps and
-live in the adopter's sweeper repo. The converger record's path is also
-the one this repo keeps its own converger App's record under, and
-nothing the runbook runs writes to this repo.
-
-Name the PR-automation App in `gh-repo-config.json`, which then reads:
+Name the App in `gh-repo-config.json`, which then reads:
 
 ```json
 {
@@ -185,22 +192,36 @@ git push origin HEAD
 
 #### Reusing an existing PR-automation App
 
-An org that already has a PR-automation App reuses it rather than
-registering a second: skip the PR-automation `gh-create-app` command
-above, which leaves no `docs/github-app-pr-automation.md` to commit. The
-existing App qualifies when all of these hold:
+No `gh-create-app` command runs for a reused App, so nothing writes a
+`docs/github-app-pr-automation.md`. The existing App qualifies when
+both of these hold:
 
 - It is installed on the org on **All repositories**, with the
-  permissions listed above.
-- `pr-automation-identity` in `gh-repo-config.json` names it:
-  `app-name` is its slug, `app-client-id-secret` and
-  `app-private-key-secret` are the names of the org secrets holding its
-  Client ID and private key, and `bot-slug` is the git identity its
-  rebase commits carry.
-- Both of those secrets exist in both org secret stores, Actions and
-  Dependabot, each visible to all repositories. Secrets that already
-  meet this need no change; otherwise set them with the PR-automation
-  `gh secret set` commands below, under the names the config gives.
+  permissions "Registering a PR-automation App" lists.
+- The org secrets holding its Client ID and its private key exist in
+  both org secret stores, Actions and Dependabot, each visible to all
+  repositories. Secrets that already meet this need no change;
+  otherwise set them with the PR-automation `gh secret set` commands
+  below, under the names the config gives.
+
+Name the App in `gh-repo-config.json`: add the `pr-automation-identity`
+block "Registering a PR-automation App" shows, with the existing App's
+values in place of that example's. `app-name` is its slug,
+`app-client-id-secret` and `app-private-key-secret` are the names of the
+org secrets holding its Client ID and private key, and `bot-slug` is the
+git identity its rebase commits carry. `consumer-init.sh` wrote the file
+without that block, and without it the sweep assumes TheVoskamps' own
+PR-automation App: in any other org it stops before reading a repo,
+reporting that App as not installed.
+
+Commit the edited config with the converger App's record, the only one
+the skill wrote:
+
+```bash
+git add gh-repo-config.json docs/github-app-converger.md
+git commit -m "Name the org's PR-automation App and record the converger App"
+git push origin HEAD
+```
 
 ### 3. Set the four org secrets
 
