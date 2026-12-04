@@ -822,7 +822,7 @@ function stripLeadingComments(text: string): string {
  * registry is empty), the whole placeholder line is dropped so no
  * whitespace-only line remains.
  * `__NAMED_GROUPS_BLOCK__` renders the same `namedGroupsBlock` (already
- * rendered by {@link renderNamedGroupsBlock}) into every ecosystem.
+ * rendered by {@link renderGroupsWithExclude}) into every ecosystem.
  * `__REGISTRIES_LIST_BLOCK__` renders a `registries:` list of the
  * registries serving this ecosystem, and is dropped when none does.
  * Each `__EXCLUDE_PATTERNS_BLOCK__` renders the same
