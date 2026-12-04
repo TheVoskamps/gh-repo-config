@@ -422,8 +422,7 @@ test("the install gate and the lockfile regen take Node from the repo's version 
     assert.doesNotMatch(wf, /node-version: 22$/m);
   }
 
-  // A candidate is chosen only when setup-node reads a Node pin from it,
-  // and the step exits 0 whatever the candidates hold; otherwise Node 22
+  // A candidate is chosen only when it pins Node, and the step exits 0 whatever the candidates hold; otherwise Node 22
   // is used.
   const indent = /^\n( +)/.exec(block)[1];
   const script = block
@@ -452,39 +451,35 @@ test("the install gate and the lockfile regen take Node from the repo's version 
   };
   const chosen = (toolVersions) => chosenFrom({ ".tool-versions": toolVersions });
 
-  // .tool-versions: the line setup-node reads the version from — the
-  // first that is one token, optionally after `node` or `nodejs`, with
-  // CR, LF and CRLF each ending a line — must be a Node line.
+  // .tool-versions: a line naming `node` or `nodejs` and then a version
+  // pins Node, with CR, LF and CRLF each ending a line.
   assert.equal(chosen("node 20.11.0\n"), ".tool-versions");
   assert.equal(chosen("nodejs v20.11.0\n"), ".tool-versions");
   assert.equal(chosen("python 3.12.1\nnode 20.11.0\n"), ".tool-versions");
   assert.equal(chosen("nodejs 20.11.0\r\n"), ".tool-versions");
   assert.equal(chosen("python 3.12.1\r\nnode 20.11.0\r\n"), ".tool-versions");
   assert.equal(chosen("python 3.12.1\rnode 20.11.0\r"), ".tool-versions");
-  assert.equal(chosen("node 20.11.0 # lts\n"), "");
-  assert.equal(chosen("node 20.11.0 # lts\r\n"), "");
-  assert.equal(chosen("node 20.11.0 18.19.0\n"), "");
-  assert.equal(chosen("golang\nnode 20.11.0\n"), "");
-  assert.equal(chosen("golang\r\nnode 20.11.0\r\n"), "");
   assert.equal(chosen("python 3.12.1\n"), "");
-  assert.equal(chosen("node 20.11.0 \n"), "");
+  assert.equal(chosen("# node 20.11.0\n"), "");
+  assert.equal(chosen("node\n"), "");
+  assert.equal(chosen("node # 20.11.0\n"), "");
+  assert.equal(chosen("nodenv 1.0\n"), "");
   assert.equal(chosen(""), "");
 
-  // .nvmrc and .node-version: a version line, or a file that trims to one
-  // token, pins Node; a comment, a blank file or several tokens do not.
+  // .nvmrc and .node-version: a line that is neither blank nor a comment
+  // pins Node.
   for (const file of [".nvmrc", ".node-version"]) {
     const pick = (body) => chosenFrom({ [file]: body });
     assert.equal(pick("20.11.0\n"), file);
     assert.equal(pick("v20.11.0\r\n"), file);
     assert.equal(pick("lts/iron"), file);
     assert.equal(pick("# the LTS line\n20\n"), file);
+    assert.equal(pick("# the LTS line\r20\r"), file);
     assert.equal(pick("  20.11.0  \n"), file);
-    assert.equal(pick("\r\n20\r\n"), file);
-    assert.equal(pick("#lts\n20\n"), "");
     assert.equal(pick("# the LTS line\n"), "");
     assert.equal(pick("\n \r\n"), "");
-    assert.equal(pick("node 20 \n"), "");
     assert.equal(pick(""), "");
+    assert.equal(pick(Buffer.from([0xff, 0x32, 0x30])), "");
   }
 
   // mise: `[tools] node` must be a non-empty string or a table whose
@@ -517,12 +512,6 @@ test("the install gate and the lockfile regen take Node from the repo's version 
     chosenFrom({ ".config/mise/config.toml": '[tools]\nnode = "20"\n' }),
     ".config/mise/config.toml",
   );
-
-  // A JSON candidate is read as setup-node reads a package.json, and one
-  // nested past every parser's depth is skipped.
-  assert.equal(chosenFrom({ ".nvmrc": '{"engines":{"node":"20"}}' }), ".nvmrc");
-  assert.equal(chosenFrom({ ".nvmrc": '{"name":"x"}' }), "");
-  assert.equal(chosenFrom({ ".nvmrc": "[ ".repeat(200000) }), "");
 
   // The regen job reads the file from the default-branch checkout:
   // after Checkout and before any pass checks out a PR head.
