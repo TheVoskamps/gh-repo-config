@@ -422,8 +422,8 @@ test("the install gate and the lockfile regen take Node from the repo's version 
     assert.doesNotMatch(wf, /node-version: 22$/m);
   }
 
-  // A candidate is chosen only when it pins Node, and the step exits 0 whatever the candidates hold; otherwise Node 22
-  // is used.
+  // A candidate is chosen only when it pins Node, and the step exits 0
+  // whatever the candidates hold; with none chosen, Node 22 is used.
   const indent = /^\n( +)/.exec(block)[1];
   const script = block
     .replace(/\n +echo "Node version file: $/, "\n")
