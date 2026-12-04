@@ -65,6 +65,14 @@ export interface OrgRenderOptions {
    * template's own default entries.
    */
   readonly autoRebaseSchedule?: readonly string[];
+  /**
+   * The org's private Dependabot registries, rendered into the top-level
+   * `registries:` block and into the `registries:` list of every
+   * ecosystem a registry's `type` serves (see
+   * {@link DEPENDABOT_REGISTRY_ECOSYSTEMS}). Absent or empty renders
+   * neither.
+   */
+  readonly dependabotRegistries?: DependabotRegistries;
 }
 
 /**
@@ -336,6 +344,87 @@ export const DEPENDABOT_ECOSYSTEMS: readonly string[] = [
 ] as const;
 
 /**
+ * A set of Dependabot private registries: registry name → its
+ * Dependabot registry definition, a flat map of field name to value
+ * that always carries `type`. Every value renders verbatim, a string as
+ * a double-quoted scalar and a boolean as a bare YAML boolean.
+ */
+export type DependabotRegistries = Readonly<
+  Record<string, Readonly<Record<string, string | boolean>>>
+>;
+
+/**
+ * Each Dependabot registry `type` this converger accepts → the armed
+ * ecosystems whose `updates:` block lists a registry of that type.
+ */
+export const DEPENDABOT_REGISTRY_ECOSYSTEMS: Readonly<Record<string, readonly string[]>> = {
+  "cargo-registry": ["cargo"],
+  "composer-repository": ["composer"],
+  "docker-registry": ["docker"],
+  "goproxy-server": ["gomod"],
+  "maven-repository": ["gradle", "maven"],
+  "npm-registry": ["npm"],
+  "python-index": ["pip"],
+  "rubygems-server": ["bundler"],
+  "terraform-registry": ["terraform"],
+};
+
+/**
+ * The ecosystems a registry `type` serves, or `undefined` for a type
+ * that is not an own key of {@link DEPENDABOT_REGISTRY_ECOSYSTEMS}, so an
+ * inherited property such as `toString` is never mistaken for one.
+ */
+export function dependabotRegistryEcosystems(type: unknown): readonly string[] | undefined {
+  return typeof type === "string" && Object.hasOwn(DEPENDABOT_REGISTRY_ECOSYSTEMS, type)
+    ? DEPENDABOT_REGISTRY_ECOSYSTEMS[type]
+    : undefined;
+}
+
+/**
+ * Render the value `__REGISTRIES_BLOCK__` substitutes to: a top-level
+ * `registries:` map holding every registry, in the order given, each
+ * name quoted so a name such as `true` or `123` stays a string. An empty
+ * set renders the empty string.
+ */
+function renderRegistriesBlock(registries: DependabotRegistries): string {
+  const entries = Object.entries(registries);
+  if (entries.length === 0) {
+    return "";
+  }
+  const lines = ["registries:"];
+  for (const [name, fields] of entries) {
+    lines.push(`  ${JSON.stringify(name)}:`);
+    for (const [field, value] of Object.entries(fields)) {
+      lines.push(
+        `    ${field}: ${typeof value === "boolean" ? String(value) : JSON.stringify(value)}`,
+      );
+    }
+  }
+  return lines.join("\n");
+}
+
+/**
+ * The registry names whose `type` serves `ecosystem`, in the order
+ * given.
+ *
+ * @throws when a registry's `type` is not one
+ *   {@link DEPENDABOT_REGISTRY_ECOSYSTEMS} maps.
+ */
+function registriesServing(registries: DependabotRegistries, ecosystem: string): string[] {
+  return Object.entries(registries)
+    .filter(([name, fields]) => {
+      const ecosystems = dependabotRegistryEcosystems(fields.type);
+      if (ecosystems === undefined) {
+        throw new Error(
+          `Dependabot registry ${JSON.stringify(name)} has an unsupported type ${JSON.stringify(fields.type)}`,
+        );
+      }
+      return ecosystems.includes(ecosystem);
+    })
+    .map(([name]) => name);
+}
+
+/**
  * A registry of named Dependabot groups: group name → the
  * `patterns:` list Dependabot matches dependencies against, in the
  * order the groups are rendered (first-match-wins, see
@@ -509,14 +598,23 @@ function stripLeadingComments(text: string): string {
  * line remains.
  * `__NAMED_GROUPS_BLOCK__` renders the same `namedGroupsBlock` (already
  * rendered by {@link renderNamedGroupsBlock}) into every ecosystem.
+ * `__REGISTRIES_LIST_BLOCK__` renders a `registries:` list of the
+ * registries serving this ecosystem, and is dropped when none does.
  */
 function renderEcosystemBlock(
   blockTemplate: string,
   ecosystem: string,
   ctx: RepoContext,
   namedGroupsBlock: string,
+  registries: DependabotRegistries,
 ): string {
   const cls = ecosystemClass(ecosystem);
+
+  const serving = registriesServing(registries, ecosystem);
+  const registriesListBlock =
+    serving.length === 0
+      ? null
+      : ["registries:", ...serving.map((name) => `      - ${JSON.stringify(name)}`)].join("\n");
 
   // __SCHEDULE_INTERVAL__: every ecosystem class runs daily. The
   // cooldown (`__COOLDOWN_BLOCK__`) is what governs which versions are
@@ -564,6 +662,12 @@ function renderEcosystemBlock(
     if (trimmed === "__IGNORE_BLOCK__") {
       if (ignoreBlock !== null) {
         out.push(substituteBlockLine(line, ignoreBlock));
+      }
+      continue;
+    }
+    if (trimmed === "__REGISTRIES_LIST_BLOCK__") {
+      if (registriesListBlock !== null) {
+        out.push(substituteBlockLine(line, registriesListBlock));
       }
       continue;
     }
@@ -624,7 +728,8 @@ function substituteBlockLine(placeholderLine: string, value: string): string {
  * @param blockTemplate raw `ecosystem-block.yml` payload (with header).
  * @param ctx per-repo substitution values.
  * @param options per-org inputs; `namedDependabotGroups` defaults to
- *   {@link DEFAULT_NAMED_DEPENDABOT_GROUPS} when absent.
+ *   {@link DEFAULT_NAMED_DEPENDABOT_GROUPS} when absent, and
+ *   `dependabotRegistries` to none.
  */
 export function renderDependabotYml(
   outerTemplate: string,
@@ -635,15 +740,27 @@ export function renderDependabotYml(
   const namedGroupsBlock = renderNamedGroupsBlock(
     options.namedDependabotGroups ?? DEFAULT_NAMED_DEPENDABOT_GROUPS,
   );
+  const registries = options.dependabotRegistries ?? {};
   const blockBody = stripLeadingComments(blockTemplate);
   const renderedBlocks = DEPENDABOT_ECOSYSTEMS.map((eco) =>
-    renderEcosystemBlock(blockBody, eco, ctx, namedGroupsBlock),
+    renderEcosystemBlock(blockBody, eco, ctx, namedGroupsBlock, registries),
   );
   // Each block body already ends without a trailing newline; join with a
   // newline so the blocks concatenate cleanly under `updates:`.
   const ecosystems = renderedBlocks.join("\n");
 
-  const outerBody = stripLeadingComments(outerTemplate);
+  // `__REGISTRIES_BLOCK__` sits alone on its line, which is dropped when
+  // no registry is configured.
+  const registriesBlock = renderRegistriesBlock(registries);
+  const outerBody = stripLeadingComments(outerTemplate)
+    .split("\n")
+    .flatMap((line) => {
+      if (line.trim() !== "__REGISTRIES_BLOCK__") {
+        return [line];
+      }
+      return registriesBlock === "" ? [] : [substituteBlockLine(line, registriesBlock)];
+    })
+    .join("\n");
   const withEcosystems = outerBody.split("__DEPENDABOT_ECOSYSTEMS__").join(ecosystems);
   // The outer template may also carry the plain per-repo tokens.
   const rendered = renderTemplate(withEcosystems, ctx);

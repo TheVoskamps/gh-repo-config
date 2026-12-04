@@ -33,7 +33,12 @@
  * `assets/` change carries.
  */
 import { readFile } from "node:fs/promises";
-import type { NamedDependabotGroups, PrAutomationIdentity } from "../converge/render.js";
+import {
+  dependabotRegistryEcosystems,
+  type DependabotRegistries,
+  type NamedDependabotGroups,
+  type PrAutomationIdentity,
+} from "../converge/render.js";
 
 /**
  * The `sweeper-update-policy` values. Controls how the sweeper repo
@@ -70,6 +75,12 @@ export interface OrgConfig {
    * map, and `{}` renders no named groups at all.
    */
   readonly namedDependabotGroups?: NamedDependabotGroups;
+  /**
+   * The org's private Dependabot registries, each a flat definition
+   * carrying a `type` that `DEPENDABOT_REGISTRY_ECOSYSTEMS` maps, every
+   * field value a non-empty string or a boolean.
+   */
+  readonly dependabotRegistries?: DependabotRegistries;
   /**
    * The org's own PR-automation App. Every sub-key is required together
    * with the rest — mixing one org's App with another's secret names is
@@ -118,6 +129,7 @@ const warnOnStderr: OrgConfigWarningSink = (warning) => {
 /** Top-level keys this converger version understands. */
 const KNOWN_KEYS = [
   "named-dependabot-groups",
+  "dependabot-registries",
   "pr-automation-identity",
   "auto-rebase-schedule",
   "version-pin",
@@ -174,6 +186,38 @@ function parseNamedGroups(raw: unknown): NamedDependabotGroups {
     groups[name] = [...(patterns as string[])];
   }
   return groups;
+}
+
+function parseRegistries(raw: unknown): DependabotRegistries {
+  if (!isPlainObject(raw)) {
+    throw new Error(
+      'org config "dependabot-registries": must be an object mapping registry name to its definition',
+    );
+  }
+  return Object.fromEntries(
+    Object.entries(raw).map(([name, definition]) => [name, parseRegistry(name, definition)]),
+  );
+}
+
+function parseRegistry(name: string, definition: unknown): Record<string, string | boolean> {
+  const key = `dependabot-registries.${name}`;
+  if (!isPlainObject(definition)) {
+    throw new Error(`org config "${key}": must be an object carrying type`);
+  }
+  if (!Object.hasOwn(definition, "type")) {
+    throw new Error(`org config "${key}": required field type is missing`);
+  }
+  if (dependabotRegistryEcosystems(definition.type) === undefined) {
+    throw new Error(
+      `org config "${key}.type": unsupported registry type ${JSON.stringify(definition.type)}`,
+    );
+  }
+  for (const [field, value] of Object.entries(definition)) {
+    if (typeof value !== "boolean" && (typeof value !== "string" || value.length === 0)) {
+      throw new Error(`org config "${key}.${field}": must be a non-empty string or a boolean`);
+    }
+  }
+  return { ...(definition as Record<string, string | boolean>) };
 }
 
 /**
@@ -288,6 +332,9 @@ export function parseOrgConfig(
   const config: OrgConfig = {
     ...("named-dependabot-groups" in parsed
       ? { namedDependabotGroups: parseNamedGroups(parsed["named-dependabot-groups"]) }
+      : {}),
+    ...("dependabot-registries" in parsed
+      ? { dependabotRegistries: parseRegistries(parsed["dependabot-registries"]) }
       : {}),
     ...("pr-automation-identity" in parsed
       ? { prAutomationIdentity: parseIdentity(parsed["pr-automation-identity"]) }
