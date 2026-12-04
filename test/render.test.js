@@ -615,7 +615,7 @@ const REGISTRIES = {
   "npm-a": { type: "npm-registry", url: "https://a.example", "replaces-base": false },
 };
 
-test("dependabot-registries renders a top-level registries: block before updates:, in config order, strings quoted and booleans bare", () => {
+test("dependabot-registries renders a top-level registries: block before updates:, in config order, names, field names and strings quoted and booleans bare", () => {
   const out = renderWithRegistries(REGISTRIES);
   assert.doesNotThrow(() => assertNoUnresolvedTokens(out, "dependabot.yml"));
   assert.ok(
@@ -623,21 +623,101 @@ test("dependabot-registries renders a top-level registries: block before updates
       "version: 2\n" +
         "registries:\n" +
         '  "npm-b":\n' +
-        '    type: "npm-registry"\n' +
-        '    url: "https://b.example"\n' +
-        "    replaces-base: true\n" +
+        '    "type": "npm-registry"\n' +
+        '    "url": "https://b.example"\n' +
+        '    "replaces-base": true\n' +
         '  "maven":\n' +
-        '    type: "maven-repository"\n' +
-        '    url: "https://m.example"\n' +
-        '    token: "${{secrets.MVN}}"\n' +
+        '    "type": "maven-repository"\n' +
+        '    "url": "https://m.example"\n' +
+        '    "token": "${{secrets.MVN}}"\n' +
         '  "npm-a":\n' +
-        '    type: "npm-registry"\n' +
-        '    url: "https://a.example"\n' +
-        "    replaces-base: false\n" +
+        '    "type": "npm-registry"\n' +
+        '    "url": "https://a.example"\n' +
+        '    "replaces-base": false\n' +
         "updates:\n",
     ),
     out.slice(0, 600),
   );
+});
+
+test("a registry named as a canonical integer renders first, in the top-level block and in an ecosystem's list", () => {
+  const out = renderWithRegistries({
+    named: { type: "npm-registry", url: "https://n.example" },
+    123: { type: "npm-registry", url: "https://i.example" },
+  });
+  const names = out
+    .split("\n")
+    .filter((l) => /^ {2}"/.test(l))
+    .map((l) => l.trim());
+  assert.deepEqual(names, ['"123":', '"named":']);
+  assert.ok(
+    blockFor(out, "npm").includes('    registries:\n      - "123"\n      - "named"\n'),
+    blockFor(out, "npm"),
+  );
+});
+
+/**
+ * Decode a rendered double-quoted scalar. YAML's double-quoted style
+ * accepts every escape JSON's string syntax has, with the same meaning,
+ * so a scalar JSON.parse decodes is the string a YAML parser reads.
+ */
+const decodeScalar = (scalar) => JSON.parse(scalar);
+
+test("a registry value, name and field name, and a dependabot-ignore pattern, render verbatim whatever __…__ run they hold", () => {
+  const value = 'a"b\\c #d __GH_REPO__ __GH_ORG__ __DEFAULT_BRANCH__';
+  const out = renderDependabotYml(
+    readAssetText("dependabot.yml"),
+    readAssetText("ecosystem-block.yml"),
+    CTX,
+    {
+      dependabotRegistries: {
+        reg__GH_REPO__: {
+          type: "npm-registry",
+          token: "${{secrets.MY__NPM__TOKEN}}",
+          "x-field": value,
+        },
+      },
+      dependabotIgnore: ["@acme__GH_ORG__/*"],
+    },
+  );
+  const line = (re) => {
+    const m = out.match(re);
+    assert.ok(m, `${re} in\n${out.slice(0, 600)}`);
+    return m[1];
+  };
+  assert.equal(decodeScalar(line(/^ {4}"x-field": (".*")$/m)), value);
+  assert.equal(decodeScalar(line(/^ {4}"token": (".*")$/m)), "${{secrets.MY__NPM__TOKEN}}");
+  assert.equal(decodeScalar(line(/^ {2}(".*"):$/m)), "reg__GH_REPO__");
+  assert.match(blockFor(out, "npm"), /^ {6}- "reg__GH_REPO__"$/m);
+  for (const eco of DEPENDABOT_ECOSYSTEMS) {
+    const block = blockFor(out, eco);
+    assert.match(block, /^ {6}- dependency-name: "@acme__GH_ORG__\/\*"$/m, eco);
+    assert.match(block, /^ {10}- "@acme__GH_ORG__\/\*"$/m, eco);
+  }
+  assert.doesNotMatch(out, /\0/);
+});
+
+test("a template token left unresolved still fails the dependabot.yml render", () => {
+  assert.throws(
+    () =>
+      renderDependabotYml(
+        readAssetText("dependabot.yml"),
+        readAssetText("ecosystem-block.yml").replace(
+          "open-pull-requests-limit: 10",
+          "open-pull-requests-limit: __BOGUS__",
+        ),
+        CTX,
+        { dependabotRegistries: REGISTRIES },
+      ),
+    /unresolved placeholder\(s\).*__BOGUS__/,
+  );
+});
+
+test("a registry field name YAML would otherwise misread renders as a quoted key", () => {
+  const out = renderWithRegistries({
+    p: { type: "python-index", "url: #x": "https://p.example" },
+  });
+  assert.match(out, /^ {4}"url: #x": "https:\/\/p\.example"$/m);
 });
 
 test("each ecosystem block lists, right after target-branch:, exactly the registries serving it, in config order", () => {
