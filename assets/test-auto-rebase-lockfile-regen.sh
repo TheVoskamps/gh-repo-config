@@ -20,8 +20,8 @@
 #     after a regen it still fails (an unsatisfiable manifest); OR the
 #     replay fails for a reason that is NOT the desync signature; OR
 #     the nearest `packageManager` pins a pnpm version other than the
-#     installed one; OR one directory tracks both package-lock.json and
-#     pnpm-lock.yaml.
+#     installed one; OR no pnpm can be run; OR one directory tracks both
+#     package-lock.json and pnpm-lock.yaml.
 #
 # Each fake keys its behavior off a sentinel string in its lockfile so
 # each case is deterministic. The regen step writes a "fixed" sentinel
