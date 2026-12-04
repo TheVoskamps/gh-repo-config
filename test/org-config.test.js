@@ -9,6 +9,7 @@ import {
   assertVersionPinSatisfied,
   parseSweeperRepo,
   buildDesiredFiles,
+  DEPENDABOT_REGISTRY_ECOSYSTEMS,
   DEFAULT_ORG_CONFIG,
   DEFAULT_SWEEPER_UPDATE_POLICY,
   SWEEPER_UPDATE_POLICIES,
@@ -151,6 +152,62 @@ test("a malformed named-dependabot-groups is a hard error naming the group", () 
     () => parseOrgConfig(JSON.stringify({ "named-dependabot-groups": { g: [7] } })),
     /"named-dependabot-groups\.g": every pattern must be a non-empty string/,
   );
+});
+
+const REGISTRIES_JSON = {
+  codeartifact: {
+    type: "npm-registry",
+    url: "https://acme-123456789012.d.codeartifact.us-west-2.amazonaws.com/npm/acme/",
+    "aws-region": "us-west-2",
+    "account-id": "123456789012",
+    "role-name": "dependabot",
+    domain: "acme",
+    "domain-owner": "123456789012",
+    "replaces-base": true,
+  },
+  maven: { type: "maven-repository", url: "https://maven.example", token: "${{secrets.MVN}}" },
+};
+
+test("dependabot-registries resolves to its definitions, values verbatim", () => {
+  const config = parseOrgConfig(JSON.stringify({ "dependabot-registries": REGISTRIES_JSON }));
+  assert.deepEqual(config.dependabotRegistries, REGISTRIES_JSON);
+  assert.equal(parseOrgConfig("{}").dependabotRegistries, undefined);
+  assert.deepEqual(
+    parseOrgConfig(JSON.stringify({ "dependabot-registries": {} })).dependabotRegistries,
+    {},
+  );
+});
+
+test("a malformed dependabot-registries is a hard error naming the key", () => {
+  const rejects = (value) =>
+    assert.throws(
+      () => parseOrgConfig(JSON.stringify({ "dependabot-registries": value })),
+      /"dependabot-registries/,
+      JSON.stringify(value),
+    );
+  for (const bad of [[], "npm", 3, null]) rejects(bad);
+  rejects({ r: "npm-registry" });
+  rejects({ r: { url: "https://x" } });
+  for (const type of ["npm", "toString", "constructor", "__proto__", true, ""]) {
+    rejects({ r: { type, url: "https://x" } });
+  }
+  for (const value of [3, null, ["a"], { a: "b" }, ""]) {
+    rejects({ r: { type: "npm-registry", url: value } });
+  }
+});
+
+test("DEPENDABOT_REGISTRY_ECOSYSTEMS maps each accepted type to the ecosystems it serves", () => {
+  assert.deepEqual(DEPENDABOT_REGISTRY_ECOSYSTEMS, {
+    "cargo-registry": ["cargo"],
+    "composer-repository": ["composer"],
+    "docker-registry": ["docker"],
+    "goproxy-server": ["gomod"],
+    "maven-repository": ["gradle", "maven"],
+    "npm-registry": ["npm"],
+    "python-index": ["pip"],
+    "rubygems-server": ["bundler"],
+    "terraform-registry": ["terraform"],
+  });
 });
 
 test("auto-rebase-schedule resolves to its entries, in order, checked for shape only", () => {
@@ -511,6 +568,7 @@ test("a populated config file reaches every consumer", async () => {
   const report = await withConfigFile(
     JSON.stringify({
       "named-dependabot-groups": { "acme-sdk": ["@acme/*"] },
+      "dependabot-registries": REGISTRIES_JSON,
       "pr-automation-identity": IDENTITY_JSON,
       "auto-rebase-schedule": ["0 9 * * 1-5", "0 21 * * 1-5"],
       "version-pin": `v${CURRENT_VERSION}`,
@@ -536,6 +594,9 @@ test("a populated config file reaches every consumer", async () => {
   assert.match(dependabot, /acme-sdk:/);
   assert.match(dependabot, /"@acme\/\*"/);
   assert.ok(!dependabot.includes("codeql-action:"), "baked groups replaced");
+  // dependabot-registries reaches it too.
+  assert.match(dependabot, /^registries:\n {2}"codeartifact":\n/m);
+  assert.match(dependabot, /^ {4}registries:\n {6}- "codeartifact"$/m);
 
   // pr-automation-identity reaches the rendered workflows...
   const workflow = api.written(".github/workflows/auto-rebase-prs.yml");

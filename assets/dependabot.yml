@@ -16,11 +16,16 @@
 #                            covered the moment it lands, with nothing
 #                            re-installed. A `dependabot.yml` is therefore
 #                            ALWAYS written.
+#   __REGISTRIES_BLOCK__     The top-level `registries:` map holding every
+#                            registry in the org config's
+#                            `dependabot-registries`, in config order. The
+#                            line is dropped when none is configured.
 #
 # This file is the OUTER template. renderDependabotYml renders one copy
 # of the per-ecosystem block (kept in `ecosystem-block.yml` alongside
 # this file) for each ecosystem in DEPENDABOT_ECOSYSTEMS, concatenates
 # them, and substitutes the result for __DEPENDABOT_ECOSYSTEMS__.
 version: 2
+__REGISTRIES_BLOCK__
 updates:
 __DEPENDABOT_ECOSYSTEMS__
