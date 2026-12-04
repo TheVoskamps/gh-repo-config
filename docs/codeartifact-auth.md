@@ -9,13 +9,14 @@ managed repo:
 | `.github/scripts/codeartifact-auth.sh` | verbatim script (all of the logic) |
 | `.github/scripts/test-codeartifact-auth.sh` | its self-test |
 
-The action authenticates npm, pnpm, and yarn Berry against an AWS
+The action authenticates npm and pnpm, and yarn Berry when
+`CODEARTIFACT_ROLE` names no npm scope (§4), against an AWS
 CodeArtifact repository using GitHub OIDC, so that real installs — the
 converger's own `dependency-install-gate` first among them — can resolve
 against a CodeArtifact-backed registry. It is **inert, with zero
 configuration, on every managed repo that does not use CodeArtifact**.
 
-**npm, pnpm, and yarn Berry only.** A CodeArtifact-backed PyPI registry
+**Node package managers only.** A CodeArtifact-backed PyPI registry
 is out of scope: the endpoint is validated by host, so a `/pypi/<repo>/`
 path parses, but nothing configures pip and the install gate skips the
 action entirely on a repo whose only package manager is pip (its detect
@@ -135,11 +136,38 @@ that must be made together. There is still no converger-side step.
 
 A GitHub Actions **variable** (not a secret — role ARNs are not secrets;
 the trust policy is the control) holding a single line: the CodeArtifact
-npm endpoint, whitespace, and the role ARN.
+npm endpoint, whitespace, and the role ARN, optionally followed by
+whitespace and an npm scope.
 
 ```text
 my_domain-111122223333.d.codeartifact.us-west-2.amazonaws.com/npm/releases/  arn:aws:iam::111122223333:role/gh-actions-ca-releases-read
 ```
+
+Without a scope, the endpoint becomes the default registry, so every
+package an install resolves goes through CodeArtifact.
+
+### The optional `@<scope>` field
+
+A third field routes only that npm scope to the endpoint:
+
+```text
+my_domain-111122223333.d.codeartifact.us-west-2.amazonaws.com/npm/releases/  arn:aws:iam::111122223333:role/gh-actions-ca-releases-read  @myorg
+```
+
+Every package outside the scope keeps resolving from whatever registry
+is otherwise configured, the public registry when nothing is. Use it
+when CodeArtifact holds only the organization's own scope, as
+`@myorg:registry=` on developer machines does: an unscoped value would
+send CI's public packages through CodeArtifact while every other install
+of the same lockfile resolves them from the public registry.
+
+The scope must match `^@[a-z0-9][a-z0-9._-]*$`: a leading `@`, then
+lowercase letters, digits, `.`, `_` and `-`, starting with a letter or
+digit. Any other third field fails the run with a message naming the
+value.
+
+A scoped value leaves yarn Berry unconfigured (§5), so a yarn Berry
+install gets no CodeArtifact credential from the action.
 
 Set it at **organization** level for the CodeArtifact repository most
 repos consume; set it at **repository** level on a repo that consumes a
@@ -181,8 +209,9 @@ policy list the same enumeration by construction.
 
 ### Exactly one endpoint
 
-A value naming more than one endpoint fails the run with a clear message.
-This is a constraint of the package managers, not a simplification of
+A value naming more than one endpoint fails the run with a clear
+message, whether the second endpoint sits on a line of its own or as
+extra fields after the scope. This is a constraint of the package managers, not a simplification of
 convenience: npm, pnpm, and yarn each resolve a package to exactly one
 registry — the default `registry`, or `@scope:registry` when scoped —
 with no fallback chain. Two CodeArtifact repositories holding the same
@@ -201,7 +230,16 @@ job-scoped and reached by environment variable:
 | Package manager | Mechanism |
 | --- | --- |
 | npm, pnpm | `$RUNNER_TEMP/.npmrc` (mode 600), with `NPM_CONFIG_USERCONFIG` exported through `$GITHUB_ENV` to point at it |
-| yarn Berry | `YARN_NPM_REGISTRY_SERVER` / `YARN_NPM_AUTH_TOKEN` in `$GITHUB_ENV`, no file at all |
+| yarn Berry, unscoped value only | `YARN_NPM_REGISTRY_SERVER` / `YARN_NPM_AUTH_TOKEN` in `$GITHUB_ENV`, no file at all |
+
+With a scoped `CODEARTIFACT_ROLE` (§4) the action writes neither
+`YARN_NPM_*` variable, and yarn Berry is not configured. Routing one
+scope in yarn Berry takes its `npmScopes` setting, which is an object,
+and a `YARN_*` environment variable cannot express an object. The
+action writes no yarn Berry file instead: the project `.yarnrc.yml` is
+tracked, so a token there could be committed, and a home-level file is
+not repo-local. The step log says yarn Berry was not configured, and
+why.
 
 `$RUNNER_TEMP` is created and wiped per job, so the token cannot be
 committed and does not outlive the run. You do **not** need to add
@@ -209,12 +247,28 @@ committed and does not outlive the run. You do **not** need to add
 
 ### Coexisting with other registries
 
-Only the lines the action owns are replaced in `$RUNNER_TEMP/.npmrc`:
-the bare `registry=` line and the `//<host><path>:` auth namespace for
-the configured endpoint. Another registry's `@scope:registry=` line and
-its matching `//<other-host>/:_authToken=` line both survive, so a repo
-that resolves its default registry from CodeArtifact while pulling one
-scope from (say) GitHub Packages keeps working. The path is the same one
+Only the lines the action owns are replaced in `$RUNNER_TEMP/.npmrc`,
+and which lines those are depends on whether `CODEARTIFACT_ROLE` names a
+scope:
+
+| `CODEARTIFACT_ROLE` | Lines replaced | Lines written |
+| --- | --- | --- |
+| unscoped | the bare `registry=` line, and every line under the endpoint's `//<host><path>:` prefix | `registry=<endpoint>` and the endpoint's `//<host><path>:_authToken=` line |
+| scoped | the same scope's `@<scope>:registry=` line, and every line under the endpoint's `//<host><path>:` prefix | `@<scope>:registry=<endpoint>` and the endpoint's `//<host><path>:_authToken=` line |
+
+Every other line survives in both modes. Unscoped, another registry's
+`@scope:registry=` line and its matching `//<other-host>/:_authToken=`
+line both stay, so a repo that resolves its default registry from
+CodeArtifact while pulling one scope from (say) GitHub Packages keeps
+working. Scoped, the action writes no bare `registry=` line and leaves
+one already in the file in place, along with every other scope's
+`@<other>:registry=` line, so the default registry stays whatever it
+otherwise is. In either mode a second run in the same job replaces
+the action's lines rather than stacking duplicates.
+
+Scoped mode does not configure yarn Berry (§5).
+
+The path is the same one
 `actions/setup-node` uses for its own `registry-url` output, so the two
 converge on one file instead of each pointing `NPM_CONFIG_USERCONFIG`
 somewhere different and winning by step order.
@@ -240,9 +294,13 @@ jobs:
       - run: pnpm install --frozen-lockfile
 ```
 
-The action exposes two outputs: `enabled` (`'true'` when CodeArtifact
-was configured, `'false'` when it no-opped) and `registry` (the URL the
-package managers were pointed at).
+The action's outputs are:
+
+| Output | Value |
+| --- | --- |
+| `enabled` | `'true'` when CodeArtifact was configured, `'false'` when the action no-opped |
+| `registry` | the CodeArtifact registry URL the package managers were pointed at, empty when the action no-opped |
+| `scope` | the npm scope routed to CodeArtifact, empty when `CODEARTIFACT_ROLE` names no scope or the action no-opped |
 
 ## Threat model
 
