@@ -97,25 +97,26 @@ Code Security is on, fails the repo rather than being skipped. The
 operator asked for a state the sweep could not reach, and a stamp would
 hide that until the next release. When the same pass turned Code
 Security on, the sweep re-reads that 403 a few times, seconds apart,
-before failing the repo, so an enable that has not yet reached the
-default-setup read does not cost the repo a tick.
+before failing the repo, so a single 403 on the read that follows its
+own enable does not cost the repo a tick.
 The sweep as a whole fails when any repo did.
 
 ### Private vulnerability reporting is on for every public repo
 
 The sweep enables private vulnerability reporting on each public
 managed repo, so a reporter always has a private channel and a
-vulnerability is never first disclosed in a public issue. GitHub offers
-the feature on public repos only, so a private or internal repo gets
-neither the read nor the write, and its skip is not counted as drift.
-The sweep only ever enables it: a repo that goes private needs nothing
-undone.
+vulnerability is never first disclosed in a public issue. The sweep
+reads and writes the setting on public repos only: a private or
+internal repo gets neither call, and its skip is not counted as drift.
+The sweep only ever enables it, and undoes nothing on a repo that goes
+private.
 
 ### Code Security on a private repo is the operator's choice
 
-GitHub answers a code scanning read with 403 on a private repo where
-Code Security is off, so default setup cannot be driven to
-not-configured there and its stale configurations cannot be deleted.
+Where the default-setup read on a private repo answers 403, the sweep
+takes code scanning as unavailable there: it leaves default setup as it
+found it and deletes none of its stale configurations. Turning Code
+Security on is the one write the sweep makes ahead of that read, and
 Code Security on a private repo is billed per active committer, so the
 sweep never turns it on unasked. The org custom property
 `gh-repo-config-private-code-security` decides: a repo's own value,
