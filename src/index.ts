@@ -80,6 +80,7 @@ export {
   runSweep,
   runSweepFromEnv,
   describeDefaultModeProvenanceFailure,
+  describePrivateCodeSecurityProvenanceFailure,
   describeStaleConfigurations,
   type SweepReport,
   type SweepRepoResult,
@@ -147,6 +148,7 @@ export {
 export {
   convergeGhasSettings,
   type GhasConvergeResult,
+  type PrivateCodeSecurity,
   type SettingResult,
   type SettingOutcome,
 } from "./converge/ghas.js";

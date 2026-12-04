@@ -108,6 +108,24 @@ test("default-setup: a 403 read (no plan) is report-and-skip, not a failure", as
   assert.equal(result.outcome, "skipped");
 });
 
+test("default-setup: a 403 read with Code Security set to enable is a failed outcome naming the cause", async () => {
+  const { client: c } = client((url, method) => {
+    if (url.includes("/default-setup") && method === "GET") return resp(403, {}, false);
+  });
+  const result = await convergeDefaultSetup(c, "O", "r", false, true);
+  assert.equal(result.outcome, "failed");
+  assert.equal(result.reason, "code scanning unavailable (403) with Code Security set to enable");
+  assert.deepEqual(result.staleConfigurationsDeleted, []);
+});
+
+test("default-setup: a 404 read with Code Security set to enable is still report-and-skip", async () => {
+  const { client: c } = client((url, method) => {
+    if (url.includes("/default-setup") && method === "GET") return resp(404, {}, false);
+  });
+  const result = await convergeDefaultSetup(c, "O", "r", false, true);
+  assert.equal(result.outcome, "skipped");
+});
+
 test("default-setup: a 401 read (auth/scope) is a real failure and throws", async () => {
   const { client: c } = client((url, method) => {
     if (url.includes("/default-setup") && method === "GET") return resp(401, {}, false);

@@ -15,7 +15,8 @@
  *   `GET`/`PUT /repos/{o}/{r}/automated-security-fixes` (`GET` returns
  *   `{ enabled, paused }`).
  * - Repo settings (secret scanning + push protection, delegated bypass,
- *   merge-button / PR-hygiene, visibility): `GET`/`PATCH /repos/{o}/{r}`.
+ *   Code Security, merge-button / PR-hygiene, visibility):
+ *   `GET`/`PATCH /repos/{o}/{r}`.
  * - Private vulnerability reporting:
  *   `GET`/`PUT /repos/{o}/{r}/private-vulnerability-reporting` (`GET`
  *   returns `{ enabled }`; `PUT` enables it, returning 204).
@@ -45,6 +46,8 @@ export type RepoVisibility = "public" | "private" | "internal";
 export interface RepoSecuritySettings {
   /** `undefined` when the repo object carries no recognized visibility. */
   readonly visibility: RepoVisibility | undefined;
+  /** The repo object's `private` flag, `true` for an internal repo too. */
+  readonly private: boolean;
   /**
    * Private vulnerability reporting's state on a public repo, or
    * `undefined` on any other visibility, where it is never read.
@@ -54,6 +57,7 @@ export interface RepoSecuritySettings {
   readonly automatedSecurityFixesEnabled: boolean;
   readonly secretScanning: SecurityAnalysisStatus | undefined;
   readonly secretScanningPushProtection: SecurityAnalysisStatus | undefined;
+  readonly codeSecurity: SecurityAnalysisStatus | undefined;
   readonly allowMergeCommit: boolean;
   readonly allowSquashMerge: boolean;
   readonly allowRebaseMerge: boolean;
@@ -67,9 +71,11 @@ interface RawSecurityAndAnalysisEntry {
 
 interface RawRepo {
   readonly visibility?: string;
+  readonly private?: boolean;
   readonly security_and_analysis?: {
     readonly secret_scanning?: RawSecurityAndAnalysisEntry;
     readonly secret_scanning_push_protection?: RawSecurityAndAnalysisEntry;
+    readonly code_security?: RawSecurityAndAnalysisEntry;
   };
   readonly allow_merge_commit?: boolean;
   readonly allow_squash_merge?: boolean;
@@ -113,11 +119,12 @@ export class RepoSettingsClient {
   /**
    * Read the full current-state snapshot this converger cares about:
    * Dependabot alerts, Dependabot security updates, secret scanning +
-   * push protection status, the merge-button settings, the repo's
-   * visibility, and, on a public repo only, private vulnerability
-   * reporting. One extra round-trip (`GET /repos/{o}/{r}`) is shared by
-   * the security sub-keys, the merge-button settings and the visibility
-   * since they live on the same repo object; the private vulnerability
+   * push protection and Code Security status, the merge-button settings,
+   * the repo's visibility and `private` flag, and, on a public repo only,
+   * private vulnerability reporting. One extra round-trip
+   * (`GET /repos/{o}/{r}`) is shared by the security sub-keys, the
+   * merge-button settings, the visibility and the `private` flag since
+   * they live on the same repo object; the private vulnerability
    * reporting read waits on it for the visibility.
    */
   async readSettings(owner: string, repo: string): Promise<RepoSecuritySettings> {
@@ -139,11 +146,13 @@ export class RepoSettingsClient {
     const secAnalysis = rawRepo.security_and_analysis;
     return {
       visibility: asVisibility(rawRepo.visibility),
+      private: rawRepo.private ?? false,
       privateVulnerabilityReportingEnabled: pvrEnabled,
       vulnerabilityAlertsEnabled,
       automatedSecurityFixesEnabled,
       secretScanning: asStatus(secAnalysis?.secret_scanning?.status),
       secretScanningPushProtection: asStatus(secAnalysis?.secret_scanning_push_protection?.status),
+      codeSecurity: asStatus(secAnalysis?.code_security?.status),
       allowMergeCommit: rawRepo.allow_merge_commit ?? false,
       allowSquashMerge: rawRepo.allow_squash_merge ?? false,
       allowRebaseMerge: rawRepo.allow_rebase_merge ?? false,
@@ -261,6 +270,17 @@ export class RepoSettingsClient {
     }
     return this.patchRepo(owner, repo, {
       security_and_analysis: securityAndAnalysis,
+    });
+  }
+
+  /**
+   * `PATCH /repos/{o}/{r}` setting `security_and_analysis.code_security`
+   * to `enabled`. Returns the raw response so the caller decides what a
+   * 422 means.
+   */
+  async enableCodeSecurity(owner: string, repo: string): Promise<Response> {
+    return this.patchRepo(owner, repo, {
+      security_and_analysis: { code_security: { status: "enabled" } },
     });
   }
 

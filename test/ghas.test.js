@@ -6,7 +6,7 @@ const OWNER = "TheVoskamps";
 const REPO = "example";
 
 // A minimal fake of RepoSettingsClient — convergeGhasSettings only calls
-// readSettings plus the six write methods.
+// readSettings plus the seven write methods.
 function fakeClient({ current, writeStatuses = {} }, calls = []) {
   const status = (name) => writeStatuses[name] ?? 200;
   const response = (name) => ({ ok: status(name) < 400, status: status(name) });
@@ -23,6 +23,10 @@ function fakeClient({ current, writeStatuses = {} }, calls = []) {
     enablePrivateVulnerabilityReporting: async () => {
       calls.push("private-vulnerability-reporting");
       return response("private-vulnerability-reporting");
+    },
+    enableCodeSecurity: async () => {
+      calls.push("code-security");
+      return response("code-security");
     },
     patchSecurityAndAnalysis: async (owner, repo, patch) => {
       calls.push({ patchSecurityAndAnalysis: patch });
@@ -42,7 +46,9 @@ function fakeClient({ current, writeStatuses = {} }, calls = []) {
 function fullyConverged() {
   return {
     visibility: "public",
+    private: false,
     privateVulnerabilityReportingEnabled: true,
+    codeSecurity: undefined,
     vulnerabilityAlertsEnabled: true,
     automatedSecurityFixesEnabled: true,
     secretScanning: "enabled",
@@ -58,7 +64,9 @@ function fullyConverged() {
 function nothingConverged() {
   return {
     visibility: "public",
+    private: false,
     privateVulnerabilityReportingEnabled: false,
+    codeSecurity: undefined,
     vulnerabilityAlertsEnabled: false,
     automatedSecurityFixesEnabled: false,
     secretScanning: undefined,
@@ -295,6 +303,7 @@ for (const visibility of ["private", "internal"]) {
     const current = {
       ...fullyConverged(),
       visibility,
+      private: true,
       privateVulnerabilityReportingEnabled: undefined,
     };
     const result = await convergeGhasSettings(fakeClient({ current }, calls), OWNER, REPO, false);
@@ -304,3 +313,138 @@ for (const visibility of ["private", "internal"]) {
     assert.equal(result.noop, true);
   });
 }
+
+function codeSecurityResult(result) {
+  return result.results.find((r) => r.setting === "code-security");
+}
+
+function privateRepo(codeSecurity) {
+  return {
+    ...fullyConverged(),
+    visibility: "private",
+    private: true,
+    privateVulnerabilityReportingEnabled: undefined,
+    codeSecurity,
+  };
+}
+
+test("enable on a private repo with Code Security disabled PATCHes it and reports changed; a repeat on the enabled state is already-converged", async () => {
+  const calls = [];
+  const first = await convergeGhasSettings(
+    fakeClient({ current: privateRepo("disabled") }, calls),
+    OWNER,
+    REPO,
+    false,
+    "enable",
+  );
+  assert.ok(calls.includes("code-security"));
+  assert.equal(codeSecurityResult(first).outcome, "changed");
+  assert.equal(first.privateRepo, true);
+  assert.equal(first.codeSecurityEnabled, true);
+
+  const repeatCalls = [];
+  const repeat = await convergeGhasSettings(
+    fakeClient({ current: privateRepo("enabled") }, repeatCalls),
+    OWNER,
+    REPO,
+    false,
+    "enable",
+  );
+  assert.ok(!repeatCalls.includes("code-security"));
+  assert.equal(codeSecurityResult(repeat).outcome, "already-converged");
+  assert.equal(repeat.noop, true);
+});
+
+test("enable on a private repo whose read carries no Code Security status sends the same PATCH", async () => {
+  const calls = [];
+  const result = await convergeGhasSettings(
+    fakeClient({ current: privateRepo(undefined) }, calls),
+    OWNER,
+    REPO,
+    false,
+    "enable",
+  );
+  assert.ok(calls.includes("code-security"));
+  assert.equal(codeSecurityResult(result).outcome, "changed");
+});
+
+test("a dry run under enable reports code-security changed and sends no PATCH", async () => {
+  const calls = [];
+  const result = await convergeGhasSettings(
+    fakeClient({ current: privateRepo("disabled") }, calls),
+    OWNER,
+    REPO,
+    true,
+    "enable",
+  );
+  assert.deepEqual(calls, []);
+  assert.equal(codeSecurityResult(result).outcome, "changed");
+  // Nothing was written, so default setup must not expect Code Security on.
+  assert.equal(result.codeSecurityEnabled, false);
+});
+
+test("a 422 enabling Code Security reports code-security failed with the status, without throwing", async () => {
+  const calls = [];
+  const result = await convergeGhasSettings(
+    fakeClient(
+      { current: privateRepo("disabled"), writeStatuses: { "code-security": 422 } },
+      calls,
+    ),
+    OWNER,
+    REPO,
+    false,
+    "enable",
+  );
+  assert.equal(codeSecurityResult(result).outcome, "failed");
+  assert.match(codeSecurityResult(result).reason, /422/);
+  assert.equal(result.noop, false);
+  assert.equal(result.codeSecurityEnabled, false);
+  // The repo's other settings still converge.
+  assert.ok(calls.includes("push-protection-bypass"));
+});
+
+test("any other non-ok status enabling Code Security throws", async () => {
+  const client = fakeClient({
+    current: privateRepo("disabled"),
+    writeStatuses: { "code-security": 500 },
+  });
+  await assert.rejects(
+    () => convergeGhasSettings(client, OWNER, REPO, false, "enable"),
+    /code-security: 500/,
+  );
+});
+
+test("leave-as-is on a private repo writes no Code Security and reports it skipped with the property as reason", async () => {
+  const calls = [];
+  const result = await convergeGhasSettings(
+    fakeClient({ current: privateRepo("disabled") }, calls),
+    OWNER,
+    REPO,
+    false,
+    "leave-as-is",
+  );
+  assert.ok(!calls.includes("code-security"));
+  assert.equal(codeSecurityResult(result).outcome, "skipped");
+  assert.equal(
+    codeSecurityResult(result).reason,
+    "gh-repo-config-private-code-security is leave-as-is",
+  );
+  assert.equal(result.noop, true);
+});
+
+test("a public repo neither writes nor reports Code Security, whatever the property holds", async () => {
+  for (const privateCodeSecurity of ["enable", "leave-as-is"]) {
+    const calls = [];
+    const current = { ...fullyConverged(), codeSecurity: "disabled" };
+    const result = await convergeGhasSettings(
+      fakeClient({ current }, calls),
+      OWNER,
+      REPO,
+      false,
+      privateCodeSecurity,
+    );
+    assert.ok(!calls.includes("code-security"));
+    assert.equal(codeSecurityResult(result), undefined);
+    assert.equal(result.privateRepo, false);
+  }
+});

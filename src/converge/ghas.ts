@@ -9,27 +9,48 @@
  * reported on its own. A failed setting (report-and-skip on a 422
  * entitlement error, or report-and-continue on some other non-ok
  * response) does not stop the remaining settings for that repo — this
- * mirrors issue #15's "Constraints / decisions" section. Only an
+ * mirrors issue #15's "Constraints / decisions" section. A 422 enabling
+ * Code Security is the exception to report-and-skip: it reports the
+ * setting `failed`, which the sweep records as the repo's failure. Only an
  * *unexpected* error (a thrown network/parse error, or an unexpected
  * non-ok/non-422 status from a write) propagates, so the sweep's
  * per-repo try/catch can record that repo as `failed`.
  */
+import { PROPERTY_NAMES } from "../github/properties.js";
 import type { RepoSettingsClient } from "../github/settings.js";
 
-/** One setting's outcome for a single repo. */
-export type SettingOutcome = "changed" | "already-converged" | "skipped";
+/**
+ * One setting's outcome for a single repo. `failed` is a write GitHub
+ * rejected that the sweep records as the repo's failure without
+ * throwing, so the repo's other settings still converge.
+ */
+export type SettingOutcome = "changed" | "already-converged" | "skipped" | "failed";
 
 /** Per-setting result, keyed by a short human-readable name. */
 export interface SettingResult {
   readonly setting: string;
   readonly outcome: SettingOutcome;
-  /** Why it was skipped (entitlement 422, unavailable endpoint, etc). */
+  /** Why it was skipped (entitlement 422, unavailable endpoint, etc) or failed. */
   readonly reason?: string;
 }
+
+/**
+ * A repo's resolved `gh-repo-config-private-code-security` value: whether
+ * the sweep enables Code Security on it when it is private.
+ */
+export type PrivateCodeSecurity = "enable" | "leave-as-is";
 
 /** Full result of converging one repo's GHAS + merge-button settings. */
 export interface GhasConvergeResult {
   readonly results: readonly SettingResult[];
+  /** The repo object's `private` flag, `true` for an internal repo too. */
+  readonly privateRepo: boolean;
+  /**
+   * `true` when the repo's property is `enable` and Code Security is on:
+   * already, or turned on by this run. `false` under a dry run that would
+   * turn it on, since nothing was written.
+   */
+  readonly codeSecurityEnabled: boolean;
   /**
    * `true` when every setting was already-converged — i.e. no
    * drift-correcting write was needed. The push-protection-bypass
@@ -39,7 +60,7 @@ export interface GhasConvergeResult {
    * pass and always reports `changed` on success — its own outcome
    * does not gate `noop`. Neither does private vulnerability reporting's
    * `skipped` on a repo that is not public, where GitHub does not offer
-   * it.
+   * it, nor Code Security's `skipped` under `leave-as-is`.
    */
   readonly noop: boolean;
 }
@@ -51,6 +72,7 @@ const SETTING_NAMES = {
   secretScanningPushProtection: "secret-scanning-push-protection",
   pushProtectionBypass: "push-protection-delegated-bypass",
   privateVulnerabilityReporting: "private-vulnerability-reporting",
+  codeSecurity: "code-security",
   mergeButton: "merge-button-settings",
 } as const;
 
@@ -62,17 +84,22 @@ const SETTING_NAMES = {
  * @param owner the target repo's owner (org/user).
  * @param repo the target repo's name (without owner).
  * @param dryRun when `true`, decide and report diffs without writing.
+ * @param privateCodeSecurity the repo's resolved
+ *   `gh-repo-config-private-code-security`; consulted on a private repo
+ *   only.
  */
 export async function convergeGhasSettings(
   client: RepoSettingsClient,
   owner: string,
   repo: string,
   dryRun: boolean,
+  privateCodeSecurity: PrivateCodeSecurity = "leave-as-is",
 ): Promise<GhasConvergeResult> {
   const current = await client.readSettings(owner, repo);
   const results: SettingResult[] = [];
-  // Results that report a setting the repo cannot carry rather than
-  // drift, so they never make a converged repo's `noop` false.
+  // Results that report a setting the repo cannot carry, or the sweep is
+  // told to leave, rather than drift, so they never make a converged
+  // repo's `noop` false.
   const noopExempt = new Set<SettingResult>();
 
   // Dependabot alerts.
@@ -116,6 +143,39 @@ export async function convergeGhasSettings(
   } else {
     const res = await client.enablePrivateVulnerabilityReporting(owner, repo);
     results.push(outcomeFromResponse(SETTING_NAMES.privateVulnerabilityReporting, res));
+  }
+
+  // Code Security — converged on a private repo only, where it is billed
+  // per active committer, so each repo's property value decides. A public
+  // repo gets no result for it.
+  if (current.private) {
+    if (privateCodeSecurity !== "enable") {
+      const skip: SettingResult = {
+        setting: SETTING_NAMES.codeSecurity,
+        outcome: "skipped",
+        reason: `${PROPERTY_NAMES.privateCodeSecurity} is leave-as-is`,
+      };
+      results.push(skip);
+      noopExempt.add(skip);
+    } else if (current.codeSecurity === "enabled") {
+      results.push({ setting: SETTING_NAMES.codeSecurity, outcome: "already-converged" });
+    } else if (dryRun) {
+      results.push({ setting: SETTING_NAMES.codeSecurity, outcome: "changed" });
+    } else {
+      const res = await client.enableCodeSecurity(owner, repo);
+      if (res.status === 422) {
+        // Unlike the entitlement 422 on the other settings, this is a
+        // failure: the repo's property asks for Code Security, and
+        // without it default setup cannot converge.
+        results.push({
+          setting: SETTING_NAMES.codeSecurity,
+          outcome: "failed",
+          reason: `enabling Code Security was rejected (${res.status})`,
+        });
+      } else {
+        results.push(outcomeFromResponse(SETTING_NAMES.codeSecurity, res));
+      }
+    }
   }
 
   // Secret scanning + push protection — PATCH only the sub-keys that
@@ -234,8 +294,14 @@ export async function convergeGhasSettings(
   const noopEligible = results.filter(
     (r) => r.setting !== SETTING_NAMES.pushProtectionBypass && !noopExempt.has(r),
   );
+  const codeSecurityOutcome = results.find(
+    (r) => r.setting === SETTING_NAMES.codeSecurity,
+  )?.outcome;
   return {
     results,
+    privateRepo: current.private,
+    codeSecurityEnabled:
+      codeSecurityOutcome === "already-converged" || (codeSecurityOutcome === "changed" && !dryRun),
     noop: noopEligible.every((r) => r.outcome === "already-converged"),
   };
 }

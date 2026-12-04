@@ -46,16 +46,22 @@ export type DefaultSetupOutcome =
   /** Already `not-configured` — no write needed. */
   | "already-converged"
   /** Feature/plan unavailable (403/404) — reported, not an error. */
-  | "skipped";
+  | "skipped"
+  /**
+   * The read returned 403 on a private repo whose Code Security is set to
+   * `enable` — the sweep records the repo as failed and leaves it
+   * unstamped.
+   */
+  | "failed";
 
 /** Full result of converging one repo's CodeQL default-setup state. */
 export interface DefaultSetupConvergeResult {
   readonly outcome: DefaultSetupOutcome;
-  /** Why it was skipped (unavailability), or the prior state on change. */
+  /** Why it was skipped (unavailability) or failed, or the prior state on change. */
   readonly reason?: string;
   /**
    * The `/language:*` categories whose configurations were deleted, or in
-   * a dry run would be. Empty when the outcome is `skipped`.
+   * a dry run would be. Empty when the outcome is `skipped` or `failed`.
    */
   readonly staleConfigurationsDeleted: readonly string[];
   /** Why the stale-configuration deletion did not run, or stopped. */
@@ -81,14 +87,25 @@ export interface StaleConfigurationsResult {
  * @param owner the target repo's owner (org/user).
  * @param repo the target repo's name (without owner).
  * @param dryRun when `true`, decide and report the diff without writing.
+ * @param codeSecurityEnabled `true` on a private repo whose Code Security
+ *   is set to `enable` and is on, where a 403 on the read is a `failed`
+ *   outcome rather than a skip.
  */
 export async function convergeDefaultSetup(
   client: CodeScanningClient,
   owner: string,
   repo: string,
   dryRun: boolean,
+  codeSecurityEnabled = false,
 ): Promise<DefaultSetupConvergeResult> {
   const read = await client.readDefaultSetup(owner, repo);
+  if (read.kind === "unavailable" && read.status === 403 && codeSecurityEnabled) {
+    return {
+      outcome: "failed",
+      reason: "code scanning unavailable (403) with Code Security set to enable",
+      staleConfigurationsDeleted: [],
+    };
+  }
   if (read.kind === "unavailable") {
     return {
       outcome: "skipped",

@@ -18,7 +18,7 @@
  *   `PATCH /orgs/{org}/properties/values`.
  */
 
-/** Names of the selection/stamp custom properties, in one place. */
+/** Names of the org custom properties the sweep reads, in one place. */
 export const PROPERTY_NAMES = {
   /**
    * Selection, at both levels: a repo's own `opt-in`/`opt-out`/unset
@@ -28,6 +28,13 @@ export const PROPERTY_NAMES = {
   mode: "gh-repo-config-mode",
   /** Per-repo applied-release stamp. */
   version: "gh-repo-config-version",
+  /**
+   * Whether the sweep enables Code Security on a private repo, at both
+   * levels like {@link PROPERTY_NAMES.mode}: a repo's own `enable` or
+   * `leave-as-is`, and the schema `default_value` an unset repo falls
+   * back to. The converger reads it and never writes it.
+   */
+  privateCodeSecurity: "gh-repo-config-private-code-security",
 } as const;
 
 /** GitHub's batch-write cap for `PATCH /orgs/{org}/properties/values`. */
@@ -62,7 +69,7 @@ export class PartialStampError extends Error {
   }
 }
 
-/** The selection/stamp property values resolved for one repo. */
+/** The property values resolved for one repo. */
 export interface RepoPropertyValues {
   /** Repo name (without owner), as returned by the values endpoint. */
   readonly repo: string;
@@ -70,6 +77,8 @@ export interface RepoPropertyValues {
   readonly mode: string | undefined;
   /** `gh-repo-config-version`, or `undefined` when unset. */
   readonly version: string | undefined;
+  /** `gh-repo-config-private-code-security`, or `undefined` when unset. */
+  readonly privateCodeSecurity: string | undefined;
 }
 
 /**
@@ -134,9 +143,10 @@ export interface OrgPropertiesClientOptions {
 /**
  * Reads and writes the org custom properties that drive the sweep.
  *
- * The read path collapses the API's per-property array into the two
- * per-repo values the control plane cares about (`mode`, `version`); the
- * fallback default is read separately from the `mode` property's schema.
+ * The read path collapses the API's per-property array into the per-repo
+ * values the control plane cares about (`mode`, `version`,
+ * `privateCodeSecurity`); each fallback default is read separately from
+ * its property's schema.
  */
 export class OrgPropertiesClient {
   private readonly org: string;
@@ -177,15 +187,27 @@ export class OrgPropertiesClient {
    * `describeDefaultModeProvenanceFailure`).
    */
   async readDefaultMode(): Promise<DefaultModeRead> {
-    const url = `${this.apiBase}/orgs/${this.org}/properties/schema/${PROPERTY_NAMES.mode}`;
+    return this.readSchemaDefault(PROPERTY_NAMES.mode);
+  }
+
+  /**
+   * Read the `gh-repo-config-private-code-security` schema's
+   * `default_value`, in the same shape {@link readDefaultMode} returns.
+   * Both no-value arms fail the run loudly (see
+   * `describePrivateCodeSecurityProvenanceFailure`).
+   */
+  async readPrivateCodeSecurityDefault(): Promise<DefaultModeRead> {
+    return this.readSchemaDefault(PROPERTY_NAMES.privateCodeSecurity);
+  }
+
+  private async readSchemaDefault(name: string): Promise<DefaultModeRead> {
+    const url = `${this.apiBase}/orgs/${this.org}/properties/schema/${name}`;
     const res = await this.doFetch(url, { headers: this.headers() });
     if (res.status === 404) {
       return { provenance: "not-defined" };
     }
     if (!res.ok) {
-      throw new Error(
-        `Failed to read ${PROPERTY_NAMES.mode} schema: ${res.status} ${res.statusText}`,
-      );
+      throw new Error(`Failed to read ${name} schema: ${res.status} ${res.statusText}`);
     }
     const body = (await res.json()) as { default_value?: string | null };
     const raw = body.default_value;
@@ -235,6 +257,7 @@ export class OrgPropertiesClient {
       repo: raw.repository_name,
       mode: find(PROPERTY_NAMES.mode),
       version: find(PROPERTY_NAMES.version),
+      privateCodeSecurity: find(PROPERTY_NAMES.privateCodeSecurity),
     };
   }
 

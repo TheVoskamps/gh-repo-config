@@ -3,7 +3,10 @@ import assert from "node:assert/strict";
 import {
   runSweep,
   runSweepFromEnv,
+  convergeGhasSettings,
+  convergeDefaultSetup,
   describeDefaultModeProvenanceFailure,
+  describePrivateCodeSecurityProvenanceFailure,
   PartialStampError,
   CURRENT_VERSION,
   isBehind,
@@ -13,15 +16,18 @@ import {
 } from "../dist/index.js";
 
 // A minimal fake of OrgPropertiesClient — runSweep only calls
-// readDefaultMode, readAllRepoValues, and stampVersion.
-// `defaultMode` is the raw property value the org carries; tests that care
-// about provenance (issue #67) pass `defaultModeRead` instead, which is the
-// full discriminated union readDefaultMode returns.
-function fakeClient({ defaultMode, defaultModeRead, repos, stampVersionImpl }) {
+// readDefaultMode, readPrivateCodeSecurityDefault, readAllRepoValues, and
+// stampVersion. `defaultMode` is the raw property value the org carries;
+// tests that care about provenance (issue #67) pass `defaultModeRead`
+// instead, which is the full discriminated union readDefaultMode returns.
+// `codeSecurityRead` is readPrivateCodeSecurityDefault's result.
+function fakeClient({ defaultMode, defaultModeRead, codeSecurityRead, repos, stampVersionImpl }) {
   const stamped = [];
   return {
     stamped,
     readDefaultMode: async () => defaultModeRead ?? { provenance: "set", raw: defaultMode },
+    readPrivateCodeSecurityDefault: async () =>
+      codeSecurityRead ?? { provenance: "set", raw: "leave-as-is" },
     readAllRepoValues: async () => repos,
     stampVersion:
       stampVersionImpl ??
@@ -364,7 +370,7 @@ test("runSweepFromEnv drives runSweep against the real CURRENT_VERSION", async (
   const calls = [];
   global.fetch = async (url, init = {}) => {
     const method = init.method ?? "GET";
-    calls.push({ url, method });
+    calls.push({ url, method, body: init.body });
     if (url.includes("/properties/schema/")) {
       return {
         ok: true,
@@ -657,6 +663,24 @@ test("runSweepFromEnv drives runSweep against the real CURRENT_VERSION", async (
     assert.deepEqual(report.failed, []);
     assert.equal(report.skippedCurrent, 1); // fixture-current, already at CURRENT_VERSION
     assert.ok(calls.some((c) => c.method === "PATCH"));
+    // The only org-level property write is the version stamp: no schema
+    // write, and no value write of any other property.
+    const propertyWrites = calls.filter(
+      (c) => c.url.includes("/properties/") && c.method !== "GET",
+    );
+    assert.ok(propertyWrites.length > 0);
+    for (const write of propertyWrites) {
+      assert.ok(write.url.includes("/properties/values"));
+      assert.deepEqual(
+        JSON.parse(write.body).properties.map((p) => p.property_name),
+        ["gh-repo-config-version"],
+      );
+    }
+    // Both schema defaults are read.
+    assert.ok(calls.some((c) => c.url.endsWith("/properties/schema/gh-repo-config-mode")));
+    assert.ok(
+      calls.some((c) => c.url.endsWith("/properties/schema/gh-repo-config-private-code-security")),
+    );
     // The PR-automation preflight and the ruleset bypass actors share
     // one installations read.
     assert.equal(calls.filter((c) => c.url.includes("/installations")).length, 1);
@@ -1345,6 +1369,223 @@ test("both no-value provenances produce the CLI's non-zero-exit line", async () 
     // exit status, not semantics.
     assert.equal(report.results.length, 1);
   }
+});
+
+// Code Security on private repos: the sweep resolves each repo's
+// `gh-repo-config-private-code-security`, the real GHAS step enables Code
+// Security under `enable`, and the real default-setup step that runs
+// after it sees the result. One repo's GitHub state is shared by both
+// fake clients: default setup reads 403 until Code Security is on.
+async function codeSecuritySweep({
+  own,
+  codeSecurityRead,
+  isPrivate = true,
+  enableStatus = 200,
+  enableTakes = true,
+  dryRun = false,
+}) {
+  const state = { codeSecurity: false, defaultSetup: "configured" };
+  const writes = [];
+  const settingsClient = {
+    readSettings: async () => ({
+      visibility: isPrivate ? "private" : "public",
+      private: isPrivate,
+      privateVulnerabilityReportingEnabled: isPrivate ? undefined : true,
+      codeSecurity: state.codeSecurity ? "enabled" : "disabled",
+      vulnerabilityAlertsEnabled: true,
+      automatedSecurityFixesEnabled: true,
+      secretScanning: "enabled",
+      secretScanningPushProtection: "enabled",
+      allowMergeCommit: true,
+      allowSquashMerge: false,
+      allowRebaseMerge: false,
+      allowAutoMerge: true,
+      deleteBranchOnMerge: true,
+    }),
+    enableSecretScanningDelegatedBypass: async () => ({ ok: true, status: 200 }),
+    enableCodeSecurity: async () => {
+      writes.push("code-security");
+      const ok = enableStatus < 400;
+      if (ok && enableTakes) state.codeSecurity = true;
+      return { ok, status: enableStatus, statusText: String(enableStatus) };
+    },
+  };
+  const codeScanningClient = {
+    readDefaultSetup: async () =>
+      state.codeSecurity
+        ? { kind: "read", status: { state: state.defaultSetup, languages: [] } }
+        : { kind: "unavailable", status: 403 },
+    setDefaultSetupNotConfigured: async () => {
+      writes.push("default-setup");
+      state.defaultSetup = "not-configured";
+      return { ok: true, status: 200 };
+    },
+    readDefaultBranchFile: async () => ({ content: undefined, branch: "main" }),
+  };
+  const client = fakeClient({
+    defaultMode: "opt-in",
+    codeSecurityRead,
+    repos: [{ repo: "fixture-repo", mode: undefined, version: "0.1.0", privateCodeSecurity: own }],
+  });
+  const report = await runSweep(client, "TheVoskamps", V, {
+    log: () => {},
+    dryRun,
+    convergeGhas: (repo, privateCodeSecurity) =>
+      convergeGhasSettings(settingsClient, "TheVoskamps", repo, dryRun, privateCodeSecurity),
+    convergeDefaultSetup: (repo, codeSecurityEnabled) =>
+      convergeDefaultSetup(codeScanningClient, "TheVoskamps", repo, dryRun, codeSecurityEnabled),
+  });
+  const codeSecurity = report.ghasResults[0]?.result.results.find(
+    (r) => r.setting === "code-security",
+  );
+  return { report, writes, client, codeSecurity, defaultSetup: report.defaultSetupResults[0] };
+}
+
+test("enable on a private repo turns Code Security on, then default setup converges to not-configured in the same sweep", async () => {
+  const { report, writes, codeSecurity, defaultSetup } = await codeSecuritySweep({
+    own: "enable",
+  });
+  assert.equal(codeSecurity.outcome, "changed");
+  assert.deepEqual(writes, ["code-security", "default-setup"]);
+  assert.equal(defaultSetup.result.outcome, "changed");
+  assert.deepEqual(report.failed, []);
+  assert.deepEqual(report.stamped, ["fixture-repo"]);
+});
+
+test("a dry run under enable reports code-security changed, writes nothing, and does not fail the repo", async () => {
+  const { report, writes, codeSecurity, defaultSetup } = await codeSecuritySweep({
+    own: "enable",
+    dryRun: true,
+  });
+  assert.equal(codeSecurity.outcome, "changed");
+  assert.deepEqual(writes, []);
+  assert.equal(defaultSetup.result.outcome, "skipped");
+  assert.deepEqual(report.failed, []);
+});
+
+test("a 422 enabling Code Security records the repo failed with the status, without throwing, and leaves it unstamped", async () => {
+  const { report, client, codeSecurity } = await codeSecuritySweep({
+    own: "enable",
+    enableStatus: 422,
+  });
+  assert.equal(codeSecurity.outcome, "failed");
+  assert.deepEqual(report.failed, ["fixture-repo"]);
+  assert.match(report.results[0].reason, /code-security failed: .*422/);
+  assert.deepEqual(report.stamped, []);
+  assert.deepEqual(client.stamped, []);
+});
+
+test("a non-422 error enabling Code Security throws out of the GHAS step and fails the repo", async () => {
+  const { report } = await codeSecuritySweep({ own: "enable", enableStatus: 500 });
+  assert.deepEqual(report.failed, ["fixture-repo"]);
+  assert.match(report.results[0].reason, /GHAS settings convergence failed: .*code-security: 500/);
+});
+
+test("enable with a default-setup read still returning 403 records the repo failed and leaves it unstamped", async () => {
+  const { report, defaultSetup } = await codeSecuritySweep({
+    own: "enable",
+    enableTakes: false,
+  });
+  assert.equal(defaultSetup.result.outcome, "failed");
+  assert.deepEqual(report.failed, ["fixture-repo"]);
+  assert.equal(
+    report.results[0].reason,
+    "code scanning unavailable (403) with Code Security set to enable",
+  );
+  assert.deepEqual(report.stamped, []);
+});
+
+test("leave-as-is on a private repo writes no Code Security, skips a default-setup 403, and stamps the repo", async () => {
+  const { report, writes, codeSecurity, defaultSetup } = await codeSecuritySweep({
+    own: "leave-as-is",
+  });
+  assert.deepEqual(writes, []);
+  assert.equal(codeSecurity.outcome, "skipped");
+  assert.equal(codeSecurity.reason, "gh-repo-config-private-code-security is leave-as-is");
+  assert.equal(defaultSetup.result.outcome, "skipped");
+  assert.deepEqual(report.failed, []);
+  assert.deepEqual(report.stamped, ["fixture-repo"]);
+});
+
+test("a public repo gets no Code Security convergence, whatever the property holds", async () => {
+  for (const own of ["enable", "leave-as-is", undefined]) {
+    const { report, writes, codeSecurity } = await codeSecuritySweep({
+      own,
+      isPrivate: false,
+      codeSecurityRead: { provenance: "set", raw: "enable" },
+    });
+    assert.deepEqual(writes, []);
+    assert.equal(codeSecurity, undefined);
+    assert.deepEqual(report.stamped, ["fixture-repo"]);
+  }
+});
+
+test("a repo's own value overrides the schema default, and a repo with none takes the default", async () => {
+  const overridden = await codeSecuritySweep({
+    own: "leave-as-is",
+    codeSecurityRead: { provenance: "set", raw: "enable" },
+  });
+  assert.equal(overridden.codeSecurity.outcome, "skipped");
+
+  const inherited = await codeSecuritySweep({
+    own: undefined,
+    codeSecurityRead: { provenance: "set", raw: "enable" },
+  });
+  assert.equal(inherited.codeSecurity.outcome, "changed");
+  assert.deepEqual(inherited.report.stamped, ["fixture-repo"]);
+
+  const overriddenToEnable = await codeSecuritySweep({
+    own: "enable",
+    codeSecurityRead: { provenance: "set", raw: "leave-as-is" },
+  });
+  assert.equal(overriddenToEnable.codeSecurity.outcome, "changed");
+});
+
+for (const codeSecurityRead of [
+  { provenance: "not-defined" },
+  { provenance: "defined-no-value" },
+]) {
+  test(`with the Code Security property ${codeSecurityRead.provenance}, a private repo with no own value is left as is and unstamped, and the CLI line names the property and org`, async () => {
+    const { report, writes, codeSecurity } = await codeSecuritySweep({
+      own: undefined,
+      codeSecurityRead,
+    });
+    assert.deepEqual(writes, []);
+    assert.equal(codeSecurity.outcome, "skipped");
+    assert.deepEqual(report.failed, []);
+    assert.deepEqual(report.stamped, []);
+    assert.deepEqual(report.codeSecurityUnstamped, ["fixture-repo"]);
+    assert.equal(report.privateCodeSecurityProvenance, codeSecurityRead.provenance);
+    const failure = describePrivateCodeSecurityProvenanceFailure(report);
+    assert.match(failure, /gh-repo-config-private-code-security/);
+    assert.match(failure, /TheVoskamps/);
+    assert.match(failure, /fixture-repo/);
+    assert.match(
+      failure,
+      codeSecurityRead.provenance === "not-defined" ? /is not defined/ : /no default_value/,
+    );
+  });
+}
+
+test("with the Code Security property unprovisioned, a private repo with its own value and a public repo still stamp", async () => {
+  const own = await codeSecuritySweep({
+    own: "leave-as-is",
+    codeSecurityRead: { provenance: "not-defined" },
+  });
+  assert.deepEqual(own.report.stamped, ["fixture-repo"]);
+  const publicRepo = await codeSecuritySweep({
+    own: undefined,
+    isPrivate: false,
+    codeSecurityRead: { provenance: "not-defined" },
+  });
+  assert.deepEqual(publicRepo.report.stamped, ["fixture-repo"]);
+  // The run still fails loudly either way.
+  assert.ok(describePrivateCodeSecurityProvenanceFailure(publicRepo.report));
+});
+
+test("a provisioned Code Security default produces no CLI failure line", async () => {
+  const { report } = await codeSecuritySweep({ own: undefined });
+  assert.equal(describePrivateCodeSecurityProvenanceFailure(report), undefined);
 });
 
 // Issue #92: the merge pass reserves the sweeper workflow's path for a

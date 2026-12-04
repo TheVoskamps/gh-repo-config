@@ -27,6 +27,7 @@
 import {
   CURRENT_VERSION,
   describeDefaultModeProvenanceFailure,
+  describePrivateCodeSecurityProvenanceFailure,
   describeStaleConfigurations,
   runPreflightFromEnv,
   runSweepFromEnv,
@@ -78,7 +79,8 @@ switch (command) {
         }
       }
       // GHAS / merge-button settings-convergence outcome (issue #15) —
-      // changed vs. already-converged vs. skipped-and-why, per repo.
+      // changed vs. already-converged vs. skipped-or-failed-and-why, per
+      // repo.
       for (const { repo, result } of report.ghasResults) {
         if (result.noop) {
           console.log(`  ${repo}: settings already converged`);
@@ -87,8 +89,8 @@ switch (command) {
         for (const setting of result.results) {
           if (setting.outcome === "changed") {
             console.log(`  ${repo}: ${setting.setting} changed`);
-          } else if (setting.outcome === "skipped") {
-            console.log(`  ${repo}: ${setting.setting} skipped — ${setting.reason}`);
+          } else if (setting.outcome === "skipped" || setting.outcome === "failed") {
+            console.log(`  ${repo}: ${setting.setting} ${setting.outcome} — ${setting.reason}`);
           }
         }
       }
@@ -100,7 +102,7 @@ switch (command) {
             `  ${repo}: default-setup ${result.outcome}${result.reason ? ` — ${result.reason}` : ""}`,
           );
         }
-        if (result.outcome !== "skipped") {
+        if (result.outcome !== "skipped" && result.outcome !== "failed") {
           console.log(`  ${repo}: ${describeStaleConfigurations(result, report.dryRun)}`);
         }
       }
@@ -124,15 +126,21 @@ switch (command) {
           `  ${repo}: protect-main ruleset deferred — file PR not yet merged (retry next tick)`,
         );
       }
-      // The sweep ran its full tick either way — every repo decided,
-      // converged, and stamped as usual. An unprovisioned selection
-      // default (#67, #68) only changes what is reported and what is
-      // exited with, alongside the failed-repos exit path below.
+      // The sweep ran its full tick either way — every repo decided and
+      // converged as usual. An unprovisioned selection default (#67, #68)
+      // only changes what is reported and what is exited with, alongside
+      // the failed-repos exit path below. An unprovisioned Code Security
+      // default also leaves the private repos with no value of their own
+      // unstamped.
       let failure = false;
-      const provenanceFailure = describeDefaultModeProvenanceFailure(report);
-      if (provenanceFailure) {
-        console.error(provenanceFailure);
-        failure = true;
+      for (const provenanceFailure of [
+        describeDefaultModeProvenanceFailure(report),
+        describePrivateCodeSecurityProvenanceFailure(report),
+      ]) {
+        if (provenanceFailure) {
+          console.error(provenanceFailure);
+          failure = true;
+        }
       }
       if (report.failed.length > 0) {
         console.error(

@@ -147,6 +147,49 @@ for (const visibility of ["private", "internal"]) {
   });
 }
 
+test("readSettings: reads the private flag and Code Security status from the repo object", async () => {
+  const fetch = fakeFetch([
+    { match: "/vulnerability-alerts", status: 204 },
+    { match: "/automated-security-fixes", body: { enabled: true, paused: false } },
+    {
+      match: `/repos/${OWNER}/${REPO}`,
+      body: {
+        visibility: "private",
+        private: true,
+        security_and_analysis: { code_security: { status: "disabled" } },
+      },
+    },
+  ]);
+  const client = new RepoSettingsClient({ token: "t", fetch });
+  const settings = await client.readSettings(OWNER, REPO);
+  assert.equal(settings.private, true);
+  assert.equal(settings.codeSecurity, "disabled");
+  assert.equal(fetch.calls.length, 3);
+});
+
+test("readSettings: a repo object with no code_security or private flag reads as undefined/false", async () => {
+  const fetch = fakeFetch([
+    { match: "/vulnerability-alerts", status: 204 },
+    { match: "/automated-security-fixes", body: { enabled: true, paused: false } },
+    { match: `/repos/${OWNER}/${REPO}`, body: {} },
+  ]);
+  const client = new RepoSettingsClient({ token: "t", fetch });
+  const settings = await client.readSettings(OWNER, REPO);
+  assert.equal(settings.private, false);
+  assert.equal(settings.codeSecurity, undefined);
+});
+
+test("enableCodeSecurity PATCHes code_security to enabled and returns the raw response", async () => {
+  const fetch = fakeFetch([{ match: `/repos/${OWNER}/${REPO}`, method: "PATCH", status: 422 }]);
+  const client = new RepoSettingsClient({ token: "t", fetch });
+  const res = await client.enableCodeSecurity(OWNER, REPO);
+  assert.equal(res.status, 422);
+  const call = fetch.calls.find((c) => c.method === "PATCH");
+  assert.deepEqual(call.body, {
+    security_and_analysis: { code_security: { status: "enabled" } },
+  });
+});
+
 test("enablePrivateVulnerabilityReporting issues a bare PUT and returns the raw response", async () => {
   const fetch = fakeFetch([
     { match: "/private-vulnerability-reporting", method: "PUT", status: 204 },
