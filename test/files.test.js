@@ -134,6 +134,31 @@ test("an org-supplied PR-automation identity reaches both PR-automation workflow
   assert.deepEqual(others(overridden), others(bare));
 });
 
+test("an org auto-rebase schedule reaches auto-rebase-prs.yml's cron run and nothing else", () => {
+  const REBASE = ".github/workflows/auto-rebase-prs.yml";
+  const bare = buildDesiredFiles(CTX);
+  const schedule = ["0 9 * * 1-5", "0 21 * * 1-5"];
+  const scheduled = buildDesiredFiles(CTX, { autoRebaseSchedule: schedule });
+
+  const isCron = (l) => /^\s*- cron:/.test(l);
+  const rebaseOf = (files) => files.find((f) => f.path === REBASE).content.split("\n");
+  const bareLines = rebaseOf(bare);
+  const lines = rebaseOf(scheduled);
+  assert.deepEqual(
+    lines.filter(isCron),
+    schedule.map((e) => `    - cron: "${e}"`),
+  );
+  assert.deepEqual(
+    lines.filter((l) => !isCron(l)),
+    bareLines.filter((l) => !isCron(l)),
+  );
+  assert.equal(bareLines.filter(isCron).length, 3, "the template's default entries");
+  assert.doesNotThrow(() => assertNoUnresolvedTokens(lines.join("\n"), REBASE));
+
+  const others = (files) => files.filter((f) => f.path !== REBASE);
+  assert.deepEqual(others(scheduled), others(bare));
+});
+
 test("the CodeQL config lands at the exact path the workflow's config-file: line references", () => {
   const files = buildDesiredFiles(CTX);
   const workflow = files.find((f) => f.path === ".github/workflows/codeql.yml");

@@ -5,9 +5,8 @@
  * Each org runs the sweep from its own private sweeper repo, which
  * carries this file as org-owned content the converger never converges.
  * The sweep reads its path from `GH_REPO_CONFIG_FILE` and feeds the
- * parsed values into the pipeline seams that already exist
- * (`OrgRenderOptions.namedDependabotGroups`,
- * `OrgRenderOptions.prAutomationIdentity`). The resolved identity's
+ * parsed render values into the pipeline through `OrgRenderOptions`'s
+ * fields. The resolved identity's
  * `appName` is also the slug the sweep ensures as a `protect-main`
  * bypass actor (`src/sweep.ts`), so the org's own App reaches the
  * ruleset and the rendered workflows from this one source.
@@ -78,6 +77,12 @@ export interface OrgConfig {
    */
   readonly prAutomationIdentity?: PrAutomationIdentity;
   /**
+   * The cron entries `auto-rebase-prs.yml`'s `schedule:` renders, in
+   * order, replacing the template's default entries. Each is checked for
+   * the five-field shape only, never for valid field values.
+   */
+  readonly autoRebaseSchedule?: readonly string[];
+  /**
    * A converger release tag of the form `vX.Y.Z`, leading `v` included.
    * Absent means latest. Its primary consumer is the sweeper workflow
    * (`assets/sweeper-sweep.yml`), which reads this key with `jq` and
@@ -114,6 +119,7 @@ const warnOnStderr: OrgConfigWarningSink = (warning) => {
 const KNOWN_KEYS = [
   "named-dependabot-groups",
   "pr-automation-identity",
+  "auto-rebase-schedule",
   "version-pin",
   "sweeper-update-policy",
 ] as const;
@@ -131,6 +137,12 @@ const IDENTITY_KEYS = [
 
 /** A release tag: `v` then a bare `MAJOR.MINOR.PATCH` core. */
 const VERSION_PIN_PATTERN = /^v\d+\.\d+\.\d+$/;
+
+/**
+ * A cron entry's shape: five non-whitespace fields joined by single
+ * spaces, with no leading or trailing whitespace.
+ */
+const CRON_ENTRY_PATTERN = /^\S+( \S+){4}$/;
 
 /** `owner/repo`: exactly one slash, non-empty halves, no whitespace. */
 const SWEEPER_REPO_PATTERN = /^[^/\s]+\/[^/\s]+$/;
@@ -213,6 +225,20 @@ function requireIdentityString(raw: Record<string, unknown>, key: string): strin
   return value;
 }
 
+function parseAutoRebaseSchedule(raw: unknown): string[] {
+  if (!Array.isArray(raw) || raw.length === 0) {
+    throw new Error('org config "auto-rebase-schedule": must be a non-empty array of cron strings');
+  }
+  for (const entry of raw) {
+    if (typeof entry !== "string" || !CRON_ENTRY_PATTERN.test(entry)) {
+      throw new Error(
+        `org config "auto-rebase-schedule": every entry must be five cron fields separated by single spaces, got ${JSON.stringify(entry)}`,
+      );
+    }
+  }
+  return [...(raw as string[])];
+}
+
 function parseVersionPin(raw: unknown): string {
   if (typeof raw !== "string" || !VERSION_PIN_PATTERN.test(raw)) {
     throw new Error(
@@ -265,6 +291,9 @@ export function parseOrgConfig(
       : {}),
     ...("pr-automation-identity" in parsed
       ? { prAutomationIdentity: parseIdentity(parsed["pr-automation-identity"]) }
+      : {}),
+    ...("auto-rebase-schedule" in parsed
+      ? { autoRebaseSchedule: parseAutoRebaseSchedule(parsed["auto-rebase-schedule"]) }
       : {}),
     ...("version-pin" in parsed ? { versionPin: parseVersionPin(parsed["version-pin"]) } : {}),
     sweeperUpdatePolicy:

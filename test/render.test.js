@@ -5,6 +5,7 @@ import {
   assertNoUnresolvedTokens,
   renderDependabotYml,
   renderPrAutomationTemplate,
+  renderAutoRebaseSchedule,
   DEPENDABOT_ECOSYSTEMS,
   DEFAULT_NAMED_DEPENDABOT_GROUPS,
   DEFAULT_PR_AUTOMATION_IDENTITY,
@@ -600,6 +601,56 @@ test("renderPrAutomationTemplate renders the per-repo default branch", () => {
     defaultBranch: "trunk",
   });
   assert.match(out, /branches: \[trunk\]/);
+});
+
+const cronLines = (text) => text.split("\n").filter((l) => /^\s*- cron:/.test(l));
+
+test("renderAutoRebaseSchedule replaces the template's cron run, one line per entry, in order, at the items' indent", () => {
+  const template = readAssetText("auto-rebase-prs.yml");
+  const schedule = ["0 9 * * 1-5", "60 * * * *", "*/5 0 1 1 0"];
+  const out = renderAutoRebaseSchedule(template, schedule);
+  assert.deepEqual(
+    cronLines(out),
+    schedule.map((e) => `    - cron: "${e}"`),
+  );
+  // Nothing but the cron run changed.
+  const before = template.split("\n");
+  const after = out.split("\n");
+  const first = before.findIndex((l) => /^\s*- cron:/.test(l));
+  const count = cronLines(template).length;
+  assert.deepEqual(after.slice(0, first), before.slice(0, first));
+  assert.deepEqual(after.slice(first + schedule.length), before.slice(first + count));
+});
+
+test("auto-rebase-prs.yml's default cron entries render unchanged with no schedule", () => {
+  assert.deepEqual(
+    cronLines(renderPrAutomationTemplate(readAssetText("auto-rebase-prs.yml"), CTX)),
+    [
+      '    - cron: "0 15-23 * * 1-5" # weekday window, local-day hours',
+      '    - cron: "0 0-2 * * 2-6" # same window, past the UTC date line',
+      '    - cron: "0 15 * * 0,6" # weekend, Sun (0) + Sat (6)',
+    ],
+  );
+});
+
+test("renderAutoRebaseSchedule throws on no schedule: key, on two, and on no cron item under it", () => {
+  const schedule = ["0 9 * * *"];
+  assert.throws(
+    () => renderAutoRebaseSchedule('on:\n  push:\n    - cron: "0 1 * * *"\n', schedule),
+    /exactly one schedule: key, found 0/,
+  );
+  assert.throws(
+    () =>
+      renderAutoRebaseSchedule(
+        'on:\n  schedule:\n    - cron: "0 1 * * *"\n  schedule:\n    - cron: "0 2 * * *"\n',
+        schedule,
+      ),
+    /exactly one schedule: key, found 2/,
+  );
+  assert.throws(
+    () => renderAutoRebaseSchedule("on:\n  schedule:\n    # none\n  push:\n", schedule),
+    /no - cron: item under schedule:/,
+  );
 });
 
 // Extract one ecosystem's rendered block (from its package-ecosystem

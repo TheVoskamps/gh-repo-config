@@ -8,6 +8,7 @@ import {
   readOrgConfig,
   assertVersionPinSatisfied,
   parseSweeperRepo,
+  buildDesiredFiles,
   DEFAULT_ORG_CONFIG,
   DEFAULT_SWEEPER_UPDATE_POLICY,
   SWEEPER_UPDATE_POLICIES,
@@ -150,6 +151,39 @@ test("a malformed named-dependabot-groups is a hard error naming the group", () 
     () => parseOrgConfig(JSON.stringify({ "named-dependabot-groups": { g: [7] } })),
     /"named-dependabot-groups\.g": every pattern must be a non-empty string/,
   );
+});
+
+test("auto-rebase-schedule resolves to its entries, in order, checked for shape only", () => {
+  const entries = ["0 9 * * 1-5", "30 17 * * 1-5", "60 * * * *"];
+  const config = parseOrgConfig(JSON.stringify({ "auto-rebase-schedule": entries }));
+  assert.deepEqual(config.autoRebaseSchedule, entries);
+  assert.equal(parseOrgConfig("{}").autoRebaseSchedule, undefined);
+});
+
+test("a malformed auto-rebase-schedule is a hard error naming the key", () => {
+  for (const bad of ["0 9 * * 1-5", {}, null, []]) {
+    assert.throws(
+      () => parseOrgConfig(JSON.stringify({ "auto-rebase-schedule": bad })),
+      /"auto-rebase-schedule": must be a non-empty array/,
+    );
+  }
+  for (const entry of [
+    7,
+    null,
+    ["0 9 * * 1-5"],
+    "0 9 * *",
+    "0 9 * * 1-5 2026",
+    "0  9 * * 1-5",
+    " 0 9 * * 1-5",
+    "0 9 * * 1-5 ",
+    "0\t9 * * 1-5",
+  ]) {
+    assert.throws(
+      () => parseOrgConfig(JSON.stringify({ "auto-rebase-schedule": ["0 15 * * *", entry] })),
+      /"auto-rebase-schedule": every entry must be five cron fields/,
+      JSON.stringify(entry),
+    );
+  }
 });
 
 test("a partial pr-automation-identity is a hard error naming the missing sub-key", () => {
@@ -463,6 +497,13 @@ test("no config file and no sweeper repo: the sweep behaves exactly as before", 
   assert.deepEqual(bypassAppIds(api.rulesetBodies[0]), [3835765, 4319606]);
   assert.match(api.written(".github/dependabot.yml"), /codeql-action/);
   assert.match(api.written(".github/workflows/auto-rebase-prs.yml"), /AUTOMERGE_APP_CLIENT_ID/);
+  assert.equal(
+    api.written(".github/workflows/auto-rebase-prs.yml"),
+    buildDesiredFiles({ org: ORG, repo: REPO, defaultBranch: "main" }).find(
+      (f) => f.path === ".github/workflows/auto-rebase-prs.yml",
+    ).content,
+    "no schedule option reaches the render",
+  );
 });
 
 test("a populated config file reaches every consumer", async () => {
@@ -471,6 +512,7 @@ test("a populated config file reaches every consumer", async () => {
     JSON.stringify({
       "named-dependabot-groups": { "acme-sdk": ["@acme/*"] },
       "pr-automation-identity": IDENTITY_JSON,
+      "auto-rebase-schedule": ["0 9 * * 1-5", "0 21 * * 1-5"],
       "version-pin": `v${CURRENT_VERSION}`,
       "sweeper-update-policy": "off",
     }),
@@ -505,6 +547,11 @@ test("a populated config file reaches every consumer", async () => {
   assert.ok(
     !workflow.includes("secrets.AUTOMERGE_APP_CLIENT_ID"),
     "default secret reference replaced",
+  );
+  // ...and auto-rebase-schedule reaches its schedule: entries.
+  assert.deepEqual(
+    workflow.split("\n").filter((l) => /^\s*- cron:/.test(l)),
+    ['    - cron: "0 9 * * 1-5"', '    - cron: "0 21 * * 1-5"'],
   );
 
   // ...and the same identity's App is the protect-main bypass actor,
