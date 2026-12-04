@@ -1129,7 +1129,9 @@ done < <(discover)
 # lines fall into, each once, comma-separated, in the order non-exact,
 # unresolved catalog reference, unparseable, missing lockfile. Every
 # violation that is not one of the last three counts as non-exact. Prints
-# nothing when the output carries no `VIOLATION:` line.
+# nothing when the output carries no `VIOLATION:` line. The patterns match
+# the detail text the classifiers above print, so rewording that text
+# changes the pattern here too, or the violation is counted as non-exact.
 violation_kinds() {
   local nonexact=0 catalog=0 unparseable=0 lockfile=0 line kinds=""
   while IFS= read -r line; do
