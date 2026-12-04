@@ -248,7 +248,7 @@ jobs:
           try:
               with open("package.json") as f:
                   pm = json.load(f).get("packageManager", "")
-          except (OSError, ValueError, AttributeError):
+          except (OSError, ValueError, AttributeError, RecursionError):
               pm = ""
           print(pm if isinstance(pm, str) else "")
           ')"
@@ -271,9 +271,10 @@ jobs:
           # string or a table carrying one, the shapes setup-node reads;
           # the mise files are listed in mise's own precedence, and
           # mise.local.toml, environment files and conf.d fragments are
-          # not committed or not the default. .tool-versions pins it with
-          # a `node` or `nodejs` line. Empty means none, and `Set up Node`
-          # falls back to Node 22.
+          # not committed or not the default. .tool-versions pins it when
+          # the line setup-node reads the version from is a `node` or
+          # `nodejs` line. Empty means none, and `Set up Node` falls back
+          # to Node 22.
           node_version_file=""
           for f in .nvmrc .node-version .mise.toml mise.toml mise/config.toml .mise/config.toml \
             .config/mise.toml .config/mise/mise.toml .config/mise/config.toml .tool-versions; do
@@ -290,7 +291,10 @@ jobs:
                 grep -qE '^[^[:space:]#]' "${f}" || continue
                 ;;
               .tool-versions)
-                grep -qE '^node(js)?[[:space:]]+[^[:space:]]' "${f}" || continue
+                # setup-node takes the first line that is one token,
+                # optionally after `node` or `nodejs`, as the version.
+                grep -m1 -E '^(node(js)?[[:space:]]+)?v?[^[:space:]]+$' "${f}" \
+                  | grep -qE '^node(js)?[[:space:]]' || continue
                 ;;
               *.toml)
                 python3 -c '
