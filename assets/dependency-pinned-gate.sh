@@ -109,10 +109,11 @@
 #   - Prints a per-manifest summary; each failing manifest emits one
 #     `::error file=...::` annotation naming the kinds of violation it
 #     carries.
-#   - No manifests found => SUCCESS (exit 0).
+#   - No manifests found and no repo-shape failure => SUCCESS (exit 0).
 #
 # Exit codes:
-#   0 -- all discovered manifests are strict-pinned (or none found)
+#   0 -- all discovered manifests are strict-pinned (or none found), and
+#        the repo's shape passes
 #   1 -- at least one manifest, or the repo's shape, fails the pin check
 #   2 -- usage error
 #
@@ -208,8 +209,8 @@ fi
 
 # ---------------------------------------------------------------------
 # Per-mode classifiers. Each prints one `VIOLATION: <detail>` line per
-# non-exact declared dependency and exits non-zero when any are found;
-# a clean manifest prints nothing and exits 0.
+# violation it finds and exits non-zero when any are found; a clean
+# manifest prints nothing and exits 0.
 # ---------------------------------------------------------------------
 
 classify_npm() {
