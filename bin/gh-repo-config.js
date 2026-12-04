@@ -127,9 +127,9 @@ switch (command) {
         );
       }
       // The sweep ran its full tick either way — every repo decided and
-      // converged as usual. An unprovisioned selection default (#67, #68)
-      // only changes what is reported and what is exited with, alongside
-      // the failed-repos exit path below. An unprovisioned Code Security
+      // converged as usual. An unprovisioned selection default only
+      // changes what is reported and what is exited with, alongside the
+      // failed-repos exit path below. An unprovisioned Code Security
       // default also leaves the private repos with no value of their own
       // unstamped.
       let failure = false;
