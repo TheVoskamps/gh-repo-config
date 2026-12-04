@@ -192,9 +192,16 @@ other org can install, so every other org sets it.
   Client ID.
 - `app-private-key-secret` — the name of the org secret holding the
   App's private key.
-- `bot-slug` — the git identity the rebase sweep commits as. It may
-  carry the per-repo tokens `__GH_ORG__`, `__GH_REPO__`, and
-  `__DEFAULT_BRANCH__`.
+- `bot-slug` — the git identity the rebase sweep commits as.
+
+Each rendered workflow replaces the per-repo tokens `__GH_ORG__`,
+`__GH_REPO__`, and `__DEFAULT_BRANCH__` in every sub-key's value with
+the managed repo's own org, name, and default branch, so a `bot-slug` of
+`__GH_REPO__-auto-rebase[bot]` differs per repo. The bypass actor is
+`app-name` as written, with no token replaced. A value that could leave
+any other `__…__` run of capitals, digits, and underscores in a rendered
+workflow, such as `__MY_BOT__`, fails the tick, naming the sub-key: the
+converger reserves that shape for its own placeholders.
 
 ```json
 {
@@ -204,6 +211,26 @@ other org can install, so every other org sets it.
     "app-private-key-secret": "AUTOMERGE_APP_PRIVATE_KEY",
     "bot-slug": "acme-pr-automations[bot]"
   }
+}
+```
+
+### `auto-rebase-schedule`
+
+When the rendered `auto-rebase-prs` workflow ticks on every managed
+repo, as a non-empty array of cron strings in UTC. Each entry is five
+fields separated by single spaces, and becomes one `schedule:` entry of
+the workflow, in order, exactly as written. Absent means the default
+schedule: hourly from 15:00 UTC through 02:00 UTC the next day, Monday
+to Friday, and once at 15:00 UTC on Saturday and Sunday. When set, the
+array replaces the default entirely.
+
+Only the five-field shape is checked, never a field's value, so an entry
+that is not valid cron, such as `60 * * * *`, passes the check and lands
+in every managed repo's workflow.
+
+```json
+{
+  "auto-rebase-schedule": ["0 8-18 * * 1-5", "0 12 * * 0,6"]
 }
 ```
 
@@ -221,6 +248,74 @@ entirely; `{}` renders no named groups.
   "named-dependabot-groups": {
     "aws-cdk": ["aws-cdk", "aws-cdk-lib", "@aws-cdk/*", "constructs"],
     "codeql-action": ["github/codeql-action/*"]
+  }
+}
+```
+
+### `dependabot-ignore`
+
+Dependencies Dependabot leaves alone, such as internal packages their
+owners release and bump themselves, as a non-empty array of
+dependency-name patterns in which `*` is Dependabot's wildcard. The key
+ignores version updates, of every version, for every matching
+dependency, in every ecosystem of every managed repo. GitHub's Dependabot
+options reference marks `ignore` as applying to security updates as well
+as version updates, so an ignored dependency is documented to get no
+security update either. Absent adds no ignore entry.
+
+A grouped update bypasses Dependabot's `ignore`, so each pattern is also
+excluded from every rendered group. A repeated pattern, or a pattern
+that appears verbatim in a named group, fails the tick. The named groups
+checked are `named-dependabot-groups` when set and the converger's
+built-in groups when not, and the error names the pattern and, for a
+named-group match, the group.
+
+```json
+{
+  "dependabot-ignore": ["@acme/*", "acme-internal-sdk"]
+}
+```
+
+### `dependabot-registries`
+
+Private registries rendered into every managed repo's
+`.github/dependabot.yml`, each mapping a registry name to its Dependabot
+registry definition. A definition is a flat object that carries `type`,
+and each of its values is a non-empty string or a boolean, so a numeric
+field such as an AWS account ID is written as a string. Every value
+reaches Dependabot as written, a `${{secrets.NAME}}` reference included.
+Absent, or `{}`, renders no registry.
+
+`type` decides which ecosystems' updates use the registry, and any other
+`type` fails the tick:
+
+| `type`                | Ecosystems        |
+| --------------------- | ----------------- |
+| `cargo-registry`      | `cargo`           |
+| `composer-repository` | `composer`        |
+| `docker-registry`     | `docker`          |
+| `goproxy-server`      | `gomod`           |
+| `maven-repository`    | `gradle`, `maven` |
+| `npm-registry`        | `npm`             |
+| `python-index`        | `pip`             |
+| `rubygems-server`     | `bundler`         |
+| `terraform-registry`  | `terraform`       |
+
+Every managed repo carries every configured registry, so a registry's
+credentials must admit every managed repo: a secret it references is
+available to Dependabot in each, and the role an OIDC registry assumes
+trusts each. In a repo the credentials do not admit, Dependabot's
+updates for the ecosystems that registry reaches may fail.
+
+```json
+{
+  "dependabot-registries": {
+    "acme-npm": {
+      "type": "npm-registry",
+      "url": "https://npm.acme.example",
+      "token": "${{secrets.ACME_NPM_TOKEN}}",
+      "replaces-base": true
+    }
   }
 }
 ```
