@@ -597,10 +597,10 @@ export interface SweepOptions {
    * with {@link DefaultSetupConvergeResult.staleConfigurationsUnfinished}
    * skips stamping without marking the repo `failed`, unless
    * {@link deleteStaleConfigurations} runs for the repo again and finishes
-   * its deletion. It runs
-   * after {@link convergeGhas}, so it sees Code Security that step
-   * enabled; `codeSecurityEnabled` and `codeSecurityEnabledThisPass` are
-   * that step's {@link GhasConvergeResult.codeSecurityEnabled} and
+   * its deletion. It runs after {@link convergeGhas}, so it sees Code
+   * Security that step enabled; `codeSecurityEnabled` and
+   * `codeSecurityEnabledThisPass` are that step's
+   * {@link GhasConvergeResult.codeSecurityEnabled} and
    * {@link GhasConvergeResult.codeSecurityEnabledThisPass}, each `false`
    * when it returned nothing.
    */
@@ -621,8 +621,7 @@ export interface SweepOptions {
    * its skip reason and `unfinished` flag, or their absence, replace the
    * entry's. A thrown error marks the repo `failed` and skips stamping; an
    * `unfinished` result skips stamping without marking it `failed`.
-   * `runSweepFromEnv`
-   * wires in the real {@link deleteStaleConfigurations}.
+   * `runSweepFromEnv` wires in the real {@link deleteStaleConfigurations}.
    */
   readonly deleteStaleConfigurations?: (
     repo: string,
