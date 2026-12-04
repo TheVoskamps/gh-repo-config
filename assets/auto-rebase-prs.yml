@@ -423,11 +423,13 @@ jobs:
           if [ "${#candidates[@]}" -gt 0 ]; then
             node_version_file="$(python3 -c '
           # Prints the first candidate that pins Node, or nothing, and exits
-          # 0 whatever a candidate holds. A candidate is skipped when a file
-          # its read opens is not a regular file git tracks at mode 100644 or
-          # 100755 inside the checkout with no symlink in its path, is over
-          # CAP bytes, fails to decode as UTF-8 or parse, or would take more
-          # than HOPS `volta.extends` hops.
+          # 0 whatever a candidate holds. Whether a candidate pins Node turns
+          # on the files its own read opens alone, never on the candidates
+          # judged before it. A candidate is skipped when a file its read
+          # opens is not a regular file git tracks at mode 100644 or 100755
+          # inside the checkout with no symlink in its path, is over CAP
+          # bytes, fails to decode as UTF-8 or parse, or would take more than
+          # HOPS `volta.extends` hops.
           #
           # Every value a candidate pins is one actions/setup-node resolves,
           # by the rule `resolves` states, and a value it cannot resolve, such
@@ -622,18 +624,34 @@ jobs:
               return all(comparator(c) for part in alternatives for c in comparators(trim(part)))
 
 
+          def lts(alias):
+              # Whether setup-node reads alias as naming an LTS line: `*`, a
+              # codename, which the manifest spells in letters alone, or text
+              # the JavaScript Number function reads as a negative integer -n,
+              # the nth line below the newest. `constructor` is an inherited
+              # property of the object setup-node looks a codename up in, which
+              # it then fails on. Whether the manifest holds that line is
+              # settled at run time.
+              if alias == "*" or (re.fullmatch("[a-z]+", alias) is not None and alias != "constructor"):
+                  return True
+              number = re.fullmatch(r"-(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:e[+-]?[0-9]+)?", trim(alias))
+              return number is not None and float(number.group(0)) < 0 and float(number.group(0)).is_integer()
+
+
           def resolves(value):
               # Whether setup-node accepts value as a Node version. A nightly or
               # v8-canary value that is a version, a dash and the distribution
               # name takes the version setup-node coerces out of it, and any
-              # other such value must be a node-semver range. Any other value is
-              # accepted as an `lts/` alias (`*`, `-<n>` or a codename),
-              # `current`, `latest` or `node` when it holds no `rc`, as a version
-              # once leading `=` and `v` are stripped, or as a node-semver range.
-              # Whether a release matches the value is settled at run time. A
-              # value over 256 characters, the longest version node-semver
-              # parses, pins nothing, which bounds the time the patterns take on
-              # any value.
+              # other such value must be a node-semver range. Any other value
+              # that holds no `rc` and starts `lts/` is accepted only as the
+              # alias `lts` accepts, which setup-node reads as the text between
+              # that `lts/` and the next one, lowercased; one that holds no `rc`
+              # is also accepted as `current`, `latest` or `node`. Every other
+              # value is accepted as a version once leading `=` and `v` are
+              # stripped, or as a node-semver range. Whether a release matches
+              # the value is settled at run time. A value over 256 characters,
+              # the longest version node-semver parses, pins nothing, which
+              # bounds the time the patterns take on any value.
               if len(value) > 256:
                   return False
               for distribution in ("nightly", "v8-canary"):
@@ -645,11 +663,11 @@ jobs:
                           )
                           return found is not None and max(int(n or 0) for n in found.group(1, 2, 3)) < 2**53
                       return node_range(value)
-              if "rc" not in value and (
-                  value in ("current", "latest", "node")
-                  or re.fullmatch(r"lts/(?:\*|-[0-9]+|[a-zA-Z]+)", value) is not None
-              ):
-                  return True
+              if "rc" not in value:
+                  if value.startswith("lts/"):
+                      return lts(value.split("lts/")[1].lower())
+                  if value in ("current", "latest", "node"):
+                      return True
               return semver(re.sub("^[=v]+", "", trim(value))) or node_range(value)
 
 
@@ -749,10 +767,10 @@ jobs:
           chosen = ""
           for candidate in sys.argv[1:]:
               try:
-                  pinned = pins(candidate)
+                  pinning = pins(candidate)
               except Exception:
-                  pinned = False
-              if pinned:
+                  pinning = False
+              if pinning:
                   chosen = candidate
                   break
           print(chosen)

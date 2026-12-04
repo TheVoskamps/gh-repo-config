@@ -524,6 +524,37 @@ test("the install gate and the lockfile regen take Node from the repo's version 
     assert.equal(pick("^20.11\n"), file);
     assert.equal(pick("22-nightly\n"), file);
 
+    // An `lts/` alias is the text up to the next `lts/`, lowercased, and
+    // pins Node only as `*`, a codename or what JavaScript's Number reads
+    // as a negative integer.
+    for (const alias of [
+      "-1",
+      "-1.0",
+      "-1e0",
+      "-1.",
+      "-.1e1",
+      "-10e-1",
+      "Iron",
+      "ironlts/x",
+      "*lts/",
+    ]) {
+      assert.equal(pick(`lts/${alias}\n`), file, alias);
+    }
+    for (const alias of [
+      "",
+      "-0",
+      "-1.5",
+      "-1e400",
+      "-Infinity",
+      "-0x1",
+      "-1_0",
+      "-٣",
+      "1",
+      "constructor",
+    ]) {
+      assert.equal(pick(`lts/${alias}\n`), "", alias);
+    }
+
     // A JSON object or array is read as setup-node reads a package.json:
     // it pins Node through the first of volta.node, a node
     // devEngines.runtime entry, engines.node and volta.extends that is set.
@@ -564,6 +595,11 @@ test("the install gate and the lockfile regen take Node from the repo's version 
     assert.equal(json({ engines: { node: "ref:v20" } }), "");
     assert.equal(json({ engines: { node: "^18.17 || >=20" } }), file);
     assert.equal(json({ engines: { node: "18 - 20" } }), file);
+    // Number trims whitespace around the alias; the `*` and codename
+    // lookups do not.
+    assert.equal(json({ volta: { node: "lts/ -1 " } }), file);
+    assert.equal(json({ volta: { node: "lts/ *" } }), "");
+    assert.equal(json({ volta: { node: "lts/ iron" } }), "");
   }
 
   // volta.extends continues the read in a file relative to the one naming
@@ -674,6 +710,28 @@ test("the install gate and the lockfile regen take Node from the repo's version 
   assert.equal(
     chosenFrom({ ".config/mise/config.toml": '[tools]\nnode = "20"\n' }),
     ".config/mise/config.toml",
+  );
+
+  // A candidate's answer turns on its own content alone, whatever was
+  // skipped before it.
+  assert.equal(
+    chosenFrom({ ".nvmrc": "system\n", "mise.toml": '[tools]\nnode = "20"\n' }),
+    "mise.toml",
+  );
+  assert.equal(
+    chosenFrom({
+      ".nvmrc": "system\n",
+      ".node-version": JSON.stringify({ volta: { node: "20" } }),
+    }),
+    ".node-version",
+  );
+  assert.equal(
+    chosenFrom({
+      ".nvmrc": "system\n",
+      ".node-version": JSON.stringify({ volta: { extends: "package.json" } }),
+      "package.json": pinned,
+    }),
+    ".node-version",
   );
 
   // The regen job reads the file from the default-branch checkout:
