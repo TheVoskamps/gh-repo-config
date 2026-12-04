@@ -289,16 +289,25 @@ jobs:
             node_version_file="$(python3 -c '
           # Prints the first candidate that pins Node, or nothing, and exits
           # 0 whatever a candidate holds: a candidate that fails to read,
-          # decode as UTF-8 or parse is skipped. Lines end at LF, CRLF or a
-          # lone CR. .nvmrc and .node-version pin Node with a line that is
-          # neither blank nor a `#` comment. A mise file pins it when its
-          # `[tools] node` entry is a non-empty string, or a table whose
-          # `version` is one. .tool-versions pins it with a line that names
-          # `node` or `nodejs` and then a version.
+          # decode as UTF-8 or parse is skipped. A mise file pins Node when
+          # its `[tools] node` entry is a non-empty string, or a table whose
+          # `version` is one. .nvmrc, .node-version and .tool-versions are
+          # read as actions/setup-node reads them. NODE_VERSION is its
+          # pattern, the JavaScript `/^(?:node(js)?\s+)?v?(?<version>[^\s]+)$/m`,
+          # spelled out with WS as the JavaScript `\s` set and EOL as the
+          # JavaScript line terminators, so LF, CR, CRLF, U+2028 and U+2029
+          # each end a line. setup-node reads its version from the first line
+          # the pattern matches. .tool-versions pins Node when that line is a
+          # `node` or `nodejs` line, and .nvmrc and .node-version when it is
+          # not a `#` comment. A file with no line the pattern matches pins
+          # nothing.
           import re, sys, tomllib
 
-          LINES = re.compile(r"\r\n|\r|\n")
-          TOOL_VERSIONS_NODE = re.compile(r"node(?:js)?[ \t]+[^ \t#]")
+          WS = r"\t\n\v\f\r \xa0\U00001680\U00002000-\U0000200a\U00002028\U00002029\U0000202f\U0000205f\U00003000\U0000feff"
+          EOL = r"\n\r\U00002028\U00002029"
+          NODE_VERSION = re.compile(
+              rf"(?:^|(?<=[{EOL}]))(node(?:js)?[{WS}]+)?v?[^{WS}]+(?=[{EOL}]|\Z)"
+          )
 
 
           def version(value):
@@ -312,10 +321,12 @@ jobs:
                   tools = tomllib.loads(contents).get("tools")
                   node = tools.get("node") if isinstance(tools, dict) else None
                   return version(node.get("version")) if isinstance(node, dict) else version(node)
-              lines = LINES.split(contents)
+              first = NODE_VERSION.search(contents)
+              if first is None:
+                  return False
               if path == ".tool-versions":
-                  return any(TOOL_VERSIONS_NODE.match(line) for line in lines)
-              return any(line.strip() != "" and not line.strip().startswith("#") for line in lines)
+                  return first.group(1) is not None
+              return not first.group(0).startswith("#")
 
 
           chosen = ""
