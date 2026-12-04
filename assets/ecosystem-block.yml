@@ -17,14 +17,16 @@
 # values here.
 #
 # Multi-line block placeholders (__DIRECTORY_BLOCK__,
-# __VERSIONING_STRATEGY_BLOCK__, __COOLDOWN_BLOCK__, __IGNORE_BLOCK__)
-# each sit alone on a line at the SAME 4-space indent as the keys around
-# them. renderEcosystemBlock substitutes a value whose FIRST line has no
-# leading indent (the template's 4 spaces supply it) and whose
+# __VERSIONING_STRATEGY_BLOCK__, __COOLDOWN_BLOCK__, __IGNORE_BLOCK__,
+# __REGISTRIES_LIST_BLOCK__, __EXCLUDE_PATTERNS_BLOCK__) each sit alone
+# on a line at the SAME indent as the keys around them.
+# renderEcosystemBlock substitutes a value whose FIRST line has no
+# leading indent (the template's line supplies it) and whose
 # CONTINUATION lines carry their own absolute indentation. When a block
 # is empty for an ecosystem (e.g. __VERSIONING_STRATEGY_BLOCK__ on
-# docker/github-actions, __IGNORE_BLOCK__ on github-actions), it drops
-# the whole placeholder line so no blank/whitespace-only line remains.
+# docker/github-actions, __IGNORE_BLOCK__ on github-actions with no
+# dependabot-ignore pattern), it drops the whole placeholder line so no
+# blank/whitespace-only line remains.
 #
 # Placeholders:
 #   __ECOSYSTEM__                Dependabot package-ecosystem value, e.g.
@@ -55,9 +57,22 @@
 #                                security PRs bypass it.
 #   __IGNORE_BLOCK__             An `ignore:` entry dropping semver-major
 #                                version updates for every dependency, on
-#                                every ecosystem EXCEPT github-actions;
-#                                empty (line dropped) for github-actions.
+#                                every ecosystem EXCEPT github-actions,
+#                                then one entry with no `update-types`
+#                                per pattern in the org config's
+#                                `dependabot-ignore`, on every ecosystem;
+#                                empty (line dropped) when neither applies.
+#   __EXCLUDE_PATTERNS_BLOCK__   An `exclude-patterns:` list of every
+#                                `dependabot-ignore` pattern, on each
+#                                catch-all group; empty (line dropped)
+#                                when none is set.
 #   __DEFAULT_BRANCH__           Default branch of the target repo.
+#   __REGISTRIES_LIST_BLOCK__    A `registries:` list naming each registry
+#                                in the org config's
+#                                `dependabot-registries` whose `type`
+#                                serves this ecosystem, in the top-level
+#                                `registries:` map's order; empty (line
+#                                dropped) when none does.
 #   __NAMED_GROUPS_BLOCK__       The org's named lockstep/stack groups,
 #                                identical for every ecosystem — see the
 #                                `groups:` entries below.
@@ -96,15 +111,22 @@
 # lockstep groups above, which cover all update types including majors
 # (a lockstep family must move together on majors too); Dependabot
 # groups bypass an ecosystem-level `ignore:` for any update that is part
-# of a group. github-actions carries no `ignore:` entry, so an action's
-# major release is taken after the same 7-day cooldown as a minor or
-# patch release: an action's major is mostly a runtime move (Node.js 20
-# to 24), and skipping it leaves the pin on a deprecated runtime.
+# of a group. github-actions carries no semver-major `ignore:` entry, so
+# an action's major release is taken after the same 7-day cooldown as a
+# minor or patch release: an action's major is mostly a runtime move
+# (Node.js 20 to 24), and skipping it leaves the pin on a deprecated
+# runtime.
+#
+# Because a grouped update bypasses `ignore:`, each `dependabot-ignore`
+# pattern is also excluded from every group: the named groups carry it
+# in their own `exclude-patterns:`, and the `*-minor-and-patch` and
+# `*-security` catch-alls through __EXCLUDE_PATTERNS_BLOCK__.
 #
 # Indentation is two spaces because this block nests under `updates:`.
   - package-ecosystem: "__ECOSYSTEM__"
     __DIRECTORY_BLOCK__
     target-branch: "__DEFAULT_BRANCH__"
+    __REGISTRIES_LIST_BLOCK__
     schedule:
       interval: "__SCHEDULE_INTERVAL__"
     __VERSIONING_STRATEGY_BLOCK__
@@ -117,7 +139,9 @@
         update-types:
           - "minor"
           - "patch"
+        __EXCLUDE_PATTERNS_BLOCK__
       __ECOSYSTEM__-security:
         applies-to: security-updates
         patterns:
           - "*"
+        __EXCLUDE_PATTERNS_BLOCK__

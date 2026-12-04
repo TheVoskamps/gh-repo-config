@@ -25,6 +25,8 @@
  *   ({@link PrAutomationIdentity} — per-org, defaulting to
  *   {@link DEFAULT_PR_AUTOMATION_IDENTITY}), and `__BOT_SLUG__` (per-repo,
  *   derived from the identity's `botSlug` pattern and the repo name).
+ * - {@link renderAutoRebaseSchedule} replaces the `- cron:` items under a
+ *   workflow template's `schedule:` key with an org's own entries.
  *
  * Org-specific content is injected through {@link OrgRenderOptions}
  * (issue #87's multi-org fanout): every field is optional, and an
@@ -46,7 +48,7 @@ export interface OrgRenderOptions {
    * catch-all. Defaults to {@link DEFAULT_NAMED_DEPENDABOT_GROUPS}. An
    * empty map renders no named groups at all (the placeholder line is
    * dropped, like any other empty block); a group whose pattern list is
-   * empty makes the render throw (see {@link renderNamedGroupsBlock}).
+   * empty makes the render throw (see {@link renderGroupsWithExclude}).
    */
   readonly namedDependabotGroups?: NamedDependabotGroups;
   /**
@@ -59,6 +61,28 @@ export interface OrgRenderOptions {
    * owner — an App's owner holds its private key) must supply this.
    */
   readonly prAutomationIdentity?: PrAutomationIdentity;
+  /**
+   * The cron entries the rendered `auto-rebase-prs.yml` schedules on, in
+   * order (see {@link renderAutoRebaseSchedule}). Absent renders the
+   * template's own default entries.
+   */
+  readonly autoRebaseSchedule?: readonly string[];
+  /**
+   * The org's private Dependabot registries, rendered into the top-level
+   * `registries:` block and into the `registries:` list of every
+   * ecosystem a registry's `type` serves (see
+   * {@link DEPENDABOT_REGISTRY_ECOSYSTEMS}). Absent or empty renders
+   * neither.
+   */
+  readonly dependabotRegistries?: DependabotRegistries;
+  /**
+   * Dependency-name patterns Dependabot never updates: each renders as
+   * an `ignore:` entry with no `update-types` in every ecosystem block,
+   * and as an `exclude-patterns:` item on every group, since a grouped
+   * update bypasses an ecosystem-level `ignore:`. Checked by
+   * {@link assertDependabotIgnore}. Absent renders neither.
+   */
+  readonly dependabotIgnore?: readonly string[];
 }
 
 /**
@@ -109,8 +133,11 @@ export interface PrAutomationIdentity {
    * it is spliced in. The default, `__GH_REPO__-auto-rebase[bot]`, is
    * how the historical `<repo>-auto-rebase[bot]` per-repo derivation is
    * expressed; an org whose bot identity is fixed supplies a plain
-   * string with no token. Any other `__…__` token in it fails the
-   * rendered template's unresolved-token assertion, as it should.
+   * string with no token. `parseOrgConfig` accepts this and every other
+   * identity value only when it renders with no `__…__` run for every
+   * org name GitHub admits, which holds no `_`, and every repo and
+   * branch name that itself holds no run — the check
+   * {@link unresolvedTokenWitness} makes.
    */
   readonly botSlug: string;
 }
@@ -156,19 +183,107 @@ export interface RepoContext {
 }
 
 /**
+ * The per-repo tokens {@link renderTemplate} resolves, keyed by the
+ * {@link RepoContext} field each substitutes to, in the order it
+ * substitutes them.
+ */
+export const REPO_CONTEXT_TOKENS: Readonly<Record<keyof RepoContext, string>> = {
+  org: "__GH_ORG__",
+  repo: "__GH_REPO__",
+  defaultBranch: "__DEFAULT_BRANCH__",
+};
+
+/**
+ * An unresolved `__…__` token, as {@link assertNoUnresolvedTokens}
+ * finds it: `__` + one-or-more of `[A-Z0-9_]` + `__`. Global, for
+ * `String.prototype.match`, which resets `lastIndex` on each call.
+ */
+export const UNRESOLVED_TOKEN_PATTERN = /__[A-Z0-9_]+__/g;
+
+/**
  * Substitute the three per-repo tokens in a template string. Every
  * occurrence of each token is replaced (a template may carry a token
  * more than once, e.g. `__DEFAULT_BRANCH__` in both `on:` and a
  * comment). A template with none of the tokens renders to itself.
  */
 export function renderTemplate(template: string, ctx: RepoContext): string {
-  return template
-    .split("__GH_ORG__")
-    .join(ctx.org)
-    .split("__GH_REPO__")
-    .join(ctx.repo)
-    .split("__DEFAULT_BRANCH__")
-    .join(ctx.defaultBranch);
+  let rendered = template;
+  for (const field of ["org", "repo", "defaultBranch"] as const) {
+    rendered = rendered.split(REPO_CONTEXT_TOKENS[field]).join(ctx[field]);
+  }
+  return rendered;
+}
+
+/**
+ * Repo and branch names that each hold no unresolved-token run but can
+ * complete one with the `[A-Z0-9_]` text beside them: `-` breaks a run,
+ * `Z__Q` and `_Q__Z` close one opened before them, `Q__Z` and `Z__Q_`
+ * open one closed after them. A value renders clean for every repo and
+ * branch name holding no run exactly when it renders clean for every
+ * assignment of these.
+ */
+const ADVERSARIAL_NAMES = ["-", "Z__Q", "_Q__Z", "Q__Z", "Z__Q_"] as const;
+
+/**
+ * Org names standing for every name GitHub admits, which holds letters,
+ * digits and hyphens and never an `_`. Holding no `_`, an org name can
+ * neither open nor close a run: it breaks one, lies inside one, or
+ * completes a `__GH_REPO__` or `__DEFAULT_BRANCH__` token that the later
+ * substitutions resolve. `z` stands for every name holding a character
+ * outside `[A-Z0-9]`, and `Z` for every name of `[A-Z0-9]` alone that
+ * completes no such token. Every `_`-free piece of those two tokens is a
+ * name that can complete one, and each is tried as itself.
+ */
+const ADVERSARIAL_ORG_NAMES: readonly string[] = [
+  ...new Set([
+    "z",
+    "Z",
+    ...[REPO_CONTEXT_TOKENS.repo, REPO_CONTEXT_TOKENS.defaultBranch].flatMap((token) =>
+      token
+        .split("_")
+        .flatMap((segment) =>
+          [...segment].flatMap((_, start) =>
+            Array.from({ length: segment.length - start }, (_, i) =>
+              segment.slice(start, start + i + 1),
+            ),
+          ),
+        ),
+    ),
+  ]),
+];
+
+/**
+ * Find a {@link RepoContext} — its org a name GitHub admits, holding no
+ * `_`, and its repo and branch each holding no
+ * {@link UNRESOLVED_TOKEN_PATTERN} run — under which `value` renders an
+ * unresolved token, and the tokens it renders; `undefined` when `value`
+ * renders clean for every such context.
+ *
+ * A run the value's own text does not already hold is born only where a
+ * name meets the `[A-Z0-9_]` text beside it: text before the name that
+ * holds `__` or ends with `_`, text after it that holds `__` or starts
+ * with `_`, or a second name with only `[A-Z0-9_]` text between the
+ * two. One of {@link ADVERSARIAL_NAMES} completes a run at each of
+ * those for a repo or branch name, and one of
+ * {@link ADVERSARIAL_ORG_NAMES} stands for each way an org name meets
+ * them. A value with none of them renders a run for no name, so trying
+ * every assignment of those names decides the question exactly.
+ */
+export function unresolvedTokenWitness(
+  value: string,
+): { readonly ctx: RepoContext; readonly tokens: readonly string[] } | undefined {
+  for (const org of ADVERSARIAL_ORG_NAMES) {
+    for (const repo of ADVERSARIAL_NAMES) {
+      for (const defaultBranch of ADVERSARIAL_NAMES) {
+        const ctx = { org, repo, defaultBranch };
+        const tokens = renderTemplate(value, ctx).match(UNRESOLVED_TOKEN_PATTERN);
+        if (tokens !== null) {
+          return { ctx, tokens: [...new Set(tokens)] };
+        }
+      }
+    }
+  }
+  return undefined;
 }
 
 /**
@@ -186,7 +301,7 @@ export function renderTemplate(template: string, ctx: RepoContext): string {
  * @param label a human-readable name for the template, for the error.
  */
 export function assertNoUnresolvedTokens(rendered: string, label: string): void {
-  const matches = rendered.match(/__[A-Z0-9_]+__/g);
+  const matches = rendered.match(UNRESOLVED_TOKEN_PATTERN);
   if (matches && matches.length > 0) {
     const unique = [...new Set(matches)];
     throw new Error(
@@ -268,6 +383,64 @@ export function renderPrAutomationTemplate(
 }
 
 /**
+ * Replace the `- cron:` items under a workflow template's one
+ * `schedule:` key with one `- cron: "<entry>"` line per entry, in order,
+ * at the indent of the first item replaced. The run replaced is every
+ * contiguous `- cron:` line starting at the first one after `schedule:`,
+ * comment and blank lines between the key and that first item skipped
+ * and kept; nothing reads the default entries' values.
+ *
+ * The key and the run are located on the template's own lines. Only then
+ * is `renderRest` applied, once to the lines before the run and once to
+ * the lines after it, so a value it substitutes can neither add a
+ * `schedule:` key nor move the run; the entries never pass through it.
+ * A caller whose token pass and {@link assertNoUnresolvedTokens} check
+ * run in `renderRest` leaves each entry written as given.
+ *
+ * @param renderRest renders the template text around the run; defaults
+ *   to returning it unchanged.
+ * @throws when the template has no `schedule:` key or more than one,
+ *   when no `- cron:` item follows the key, or when `schedule` is empty.
+ */
+export function renderAutoRebaseSchedule(
+  template: string,
+  schedule: readonly string[],
+  renderRest: (text: string) => string = (text) => text,
+): string {
+  if (schedule.length === 0) {
+    throw new Error("auto-rebase schedule: at least one cron entry is required");
+  }
+  const lines = template.split("\n");
+  const keys = lines.flatMap((line, i) => (/^\s*schedule:\s*(#.*)?$/.test(line) ? [i] : []));
+  if (keys.length !== 1) {
+    throw new Error(
+      `auto-rebase schedule: the template must carry exactly one schedule: key, found ${keys.length}`,
+    );
+  }
+  let first = keys[0] + 1;
+  while (
+    first < lines.length &&
+    (lines[first].trim() === "" || lines[first].trimStart().startsWith("#"))
+  ) {
+    first++;
+  }
+  const cronItem = /^(\s*)- cron:/;
+  const indent = cronItem.exec(lines[first] ?? "")?.[1];
+  if (indent === undefined) {
+    throw new Error("auto-rebase schedule: the template has no - cron: item under schedule:");
+  }
+  let end = first;
+  while (end < lines.length && cronItem.test(lines[end])) {
+    end++;
+  }
+  const entries = schedule.map((entry) => `${indent}- cron: ${JSON.stringify(entry)}`);
+  // The key precedes the run, so at least one line comes before it; an
+  // empty after-part means the run ends the template with no newline.
+  const after = end < lines.length ? [renderRest(lines.slice(end).join("\n"))] : [];
+  return [renderRest(lines.slice(0, first).join("\n")), ...entries, ...after].join("\n");
+}
+
+/**
  * The full Dependabot ecosystem set the converger arms, unconditionally,
  * on every managed repo. Kept sorted so the rendered blocks are
  * deterministic (a re-run is a byte-for-byte no-op, not a reorder
@@ -286,6 +459,114 @@ export const DEPENDABOT_ECOSYSTEMS: readonly string[] = [
   "pip",
   "terraform",
 ] as const;
+
+/**
+ * A set of Dependabot private registries: registry name → its
+ * Dependabot registry definition, a flat map of field name to value
+ * that always carries `type`. Every value renders verbatim, a string as
+ * a double-quoted scalar and a boolean as a bare YAML boolean.
+ */
+export type DependabotRegistries = Readonly<
+  Record<string, Readonly<Record<string, string | boolean>>>
+>;
+
+/**
+ * Each Dependabot registry `type` this converger accepts → the armed
+ * ecosystems whose `updates:` block lists a registry of that type.
+ */
+export const DEPENDABOT_REGISTRY_ECOSYSTEMS: Readonly<Record<string, readonly string[]>> = {
+  "cargo-registry": ["cargo"],
+  "composer-repository": ["composer"],
+  "docker-registry": ["docker"],
+  "goproxy-server": ["gomod"],
+  "maven-repository": ["gradle", "maven"],
+  "npm-registry": ["npm"],
+  "python-index": ["pip"],
+  "rubygems-server": ["bundler"],
+  "terraform-registry": ["terraform"],
+};
+
+/**
+ * The ecosystems a registry `type` serves, or `undefined` for a type
+ * that is not an own key of {@link DEPENDABOT_REGISTRY_ECOSYSTEMS}, so an
+ * inherited property such as `toString` is never mistaken for one.
+ */
+export function dependabotRegistryEcosystems(type: unknown): readonly string[] | undefined {
+  return typeof type === "string" && Object.hasOwn(DEPENDABOT_REGISTRY_ECOSYSTEMS, type)
+    ? DEPENDABOT_REGISTRY_ECOSYSTEMS[type]
+    : undefined;
+}
+
+/**
+ * Renders one org-config string as a YAML double-quoted scalar.
+ */
+type QuoteScalar = (value: string) => string;
+
+/**
+ * The registry names in render order: names that are canonical
+ * non-negative integers, such as `123`, first in ascending numeric
+ * order, then every other name in the order the object holds it, which
+ * for an object `JSON.parse` built is the org config's order.
+ *
+ * `Object.keys` alone does not give this order: it lists first only the
+ * integer names below 2^32 − 1, and holds every larger one among the
+ * other names in insertion order.
+ */
+function orderedRegistryNames(registries: DependabotRegistries): string[] {
+  const isCanonicalInteger = (name: string): boolean => /^(0|[1-9][0-9]*)$/.test(name);
+  const names = Object.keys(registries);
+  // With no leading zero, a longer digit string is the larger number, so
+  // length then digits compares them at any size.
+  const integers = names
+    .filter(isCanonicalInteger)
+    .sort((a, b) => a.length - b.length || (a < b ? -1 : a > b ? 1 : 0));
+  return [...integers, ...names.filter((name) => !isCanonicalInteger(name))];
+}
+
+/**
+ * Render the value `__REGISTRIES_BLOCK__` substitutes to: a top-level
+ * `registries:` map holding every registry, in the order
+ * {@link orderedRegistryNames} gives. Each name, field name and string
+ * value is rendered by `quote`, so a name such as `true` or `123` stays a
+ * string; a boolean value renders bare. An empty set renders the empty
+ * string.
+ */
+function renderRegistriesBlock(registries: DependabotRegistries, quote: QuoteScalar): string {
+  const names = orderedRegistryNames(registries);
+  if (names.length === 0) {
+    return "";
+  }
+  const lines = ["registries:"];
+  for (const name of names) {
+    lines.push(`  ${quote(name)}:`);
+    for (const [field, value] of Object.entries(registries[name])) {
+      lines.push(
+        `    ${quote(field)}: ${typeof value === "boolean" ? String(value) : quote(value)}`,
+      );
+    }
+  }
+  return lines.join("\n");
+}
+
+/**
+ * The registry names whose `type` serves `ecosystem`, in the order
+ * {@link orderedRegistryNames} gives.
+ *
+ * @throws when a registry's `type` is not one
+ *   {@link DEPENDABOT_REGISTRY_ECOSYSTEMS} maps.
+ */
+function registriesServing(registries: DependabotRegistries, ecosystem: string): string[] {
+  return orderedRegistryNames(registries).filter((name) => {
+    const type = registries[name].type;
+    const ecosystems = dependabotRegistryEcosystems(type);
+    if (ecosystems === undefined) {
+      throw new Error(
+        `Dependabot registry ${JSON.stringify(name)} has an unsupported type ${JSON.stringify(type)}`,
+      );
+    }
+    return ecosystems.includes(ecosystem);
+  });
+}
 
 /**
  * A registry of named Dependabot groups: group name → the
@@ -364,7 +645,33 @@ export const DEFAULT_NAMED_DEPENDABOT_GROUPS: NamedDependabotGroups = {
  * block-placeholder convention ({@link renderEcosystemBlock}), the
  * first line carries no leading indent — the template's placeholder
  * line supplies it — and continuation lines carry their own absolute
- * indent. An empty registry renders the empty string.
+ * indent. An empty registry renders the empty string. Each group gets
+ * an `exclude-patterns:` list of `excludePatterns` after its patterns,
+ * and none when that list is empty. Group names render bare and every
+ * pattern double-quoted, through {@link renderGroupsWithExclude}.
+ *
+ * @throws when any group's pattern list is empty.
+ */
+export function renderNamedGroupsBlock(
+  groups: NamedDependabotGroups,
+  excludePatterns: readonly string[] = [],
+): string {
+  return renderGroupsWithExclude(
+    groups,
+    renderExcludePatternsBlock(excludePatterns, JSON.stringify),
+    (name) => name,
+    JSON.stringify,
+  );
+}
+
+/**
+ * Render `groups` into the value `__NAMED_GROUPS_BLOCK__` substitutes
+ * to, in the layout {@link renderNamedGroupsBlock} describes, placing
+ * `exclude` after each group's patterns: an `exclude-patterns:` list as
+ * {@link renderExcludePatternsBlock} renders it, or the empty string
+ * for none. Each group name is rendered by `bare` and each pattern by
+ * `quote`. {@link renderNamedGroupsBlock} and
+ * {@link renderDependabotYml} both render their named groups through it.
  *
  * A group whose pattern list is empty is rejected, not rendered: the
  * only thing it could emit is a valueless `patterns:` key, which is not
@@ -376,7 +683,12 @@ export const DEFAULT_NAMED_DEPENDABOT_GROUPS: NamedDependabotGroups = {
  *
  * @throws when any group's pattern list is empty.
  */
-export function renderNamedGroupsBlock(groups: NamedDependabotGroups): string {
+function renderGroupsWithExclude(
+  groups: NamedDependabotGroups,
+  exclude: string,
+  bare: (name: string) => string,
+  quote: QuoteScalar,
+): string {
   const empty = Object.entries(groups)
     .filter(([, patterns]) => patterns.length === 0)
     .map(([name]) => name);
@@ -385,18 +697,71 @@ export function renderNamedGroupsBlock(groups: NamedDependabotGroups): string {
   }
   return Object.entries(groups)
     .map(([name, patterns], i) => {
-      const key = `${i === 0 ? "" : "      "}${name}:`;
-      const items = patterns.map((p) => `          - ${JSON.stringify(p)}`);
-      return [key, "        patterns:", ...items].join("\n");
+      const key = `${i === 0 ? "" : "      "}${bare(name)}:`;
+      const items = patterns.map((p) => `          - ${quote(p)}`);
+      return [
+        key,
+        "        patterns:",
+        ...items,
+        ...(exclude === "" ? [] : [`        ${exclude}`]),
+      ].join("\n");
     })
     .join("\n");
 }
 
 /**
+ * Render the `exclude-patterns:` list a group's `__EXCLUDE_PATTERNS_BLOCK__`
+ * substitutes to: the key with no leading indent, its items at 10
+ * spaces, the indent of a group's list items, each rendered by `quote`.
+ * No pattern renders the empty string.
+ */
+function renderExcludePatternsBlock(patterns: readonly string[], quote: QuoteScalar): string {
+  if (patterns.length === 0) {
+    return "";
+  }
+  return ["exclude-patterns:", ...patterns.map((p) => `          - ${quote(p)}`)].join("\n");
+}
+
+/**
+ * Check a `dependabot-ignore` pattern list against the named groups it
+ * renders beside: a pattern listed twice, or one that appears verbatim
+ * in a named group's patterns, is rejected. Both `parseOrgConfig` and
+ * {@link renderDependabotYml} run this, so a caller that renders
+ * without parsing cannot emit what the parse rejects.
+ *
+ * @param namedGroups the effective named groups: the org's own, or
+ *   {@link DEFAULT_NAMED_DEPENDABOT_GROUPS} when it sets none.
+ * @throws naming `dependabot-ignore` and the pattern, and for an overlap
+ *   `named-dependabot-groups` and the group too.
+ */
+export function assertDependabotIgnore(
+  patterns: readonly string[],
+  namedGroups: NamedDependabotGroups,
+): void {
+  const seen = new Set<string>();
+  for (const pattern of patterns) {
+    if (seen.has(pattern)) {
+      throw new Error(
+        `org config "dependabot-ignore": pattern ${JSON.stringify(pattern)} is listed more than once`,
+      );
+    }
+    seen.add(pattern);
+    for (const [group, groupPatterns] of Object.entries(namedGroups)) {
+      if (groupPatterns.includes(pattern)) {
+        throw new Error(
+          `org config "dependabot-ignore": pattern ${JSON.stringify(pattern)} appears in "named-dependabot-groups" group ${JSON.stringify(group)}`,
+        );
+      }
+    }
+  }
+}
+
+/**
  * The rendered form of {@link DEFAULT_NAMED_DEPENDABOT_GROUPS} — the
- * exact text every ecosystem block carries when no per-org registry is
- * supplied. Kept as an export so a caller can compare against the
- * default without re-rendering it.
+ * exact text every ecosystem block carries when neither a per-org
+ * named-group registry nor a `dependabot-ignore` list is supplied. Kept
+ * as an export so a caller can compare against the default without
+ * re-rendering it.
  */
 export const NAMED_DEPENDABOT_GROUPS: string = renderNamedGroupsBlock(
   DEFAULT_NAMED_DEPENDABOT_GROUPS,
@@ -451,24 +816,42 @@ function stripLeadingComments(text: string): string {
  *
  * The block placeholders (`__DIRECTORY_BLOCK__`,
  * `__VERSIONING_STRATEGY_BLOCK__`, `__COOLDOWN_BLOCK__`,
- * `__IGNORE_BLOCK__`, `__NAMED_GROUPS_BLOCK__`) each sit alone on an
- * indented line. The substituted value's first line carries no leading
- * indent (the template's own indent supplies it) and continuation lines
- * carry their own absolute indent. When a block is empty for a class
- * (`__VERSIONING_STRATEGY_BLOCK__` off npm/pip, `__IGNORE_BLOCK__` on
- * github-actions, or `__NAMED_GROUPS_BLOCK__` for an org whose registry
- * is empty), the whole placeholder line is dropped so no whitespace-only
- * line remains.
+ * `__IGNORE_BLOCK__`, `__NAMED_GROUPS_BLOCK__`,
+ * `__REGISTRIES_LIST_BLOCK__`, `__EXCLUDE_PATTERNS_BLOCK__`) each sit
+ * alone on an indented line. The substituted value's first line carries
+ * no leading indent (the template's own indent supplies it) and
+ * continuation lines carry their own absolute indent. When a block is
+ * empty for a class (`__VERSIONING_STRATEGY_BLOCK__` off npm/pip,
+ * `__IGNORE_BLOCK__` on github-actions with no `dependabot-ignore`
+ * pattern, or `__NAMED_GROUPS_BLOCK__` for an org whose named-group
+ * registry is empty), the whole placeholder line is dropped so no
+ * whitespace-only line remains.
  * `__NAMED_GROUPS_BLOCK__` renders the same `namedGroupsBlock` (already
- * rendered by {@link renderNamedGroupsBlock}) into every ecosystem.
+ * rendered by {@link renderGroupsWithExclude}) into every ecosystem.
+ * `__REGISTRIES_LIST_BLOCK__` renders a `registries:` list of the
+ * registries serving this ecosystem, and is dropped when none does.
+ * Each `__EXCLUDE_PATTERNS_BLOCK__` renders the same
+ * `excludePatternsBlock` into its group, and is dropped when it is empty.
+ * Registry names and `dependabot-ignore` patterns are rendered by
+ * `quote`.
  */
 function renderEcosystemBlock(
   blockTemplate: string,
   ecosystem: string,
   ctx: RepoContext,
   namedGroupsBlock: string,
+  registries: DependabotRegistries,
+  ignorePatterns: readonly string[],
+  excludePatternsBlock: string,
+  quote: QuoteScalar,
 ): string {
   const cls = ecosystemClass(ecosystem);
+
+  const serving = registriesServing(registries, ecosystem);
+  const registriesListBlock =
+    serving.length === 0
+      ? null
+      : ["registries:", ...serving.map((name) => `      - ${quote(name)}`)].join("\n");
 
   // __SCHEDULE_INTERVAL__: every ecosystem class runs daily. The
   // cooldown (`__COOLDOWN_BLOCK__`) is what governs which versions are
@@ -496,11 +879,18 @@ function renderEcosystemBlock(
   // semver-major version updates; github-actions takes them after the
   // cooldown, since an action's major release is mostly a runtime move
   // (Node.js 20 to 24) that leaves a pin on a deprecated runtime when
-  // skipped. Empty (line dropped) for github-actions.
-  const ignoreBlock =
-    cls === "github-actions"
-      ? null
-      : 'ignore:\n      - dependency-name: "*"\n        update-types:\n          - "version-update:semver-major"';
+  // skipped. Each `dependabot-ignore` pattern follows as an entry with no
+  // `update-types`, which ignores every version. Empty (line dropped) for
+  // github-actions when no pattern is configured.
+  const ignoreEntries = [
+    ...(cls === "github-actions"
+      ? []
+      : [
+          '      - dependency-name: "*"\n        update-types:\n          - "version-update:semver-major"',
+        ]),
+    ...ignorePatterns.map((p) => `      - dependency-name: ${quote(p)}`),
+  ];
+  const ignoreBlock = ignoreEntries.length === 0 ? null : ["ignore:", ...ignoreEntries].join("\n");
 
   const lines = blockTemplate.split("\n");
   const out: string[] = [];
@@ -516,6 +906,18 @@ function renderEcosystemBlock(
     if (trimmed === "__IGNORE_BLOCK__") {
       if (ignoreBlock !== null) {
         out.push(substituteBlockLine(line, ignoreBlock));
+      }
+      continue;
+    }
+    if (trimmed === "__EXCLUDE_PATTERNS_BLOCK__") {
+      if (excludePatternsBlock !== "") {
+        out.push(substituteBlockLine(line, excludePatternsBlock));
+      }
+      continue;
+    }
+    if (trimmed === "__REGISTRIES_LIST_BLOCK__") {
+      if (registriesListBlock !== null) {
+        out.push(substituteBlockLine(line, registriesListBlock));
       }
       continue;
     }
@@ -569,14 +971,27 @@ function substituteBlockLine(placeholderLine: string, value: string): string {
  * `__DEPENDABOT_ECOSYSTEMS__` in the outer template into one rendered
  * `ecosystem-block.yml` copy per armed ecosystem (sorted for
  * determinism), then substitute any per-repo tokens in the outer
- * template. The result is asserted free of unresolved tokens by the
- * caller (via {@link assertNoUnresolvedTokens}).
+ * template, and assert the result free of unresolved tokens (via
+ * {@link assertNoUnresolvedTokens}).
+ *
+ * Every registry name, field name and string value, every named group's
+ * name and patterns, and every `dependabot-ignore` pattern, is held out
+ * of both the per-repo substitution and that assertion: each renders as
+ * a placeholder that neither matches, and the placeholders are replaced
+ * last, a group name bare and every other value double-quoted. So such a
+ * value renders verbatim on every repo, whatever `__…__` run it holds.
  *
  * @param outerTemplate raw `dependabot.yml` payload (with comment header).
  * @param blockTemplate raw `ecosystem-block.yml` payload (with header).
  * @param ctx per-repo substitution values.
  * @param options per-org inputs; `namedDependabotGroups` defaults to
- *   {@link DEFAULT_NAMED_DEPENDABOT_GROUPS} when absent.
+ *   {@link DEFAULT_NAMED_DEPENDABOT_GROUPS} when absent, and
+ *   `dependabotRegistries` and `dependabotIgnore` to none.
+ * @throws when `dependabotIgnore` fails {@link assertDependabotIgnore},
+ *   when a `dependabotRegistries` entry's `type` is not one
+ *   {@link DEPENDABOT_REGISTRY_ECOSYSTEMS} maps, or when a named group's
+ *   pattern list is empty, or when the templates leave a token
+ *   unresolved.
  */
 export function renderDependabotYml(
   outerTemplate: string,
@@ -584,21 +999,54 @@ export function renderDependabotYml(
   ctx: RepoContext,
   options: OrgRenderOptions = {},
 ): string {
-  const namedGroupsBlock = renderNamedGroupsBlock(
-    options.namedDependabotGroups ?? DEFAULT_NAMED_DEPENDABOT_GROUPS,
-  );
+  // A NUL-delimited index: no template carries a NUL and every org-config
+  // value is held out as one, so only a placeholder matches.
+  const verbatim: string[] = [];
+  const hold = (text: string): string => {
+    verbatim.push(text);
+    return `\0${verbatim.length - 1}\0`;
+  };
+  const quote: QuoteScalar = (value) => hold(JSON.stringify(value));
+  const namedGroups = options.namedDependabotGroups ?? DEFAULT_NAMED_DEPENDABOT_GROUPS;
+  const ignorePatterns = options.dependabotIgnore ?? [];
+  assertDependabotIgnore(ignorePatterns, namedGroups);
+  const excludePatternsBlock = renderExcludePatternsBlock(ignorePatterns, quote);
+  const namedGroupsBlock = renderGroupsWithExclude(namedGroups, excludePatternsBlock, hold, quote);
+  const registries = options.dependabotRegistries ?? {};
   const blockBody = stripLeadingComments(blockTemplate);
   const renderedBlocks = DEPENDABOT_ECOSYSTEMS.map((eco) =>
-    renderEcosystemBlock(blockBody, eco, ctx, namedGroupsBlock),
+    renderEcosystemBlock(
+      blockBody,
+      eco,
+      ctx,
+      namedGroupsBlock,
+      registries,
+      ignorePatterns,
+      excludePatternsBlock,
+      quote,
+    ),
   );
   // Each block body already ends without a trailing newline; join with a
   // newline so the blocks concatenate cleanly under `updates:`.
   const ecosystems = renderedBlocks.join("\n");
 
-  const outerBody = stripLeadingComments(outerTemplate);
+  // `__REGISTRIES_BLOCK__` sits alone on its line, which is dropped when
+  // no registry is configured.
+  const registriesBlock = renderRegistriesBlock(registries, quote);
+  const outerBody = stripLeadingComments(outerTemplate)
+    .split("\n")
+    .flatMap((line) => {
+      if (line.trim() !== "__REGISTRIES_BLOCK__") {
+        return [line];
+      }
+      return registriesBlock === "" ? [] : [substituteBlockLine(line, registriesBlock)];
+    })
+    .join("\n");
   const withEcosystems = outerBody.split("__DEPENDABOT_ECOSYSTEMS__").join(ecosystems);
   // The outer template may also carry the plain per-repo tokens.
   const rendered = renderTemplate(withEcosystems, ctx);
+  assertNoUnresolvedTokens(rendered, "dependabot.yml");
+  const spliced = rendered.replace(/\0(\d+)\0/g, (_, i: string) => verbatim[Number(i)]);
   // Guarantee a single trailing newline.
-  return rendered.endsWith("\n") ? rendered : rendered + "\n";
+  return spliced.endsWith("\n") ? spliced : spliced + "\n";
 }

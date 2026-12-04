@@ -8,13 +8,18 @@ import {
   readOrgConfig,
   assertVersionPinSatisfied,
   parseSweeperRepo,
+  buildDesiredFiles,
+  DEPENDABOT_REGISTRY_ECOSYSTEMS,
   DEFAULT_ORG_CONFIG,
   DEFAULT_SWEEPER_UPDATE_POLICY,
   SWEEPER_UPDATE_POLICIES,
   DEFAULT_PR_AUTOMATION_IDENTITY,
   CURRENT_VERSION,
   PR_AUTOMATION_REQUIRED_PERMISSIONS,
+  renderTemplate,
   runSweepFromEnv,
+  UNRESOLVED_TOKEN_PATTERN,
+  unresolvedTokenWitness,
 } from "../dist/index.js";
 
 const ORG = "TheVoskamps";
@@ -152,6 +157,157 @@ test("a malformed named-dependabot-groups is a hard error naming the group", () 
   );
 });
 
+const REGISTRIES_JSON = {
+  codeartifact: {
+    type: "npm-registry",
+    url: "https://acme-123456789012.d.codeartifact.us-west-2.amazonaws.com/npm/acme/",
+    "aws-region": "us-west-2",
+    "account-id": "123456789012",
+    "role-name": "dependabot",
+    domain: "acme",
+    "domain-owner": "123456789012",
+    "replaces-base": true,
+  },
+  maven: { type: "maven-repository", url: "https://maven.example", token: "${{secrets.MVN}}" },
+};
+
+test("dependabot-registries resolves to its definitions, values verbatim", () => {
+  const config = parseOrgConfig(JSON.stringify({ "dependabot-registries": REGISTRIES_JSON }));
+  assert.deepEqual(config.dependabotRegistries, REGISTRIES_JSON);
+  assert.equal(parseOrgConfig("{}").dependabotRegistries, undefined);
+  assert.deepEqual(
+    parseOrgConfig(JSON.stringify({ "dependabot-registries": {} })).dependabotRegistries,
+    {},
+  );
+});
+
+test("a malformed dependabot-registries is a hard error naming the key", () => {
+  const rejects = (value) =>
+    assert.throws(
+      () => parseOrgConfig(JSON.stringify({ "dependabot-registries": value })),
+      /"dependabot-registries/,
+      JSON.stringify(value),
+    );
+  for (const bad of [[], "npm", 3, null]) rejects(bad);
+  rejects({ r: "npm-registry" });
+  rejects({ r: { url: "https://x" } });
+  for (const type of ["npm", "toString", "constructor", "__proto__", true, ""]) {
+    rejects({ r: { type, url: "https://x" } });
+  }
+  for (const value of [3, null, ["a"], { a: "b" }, ""]) {
+    rejects({ r: { type: "npm-registry", url: value } });
+  }
+});
+
+test("DEPENDABOT_REGISTRY_ECOSYSTEMS maps each accepted type to the ecosystems it serves", () => {
+  assert.deepEqual(DEPENDABOT_REGISTRY_ECOSYSTEMS, {
+    "cargo-registry": ["cargo"],
+    "composer-repository": ["composer"],
+    "docker-registry": ["docker"],
+    "goproxy-server": ["gomod"],
+    "maven-repository": ["gradle", "maven"],
+    "npm-registry": ["npm"],
+    "python-index": ["pip"],
+    "rubygems-server": ["bundler"],
+    "terraform-registry": ["terraform"],
+  });
+});
+
+test("dependabot-ignore resolves to its patterns, in order", () => {
+  const patterns = ["@acme/*", "acme-core"];
+  const config = parseOrgConfig(JSON.stringify({ "dependabot-ignore": patterns }));
+  assert.deepEqual(config.dependabotIgnore, patterns);
+  assert.equal(parseOrgConfig("{}").dependabotIgnore, undefined);
+});
+
+test("a malformed dependabot-ignore is a hard error naming the key", () => {
+  for (const bad of ["@acme/*", {}, null, []]) {
+    assert.throws(
+      () => parseOrgConfig(JSON.stringify({ "dependabot-ignore": bad })),
+      /"dependabot-ignore": must be a non-empty array/,
+    );
+  }
+  for (const entry of ["", 7, null, ["x"]]) {
+    assert.throws(
+      () => parseOrgConfig(JSON.stringify({ "dependabot-ignore": ["ok", entry] })),
+      /"dependabot-ignore": every pattern must be a non-empty string/,
+    );
+  }
+});
+
+test("a dependabot-ignore pattern listed twice is a hard error naming the key and the pattern", () => {
+  assert.throws(
+    () => parseOrgConfig(JSON.stringify({ "dependabot-ignore": ["a", "@acme/*", "@acme/*"] })),
+    /"dependabot-ignore": pattern "@acme\/\*" is listed more than once/,
+  );
+});
+
+test("a dependabot-ignore pattern in an effective named group is a hard error naming both keys", () => {
+  // The org's own groups are the effective ones when it sets them...
+  assert.throws(
+    () =>
+      parseOrgConfig(
+        JSON.stringify({
+          "named-dependabot-groups": { "acme-sdk": ["@acme/*", "acme-core"] },
+          "dependabot-ignore": ["acme-core"],
+        }),
+      ),
+    /"dependabot-ignore": pattern "acme-core" appears in "named-dependabot-groups" group "acme-sdk"/,
+  );
+  assert.deepEqual(
+    parseOrgConfig(
+      JSON.stringify({
+        "named-dependabot-groups": { "acme-sdk": ["@acme/*"] },
+        "dependabot-ignore": ["vite"],
+      }),
+    ).dependabotIgnore,
+    ["vite"],
+  );
+  // ...and the built-in groups when it does not.
+  assert.throws(
+    () => parseOrgConfig(JSON.stringify({ "dependabot-ignore": ["vite"] })),
+    /"dependabot-ignore": pattern "vite" appears in "named-dependabot-groups" group "vite-toolchain"/,
+  );
+});
+
+test("auto-rebase-schedule resolves to its entries, in order, checked for shape only", () => {
+  const entries = ["0 9 * * 1-5", "30 17 * * 1-5", "60 * * * *"];
+  const config = parseOrgConfig(JSON.stringify({ "auto-rebase-schedule": entries }));
+  assert.deepEqual(config.autoRebaseSchedule, entries);
+  assert.equal(parseOrgConfig("{}").autoRebaseSchedule, undefined);
+});
+
+test("a malformed auto-rebase-schedule is a hard error naming the key", () => {
+  for (const bad of ["0 9 * * 1-5", {}, null, []]) {
+    assert.throws(
+      () => parseOrgConfig(JSON.stringify({ "auto-rebase-schedule": bad })),
+      /"auto-rebase-schedule": must be a non-empty array/,
+    );
+  }
+  for (const entry of [
+    7,
+    null,
+    ["0 9 * * 1-5"],
+    "0 9 * *",
+    "0 9 * * 1-5 2026",
+    "0  9 * * 1-5",
+    " 0 9 * * 1-5",
+    "0 9 * * 1-5 ",
+    "0\t9 * * 1-5",
+    "0 9\u0007 * * 1-5",
+    "0 9 * * 1-5\u007f",
+    "0 9 * * \u00851-5",
+    "0 9 * * 1–5",
+    "0 9 * * \ud8001-5",
+  ]) {
+    assert.throws(
+      () => parseOrgConfig(JSON.stringify({ "auto-rebase-schedule": ["0 15 * * *", entry] })),
+      /"auto-rebase-schedule": every entry must be five cron fields of printable ASCII/,
+      JSON.stringify(entry),
+    );
+  }
+});
+
 test("a partial pr-automation-identity is a hard error naming the missing sub-key", () => {
   const partial = { ...IDENTITY_JSON };
   delete partial["bot-slug"];
@@ -172,6 +328,112 @@ test("a partial pr-automation-identity is a hard error naming the missing sub-ke
     () => parseOrgConfig(JSON.stringify({ "pr-automation-identity": "acme" })),
     /"pr-automation-identity": must be an object/,
   );
+});
+
+test("a pr-automation-identity value carrying a non-per-repo __…__ run is a hard error naming the key", () => {
+  for (const [key, value, token] of [
+    ["app-client-id-secret", "MY__ID__SECRET", "__ID__"],
+    ["bot-slug", "x__BOT__y", "__BOT__"],
+    ["app-name", "__APP_NAME__", "__APP_NAME__"],
+    ["app-private-key-secret", "__GH_REPO____KEY__", "__KEY__"],
+  ]) {
+    assert.throws(
+      () =>
+        parseOrgConfig(
+          JSON.stringify({ "pr-automation-identity": { ...IDENTITY_JSON, [key]: value } }),
+        ),
+      (error) =>
+        error instanceof Error &&
+        error.message.includes(
+          `"pr-automation-identity.${key}": must render no __[A-Z0-9_]+__ run for any org name without an underscore and any repo and branch name without such a run, resolving only __GH_ORG__, __GH_REPO__, __DEFAULT_BRANCH__;`,
+        ) &&
+        error.message.endsWith(`it renders ${token}`),
+      `${key}: ${value}`,
+    );
+  }
+});
+
+test("a pr-automation-identity value whose per-repo token completes a __…__ run for some org name GitHub admits or run-free repo or branch name is a hard error", () => {
+  // Each value is clean once its tokens resolve to `-`, yet a repo named
+  // only in [A-Z0-9_], or an org named only in [A-Z0-9], completes a run
+  // with the text beside the token.
+  for (const [value, repo, rendered] of [
+    ["__A__GH_REPO__B__", "X1", "__AX1B__"],
+    ["____GH_REPO____", "X1", "__X1__"],
+    ["__A__GH_ORG____", undefined, undefined],
+    ["__GH_REPO__A__", undefined, undefined],
+    ["A___DEFAULT_BRANCH__", undefined, undefined],
+    ["__GH_REPO___x", undefined, undefined],
+  ]) {
+    assert.throws(
+      () =>
+        parseOrgConfig(
+          JSON.stringify({ "pr-automation-identity": { ...IDENTITY_JSON, "bot-slug": value } }),
+        ),
+      /"pr-automation-identity\.bot-slug": must render no /,
+      value,
+    );
+    if (repo !== undefined) {
+      assert.equal(
+        renderTemplate(value, { org: ORG, repo, defaultBranch: "main" }),
+        rendered,
+        `${value} renders an unresolved token for repo ${repo}`,
+      );
+    }
+  }
+});
+
+test("unresolvedTokenWitness names an org name GitHub admits and run-free repo and branch names under which the value renders a run", () => {
+  const runFree = (name) => name.match(UNRESOLVED_TOKEN_PATTERN) === null;
+  for (const value of ["__A__GH_REPO__B__", "____GH_REPO____", "__A__GH_ORG____"]) {
+    const witness = unresolvedTokenWitness(value);
+    assert.notEqual(witness, undefined, value);
+    assert.ok(Object.values(witness.ctx).every(runFree), value);
+    assert.match(witness.ctx.org, /^[A-Za-z0-9-]+$/, value);
+    assert.deepEqual(
+      [...new Set(renderTemplate(value, witness.ctx).match(UNRESOLVED_TOKEN_PATTERN))],
+      witness.tokens,
+    );
+  }
+});
+
+test("a pr-automation-identity value that renders clean for every org name GitHub admits and every run-free repo and branch name is accepted", () => {
+  for (const value of [
+    DEFAULT_PR_AUTOMATION_IDENTITY.botSlug,
+    "__GH_ORG__-__GH_REPO__-bot[bot]",
+    "__GH_REPO__",
+    "__GH_ORG____GH_REPO__",
+    "x__GH_ORG____GH_REPO__",
+    "A__GH_REPO__",
+    "x_y__GH_REPO__-z",
+    "bot-__DEFAULT_BRANCH__.__GH_ORG__",
+    "MY_SECRET_NAME",
+  ]) {
+    assert.equal(unresolvedTokenWitness(value), undefined, value);
+    const config = parseOrgConfig(
+      JSON.stringify({ "pr-automation-identity": { ...IDENTITY_JSON, "bot-slug": value } }),
+    );
+    assert.equal(config.prAutomationIdentity.botSlug, value);
+  }
+  for (const value of Object.values(DEFAULT_PR_AUTOMATION_IDENTITY)) {
+    assert.equal(unresolvedTokenWitness(value), undefined, value);
+  }
+});
+
+test("a pr-automation-identity value carrying only per-repo tokens is accepted and renders per repo", () => {
+  const config = parseOrgConfig(
+    JSON.stringify({
+      "pr-automation-identity": { ...IDENTITY_JSON, "bot-slug": "__GH_REPO__-auto-rebase[bot]" },
+    }),
+  );
+  assert.equal(config.prAutomationIdentity.botSlug, "__GH_REPO__-auto-rebase[bot]");
+  const rebaseOf = (repo) =>
+    buildDesiredFiles(
+      { org: ORG, repo, defaultBranch: "main" },
+      { prAutomationIdentity: config.prAutomationIdentity },
+    ).find((f) => f.path === ".github/workflows/auto-rebase-prs.yml").content;
+  assert.match(rebaseOf(REPO), /fixture-behind-auto-rebase\[bot\]/);
+  assert.match(rebaseOf("other"), /other-auto-rebase\[bot\]/);
 });
 
 test("a malformed version-pin is a hard error", () => {
@@ -463,6 +725,13 @@ test("no config file and no sweeper repo: the sweep behaves exactly as before", 
   assert.deepEqual(bypassAppIds(api.rulesetBodies[0]), [3835765, 4319606]);
   assert.match(api.written(".github/dependabot.yml"), /codeql-action/);
   assert.match(api.written(".github/workflows/auto-rebase-prs.yml"), /AUTOMERGE_APP_CLIENT_ID/);
+  assert.equal(
+    api.written(".github/workflows/auto-rebase-prs.yml"),
+    buildDesiredFiles({ org: ORG, repo: REPO, defaultBranch: "main" }).find(
+      (f) => f.path === ".github/workflows/auto-rebase-prs.yml",
+    ).content,
+    "no schedule option reaches the render",
+  );
 });
 
 test("a populated config file reaches every consumer", async () => {
@@ -470,7 +739,10 @@ test("a populated config file reaches every consumer", async () => {
   const report = await withConfigFile(
     JSON.stringify({
       "named-dependabot-groups": { "acme-sdk": ["@acme/*"] },
+      "dependabot-registries": REGISTRIES_JSON,
+      "dependabot-ignore": ["@acme/internal-*"],
       "pr-automation-identity": IDENTITY_JSON,
+      "auto-rebase-schedule": ["0 9 * * 1-5", "0 21 * * 1-5"],
       "version-pin": `v${CURRENT_VERSION}`,
       "sweeper-update-policy": "off",
     }),
@@ -494,6 +766,12 @@ test("a populated config file reaches every consumer", async () => {
   assert.match(dependabot, /acme-sdk:/);
   assert.match(dependabot, /"@acme\/\*"/);
   assert.ok(!dependabot.includes("codeql-action:"), "baked groups replaced");
+  // dependabot-registries reaches it too.
+  assert.match(dependabot, /^registries:\n {2}"codeartifact":\n/m);
+  assert.match(dependabot, /^ {4}registries:\n {6}- "codeartifact"$/m);
+  // So does dependabot-ignore.
+  assert.match(dependabot, /^ {6}- dependency-name: "@acme\/internal-\*"$/m);
+  assert.match(dependabot, /^ {8}exclude-patterns:\n {10}- "@acme\/internal-\*"$/m);
 
   // pr-automation-identity reaches the rendered workflows...
   const workflow = api.written(".github/workflows/auto-rebase-prs.yml");
@@ -505,6 +783,11 @@ test("a populated config file reaches every consumer", async () => {
   assert.ok(
     !workflow.includes("secrets.AUTOMERGE_APP_CLIENT_ID"),
     "default secret reference replaced",
+  );
+  // ...and auto-rebase-schedule reaches its schedule: entries.
+  assert.deepEqual(
+    workflow.split("\n").filter((l) => /^\s*- cron:/.test(l)),
+    ['    - cron: "0 9 * * 1-5"', '    - cron: "0 21 * * 1-5"'],
   );
 
   // ...and the same identity's App is the protect-main bypass actor,

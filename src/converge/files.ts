@@ -31,8 +31,8 @@
  * Production modes:
  *
  * - **rendered `.yml` workflows** — the asset is a template with `__…__`
- *   placeholders; it is rendered per repo and asserted free of
- *   unresolved tokens. Workflows land under `.github/workflows/`.
+ *   placeholders; it is rendered per repo and its own text asserted
+ *   free of unresolved tokens. Workflows land under `.github/workflows/`.
  * - **rendered `.yml` config at a fixed non-workflow path** — the same
  *   render + token assertion, but landing at a bespoke path (the CodeQL
  *   config lands at `.github/codeql/codeql-config.yml`, the path the
@@ -61,6 +61,7 @@ import { readAssetText } from "./assets.js";
 import { DEFAULT_SWEEPER_UPDATE_POLICY, type SweeperUpdatePolicy } from "../config/org-config.js";
 import {
   assertNoUnresolvedTokens,
+  renderAutoRebaseSchedule,
   renderDependabotYml,
   renderPrAutomationTemplate,
   renderTemplate,
@@ -135,6 +136,12 @@ const RENDERED_WORKFLOWS: readonly string[] = [
 ];
 
 /**
+ * The one workflow whose `schedule:` entries
+ * {@link OrgRenderOptions.autoRebaseSchedule} replaces.
+ */
+const AUTO_REBASE_WORKFLOW_ASSET = "auto-rebase-prs.yml";
+
+/**
  * The PR-automation workflows (issue #25). Rendered separately from
  * {@link RENDERED_WORKFLOWS} because they carry the extra
  * {@link PR_AUTOMATION_CONSTANTS} and per-org App-identity placeholders
@@ -143,7 +150,7 @@ const RENDERED_WORKFLOWS: readonly string[] = [
  */
 const RENDERED_PR_AUTOMATION_WORKFLOWS: readonly string[] = [
   "auto-enable-automerge.yml",
-  "auto-rebase-prs.yml",
+  AUTO_REBASE_WORKFLOW_ASSET,
 ];
 
 /**
@@ -406,9 +413,11 @@ export function sweeperPolicyReleasesHold(
 
 /**
  * Build the full set of files the converger wants present in a target
- * repo, for the given per-repo context. Rendered templates are asserted
- * free of unresolved tokens (an unresolved token throws, failing the
- * repo's converge); verbatim scripts are shipped as-is.
+ * repo, for the given per-repo context. Each rendered template's own
+ * text is asserted free of unresolved tokens (an unresolved token
+ * throws, failing the repo's converge), while an org-config value it
+ * renders verbatim may still hold a `__…__` run; verbatim scripts are
+ * shipped as-is.
  *
  * The returned list is stable-ordered (dependabot, then workflows, then
  * the sweeper workflow when this repo is the sweeper, then
@@ -430,14 +439,15 @@ export function buildDesiredFiles(
 ): DesiredFile[] {
   const files: DesiredFile[] = [];
 
-  // dependabot.yml — composite ecosystem expansion under .github/.
+  // dependabot.yml — composite ecosystem expansion under .github/. The
+  // render asserts its own templates resolved: an org-config value it
+  // passes through verbatim may hold a `__…__` run.
   const dependabot = renderDependabotYml(
     readAssetText("dependabot.yml"),
     readAssetText("ecosystem-block.yml"),
     ctx,
     options,
   );
-  assertNoUnresolvedTokens(dependabot, ".github/dependabot.yml");
   files.push({
     path: ".github/dependabot.yml",
     content: dependabot,
@@ -458,12 +468,25 @@ export function buildDesiredFiles(
   // PR-automation workflows under .github/workflows/ (issue #25):
   // extra fixed-constant + per-org App-identity substitution via
   // renderPrAutomationTemplate, not the plain three-token render.
+  // auto-rebase-prs.yml takes the org's own schedule entries, when it
+  // sets any. The cron run is located on the raw template, and the token
+  // pass and its assertion render only the text around it, so an
+  // identity value cannot add a `schedule:` key, and an entry renders as
+  // the org wrote it, whatever `__…__` run it holds.
   for (const name of RENDERED_PR_AUTOMATION_WORKFLOWS) {
-    const rendered = renderPrAutomationTemplate(readAssetText(name), ctx, options);
-    assertNoUnresolvedTokens(rendered, `.github/workflows/${name}`);
+    const render = (text: string): string => {
+      const rendered = renderPrAutomationTemplate(text, ctx, options);
+      assertNoUnresolvedTokens(rendered, `.github/workflows/${name}`);
+      return rendered;
+    };
+    const template = readAssetText(name);
+    const content =
+      name === AUTO_REBASE_WORKFLOW_ASSET && options.autoRebaseSchedule !== undefined
+        ? renderAutoRebaseSchedule(template, options.autoRebaseSchedule, render)
+        : render(template);
     files.push({
       path: `.github/workflows/${name}`,
-      content: rendered,
+      content,
       executable: false,
     });
   }
