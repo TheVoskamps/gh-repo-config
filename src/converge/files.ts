@@ -465,6 +465,8 @@ export function buildDesiredFiles(
   // PR-automation workflows under .github/workflows/ (issue #25):
   // extra fixed-constant + per-org App-identity substitution via
   // renderPrAutomationTemplate, not the plain three-token render.
+  // auto-rebase-prs.yml first takes the org's own schedule entries, when
+  // it sets any.
   for (const name of RENDERED_PR_AUTOMATION_WORKFLOWS) {
     const template = readAssetText(name);
     const scheduled =
