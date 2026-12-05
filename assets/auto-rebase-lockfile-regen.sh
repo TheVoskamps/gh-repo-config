@@ -222,11 +222,11 @@ check_pnpm_version() {
   local lockfile="$1" dir="$2" pm pinned installed
   if ! installed="$( cd / && pnpm --version 2>&1 )"; then
     echo "$installed"
-    echo "::error file=$lockfile::No pnpm could be run for $lockfile; the workflow installs pnpm only where the root package.json's packageManager pins it. Running no pnpm command for it. Leaving for a human."
+    echo "::error file=$lockfile::No pnpm could be run for $lockfile; the workflow installs pnpm only where the root package.json's packageManager pins it. Running no pnpm install for it. Leaving for a human."
     return 1
   fi
   if ! pm="$(nearest_package_manager "$dir")"; then
-    echo "::error file=$lockfile::Could not read the packageManager field for $lockfile; running no pnpm command for it. Leaving for a human."
+    echo "::error file=$lockfile::Could not read the packageManager field for $lockfile; running no pnpm install for it. Leaving for a human."
     return 1
   fi
   case "$pm" in
@@ -237,7 +237,7 @@ check_pnpm_version() {
   pinned="${pm#pnpm@}"
   pinned="${pinned%%+*}"
   if [ "$installed" != "$pinned" ]; then
-    echo "::error file=$lockfile::$lockfile is pinned to pnpm $pinned by packageManager, but the installed pnpm is $installed; running no pnpm command for it. Leaving for a human."
+    echo "::error file=$lockfile::$lockfile is pinned to pnpm $pinned by packageManager, but the installed pnpm is $installed; running no pnpm install for it. Leaving for a human."
     return 1
   fi
 }
