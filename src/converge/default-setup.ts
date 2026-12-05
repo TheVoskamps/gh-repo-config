@@ -218,8 +218,10 @@ function withStale(
 }
 
 /**
- * Delete every `/language:*` CodeQL configuration on the default branch,
- * provided the shipped workflow is there. GitHub deletes one analysis at a
+ * Delete each `/language:*` CodeQL configuration on the default branch
+ * that holds an analysis GitHub lists as `deletable`, provided the shipped
+ * workflow is there; a category with no deletable analysis is left in
+ * place and not reported. GitHub deletes one analysis at a
  * time, starting from one it lists as `deletable`, and a category can hold
  * several analysis sets, each with its own deletable analysis. So each pass
  * lists the analyses and, per category, starts a deletion from its newest
