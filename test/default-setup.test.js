@@ -311,7 +311,7 @@ function staleRepo(state, analyses = ANALYSES, options = {}) {
 
 const deletes = (calls) => calls.filter((x) => x.method === "DELETE").map((x) => x.url);
 
-test("stale configurations: already not-configured deletes every /language:* configuration", async () => {
+test("stale configurations: already not-configured deletes each /language:* configuration holding a deletable analysis", async () => {
   const { client: c, calls } = client(staleRepo("not-configured"));
   const result = await convergeDefaultSetup(c, "O", "r", false);
   assert.equal(result.outcome, "already-converged");
