@@ -85,23 +85,40 @@ export interface DefaultSetupConvergeResult {
   /** Why it was skipped (unavailability) or failed, or the prior state on change. */
   readonly reason?: string;
   /**
-   * The `/language:*` categories whose configurations were deleted, or in
-   * a dry run would be. Empty when the outcome is `skipped` or `failed`.
+   * The stale-configuration deletion's
+   * {@link StaleConfigurationsResult.deleted}. Empty when the outcome is
+   * `skipped` or `failed`, since the deletion does not run then.
    */
   readonly staleConfigurationsDeleted: readonly string[];
   /** Why the stale-configuration deletion did not run, or stopped. */
   readonly staleConfigurationsSkipped?: string;
+  /**
+   * Set when a stale-configuration deletion stopped
+   * {@link StaleConfigurationsResult.unfinished} and no later run of it
+   * this sweep finished the deletion.
+   */
+  readonly staleConfigurationsUnfinished?: true;
 }
 
 /** What {@link deleteStaleConfigurations} did. */
 export interface StaleConfigurationsResult {
   /**
-   * The `/language:*` categories whose configurations were deleted, or in
-   * a dry run would be, in the order deleted.
+   * The `/language:*` categories a deletion chain ran to its end in, in
+   * that order, less every category the current pass's list shows a
+   * deletable analysis in. A 403/404 on a list leaves the pass with no
+   * list, so `deleted` then keeps the categories whose chain ran in the
+   * pass before, which no list has since shown cleared. Under `dryRun`, the
+   * categories the first list shows a deletable analysis in.
    */
   readonly deleted: readonly string[];
-  /** Why the deletion did not run, or stopped before the last category. */
+  /** Why the deletion did not run, or stopped. */
   readonly skipped?: string;
+  /**
+   * Set when the deletion stopped on an analysis still deletable after its
+   * deletion. The sweep then leaves the repo unstamped, so the next sweep
+   * tries again.
+   */
+  readonly unfinished?: true;
 }
 
 /**
@@ -185,7 +202,8 @@ export async function convergeDefaultSetup(
 
 /**
  * A default-setup outcome with its stale-configuration deletion's result,
- * carrying `staleConfigurationsSkipped` only when the deletion set one.
+ * carrying `staleConfigurationsSkipped` and `staleConfigurationsUnfinished`
+ * only when the deletion set them.
  */
 function withStale(
   head: Pick<DefaultSetupConvergeResult, "outcome" | "reason">,
@@ -195,20 +213,32 @@ function withStale(
     ...head,
     staleConfigurationsDeleted: stale.deleted,
     ...(stale.skipped !== undefined ? { staleConfigurationsSkipped: stale.skipped } : {}),
+    ...(stale.unfinished === true ? { staleConfigurationsUnfinished: true } : {}),
   };
 }
 
 /**
- * Delete every `/language:*` CodeQL configuration on the default branch,
- * provided the shipped workflow is there. GitHub deletes one analysis at a
- * time, newest first, and a configuration disappears with its last
- * analysis, so each configuration's deletion follows the response's next
- * URL until none is returned. Under `dryRun` nothing is deleted and the
- * categories that would be are returned.
+ * Delete each `/language:*` CodeQL configuration on the default branch
+ * that holds an analysis GitHub lists as `deletable`, provided the shipped
+ * workflow is there; a category with no deletable analysis is left in
+ * place and not reported. GitHub deletes one analysis at a
+ * time, starting from one it lists as `deletable`, and a category can hold
+ * several analysis sets, each with its own deletable analysis. So each pass
+ * lists the analyses and, per category, starts a deletion from its newest
+ * deletable analysis with `confirm_delete`, following the response's next
+ * URL until none is returned; passes repeat until no stale category has a
+ * deletable analysis. Under `dryRun` nothing is deleted and the categories
+ * the first pass would start from are returned.
  *
  * A missing workflow returns `skipped` before anything is listed. A
- * 403/404 on the list, or on any deletion, returns `skipped` with the
- * categories already deleted; any other non-ok status throws.
+ * 403/404 on a list, or on any deletion, returns `skipped`; any other
+ * non-ok status throws. A list that still shows as deletable an analysis
+ * this call already started a deletion from returns `skipped` naming its
+ * category, and sets `unfinished`. On that return and on a 403/404 on a
+ * deletion, `deleted` leaves out every category the pass's list shows a
+ * deletable analysis in, even one whose chain ran to its end; on a 403/404
+ * on a list it can name a category whose chain ran in the pass before and
+ * that still holds a deletable analysis.
  *
  * It does not read default setup itself, so the caller must already have
  * it at `not-configured`: a `changed` or `already-converged` outcome of
@@ -228,41 +258,53 @@ export async function deleteStaleConfigurations(
     };
   }
 
-  const list = await client.listCodeqlAnalyses(owner, repo, workflow.branch);
-  if (list.kind === "unavailable") {
-    return { deleted: [], skipped: `code scanning analyses unavailable (${list.status})` };
-  }
+  // Categories whose deletion chain ran to its end, in that order, and the
+  // analyses a chain started from.
+  const finished: string[] = [];
+  const started = new Set<number>();
+  for (;;) {
+    const list = await client.listCodeqlAnalyses(owner, repo, workflow.branch);
+    if (list.kind === "unavailable") {
+      return { deleted: finished, skipped: `code scanning analyses unavailable (${list.status})` };
+    }
 
-  // The list is newest first, so the first analysis seen for a category is
-  // the one deletion starts from.
-  const configurations = new Map<string, { newestId: number; count: number }>();
-  for (const analysis of list.analyses) {
-    if (!analysis.category.startsWith(STALE_CATEGORY_PREFIX)) continue;
-    const seen = configurations.get(analysis.category);
-    if (seen === undefined) {
-      configurations.set(analysis.category, { newestId: analysis.id, count: 1 });
-    } else {
-      seen.count++;
+    // The list is newest first, so the first deletable analysis seen for a
+    // category is the one this pass starts from.
+    const starts = new Map<string, number>();
+    for (const analysis of list.analyses) {
+      if (!analysis.category.startsWith(STALE_CATEGORY_PREFIX) || !analysis.deletable) continue;
+      if (!starts.has(analysis.category)) starts.set(analysis.category, analysis.id);
+    }
+
+    if (dryRun) {
+      return { deleted: [...starts.keys()] };
+    }
+    if (starts.size === 0) {
+      return { deleted: finished };
+    }
+    for (const [category, id] of starts) {
+      if (started.has(id)) {
+        return {
+          deleted: finished.filter((c) => !starts.has(c)),
+          skipped: `analysis ${id} in ${category} is still deletable after its deletion`,
+          unfinished: true,
+        };
+      }
+    }
+
+    for (const [category, id] of starts) {
+      started.add(id);
+      let res = await client.deleteAnalysis(owner, repo, id);
+      while (res.kind === "deleted" && res.next !== undefined) {
+        res = await client.deleteAnalysisAt(res.next);
+      }
+      if (res.kind === "unavailable") {
+        return {
+          deleted: finished.filter((c) => !starts.has(c)),
+          skipped: `code scanning analysis deletion unavailable (${res.status}) at ${category}`,
+        };
+      }
+      if (!finished.includes(category)) finished.push(category);
     }
   }
-
-  if (dryRun) {
-    return { deleted: [...configurations.keys()] };
-  }
-
-  const deleted: string[] = [];
-  for (const [category, { newestId, count }] of configurations) {
-    let res = await client.deleteAnalysis(owner, repo, newestId, count === 1);
-    while (res.kind === "deleted" && res.next !== undefined) {
-      res = await client.deleteAnalysisAt(res.next);
-    }
-    if (res.kind === "unavailable") {
-      return {
-        deleted,
-        skipped: `code scanning analysis deletion unavailable (${res.status}) at ${category}`,
-      };
-    }
-    deleted.push(category);
-  }
-  return { deleted };
 }

@@ -156,14 +156,30 @@ earlier per-language matrix — uploaded one CodeQL configuration per
 language, under a `/language:` category the shipped workflow never
 writes, so those configurations stop updating and would otherwise sit
 in the repo's Security tab forever with their last alerts. The sweep
-deletes every `/language:` configuration on the default branch, and
-no category outside that prefix, since only the setups it replaces
-wrote it and a third-party tool's category is not its to remove.
+deletes each `/language:` configuration on the default branch that
+GitHub lists a deletable analysis for, and no category outside that
+prefix, since only the setups it replaces wrote it and a third-party
+tool's category is not its to remove. A deletion can only start from
+an analysis listed as deletable, so a `/language:` category with none
+is left as it is, and the sweep does not report it.
 Deleting a configuration cannot be undone, so the deletion runs only
 once default setup is not-configured and the shipped workflow is on
 the default branch; a repo whose converger pull request merges during
 the sweep gets the deletion again before it is stamped, so the stamp
 never stands on a default branch the deletion has not seen.
+
+The sweep confirms every deletion it starts with `confirm_delete`,
+whatever the number of analyses the category lists: removing the whole
+configuration, its last analysis and alert history included, is the
+purpose, so there is no case in which it would hold the confirmation
+back. After the deletions it lists the analyses again, and repeats
+while the list still shows a deletable analysis under the prefix, so a
+category that one chain of deletions does not empty is still cleared in
+the same sweep. Where a list still shows as deletable an analysis the
+sweep already started a deletion from, another round would make no
+progress: the sweep stops deleting there, reports the category, and
+leaves the repo unstamped without failing it, so the next tick tries
+again.
 
 ### Community files are the org's own, seeded once
 
