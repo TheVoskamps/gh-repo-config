@@ -288,205 +288,315 @@ jobs:
           if [ "${#candidates[@]}" -gt 0 ]; then
             node_version_file="$(python3 -c '
           # Prints the first candidate that pins Node, or nothing, and exits
-          # 0 whatever a candidate holds. Whether a candidate pins Node turns
-          # on the files its own read opens alone, never on the candidates
-          # judged before it. A candidate is skipped when a file its read
-          # opens is not a regular file git tracks at mode 100644 or 100755
-          # inside the checkout with no symlink in its path, is over CAP
-          # bytes, fails to decode as UTF-8 or parse, or would take more than
-          # HOPS `volta.extends` hops.
+          # 0 whatever a candidate holds. A candidate pins Node when the
+          # getNodeVersionFromFile of actions/setup-node@949feb2 reads from it a
+          # value that setup-node resolves, by the rule `resolves` states. Whether
+          # a candidate pins Node turns on the files its own read opens alone,
+          # never on the candidates judged before it.
           #
-          # Every value a candidate pins is one actions/setup-node resolves,
-          # by the rule `resolves` states, and a value it cannot resolve, such
-          # as `system`, a bare `lts` or a `ref:` value, pins nothing: that
-          # holds for a mise entry, a .tool-versions, .nvmrc or .node-version
-          # line, a JSON field and the file a `volta.extends` names alike.
+          # setup-node reads every file the same way, whatever its name, from its
+          # text decoded as UTF-8 with U+FFFD for each invalid byte sequence:
           #
-          # A mise file pins Node when its `[tools] node` entry is a
-          # non-empty string, or a table whose `version` is one.
-          # .nvmrc, .node-version and .tool-versions are read as
-          # actions/setup-node reads them. NODE_VERSION is its
-          # pattern, the JavaScript `/^(?:node(js)?\s+)?v?(?<version>[^\s]+)$/m`,
-          # spelled out with WS as the JavaScript `\s` set and EOL as the
-          # JavaScript line terminators, so LF, CR, CRLF, U+2028 and U+2029
-          # each end a line. setup-node reads its version from the first line
-          # the pattern matches, as the second group of the pattern.
-          # .tool-versions pins Node when that line is a `node` or `nodejs`
-          # line. A file with no line the pattern matches pins nothing.
+          # - As JSON first. A JSON object or array is read as a package.json, and
+          #   its value is the first that is set, in JavaScript truthiness, of
+          #   `volta.node`, the `version` of the first `devEngines.runtime` entry
+          #   whose `name` is node, `engines.node` and the value of the file
+          #   `volta.extends` names, relative to the file naming it. That read
+          #   throws on a `devEngines.runtime` entry before the node entry that is
+          #   null or whose `name` is neither null nor a string, on a
+          #   `volta.extends` that is not a string, and on one naming a path that
+          #   does not exist or is a directory; setup-node then goes on as for
+          #   text that is not JSON.
+          # - Then as TOML, which tomllib parses as TOML 1.0, where setup-node
+          #   parses it with smol-toml 1.7.1. A set `tools.node` is the value when
+          #   it is a string, its `version` when it is a table whose `version` is
+          #   set, and nothing otherwise.
+          # - Then from the first line NODE_VERSION matches, as the second group
+          #   of the pattern, or else as the whole text, trimmed.
           #
-          # setup-node parses .nvmrc and .node-version as JSON first, and
-          # reads a JSON object or array as a package.json: it pins Node only
-          # through the first of `volta.node`, a `devEngines.runtime` entry
-          # whose `name` is node and that has a `version`, `engines.node`
-          # and `volta.extends` that is set, in JavaScript truthiness. A
-          # value there that is not a non-empty string pins nothing, and so
-          # does a `devEngines.runtime` entry setup-node fails on, one that
-          # is null or whose `name` is neither null nor a string.
-          # `volta.extends` names the file the read continues in, relative to
-          # the file naming it, and pins nothing when it is absolute or
-          # resolves outside the checkout; that file is read by these rules
-          # as a mise file when its name ends .toml and as .nvmrc otherwise.
-          # Text that is not JSON, including text json.loads gives up on as
-          # nested too deeply, is read by the line rule. Any other .nvmrc or
-          # .node-version pins Node when the first line the pattern matches is
-          # not a `#` comment.
+          # NODE_VERSION is the pattern setup-node reads a line with, the
+          # JavaScript `/^(?:node(js)?\s+)?v?(?<version>[^\s]+)$/m`, spelled out
+          # with WS as the JavaScript `\s` set and EOL as the JavaScript line
+          # terminators, so LF, CR, CRLF, U+2028 and U+2029 each end a line.
+          #
+          # A value that is not a non-empty string pins nothing. A candidate is
+          # skipped when a file its read opens is not a regular file git tracks
+          # at mode 100644 or 100755 inside the checkout with no symlink in its
+          # path, or is over CAP bytes, or when its read would take more than
+          # HOPS `volta.extends` hops or name an absolute path or one outside the
+          # checkout.
           import json, os, re, stat, subprocess, sys, tomllib
 
           CAP = 1 << 20
           HOPS = 8
-          WS = r"\t\n\v\f\r \xa0\U00001680\U00002000-\U0000200a\U00002028\U00002029\U0000202f\U0000205f\U00003000\U0000feff"
-          EOL = r"\n\r\U00002028\U00002029"
-          NODE_VERSION = re.compile(
-              rf"(?:^|(?<=[{EOL}]))(node(?:js)?[{WS}]+)?v?([^{WS}]+)(?=[{EOL}]|\Z)"
+          MAX_SAFE = 2**53 - 1
+          WS_CHARS = "".join(
+              map(chr, [9, 10, 11, 12, 13, 32, 0xA0, 0x1680, *range(0x2000, 0x200B), 0x2028, 0x2029, 0x202F, 0x205F, 0x3000, 0xFEFF])
           )
-
-          # node-semver 7, which setup-node resolves a version with, reads a
-          # range by these patterns, spelled with S for the JavaScript `\s` and
-          # [0-9] for its `\d`.
+          WS = re.escape(WS_CHARS)
+          EOL = re.escape("".join(map(chr, [10, 13, 0x2028, 0x2029])))
           S = f"[{WS}]"
-          NUM = r"0|[1-9][0-9]*"
-          PREID = rf"(?:[0-9]*[a-zA-Z-][a-zA-Z0-9-]*|{NUM})"
-          PREIDLOOSE = r"(?:[0-9]*[a-zA-Z-][a-zA-Z0-9-]*|[0-9]+)"
+          NODE_VERSION = re.compile(rf"(?:^|(?<=[{EOL}]))(node(?:js)?{S}+)?v?([^{WS}]+)(?=[{EOL}]|\Z)")
+
+          # node-semver 7.8.5, which setup-node bundles, reads a version and a
+          # range by these patterns, its safeRe forms, spelled with S for the
+          # JavaScript `\s`, [0-9] for its `\d` and fullmatch or \Z for its `$`.
+          NUM = r"0|[1-9][0-9]{0,256}"
+          NUMLOOSE = r"[0-9]{1,256}"
+          NONNUM = r"[0-9]{0,256}[a-zA-Z-][a-zA-Z0-9-]{0,250}"
+          PREID = rf"(?:{NONNUM}|{NUM})"
+          PREIDLOOSE = rf"(?:{NONNUM}|{NUMLOOSE})"
           PRE = rf"(?:-({PREID}(?:\.{PREID})*))"
-          BUILD = r"(?:\+([a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*))"
-          GTLT = r"((?:<|>)?=?)"
+          PRELOOSE = rf"(?:-?({PREIDLOOSE}(?:\.{PREIDLOOSE})*))"
+          BUILDID = r"[a-zA-Z0-9-]{1,250}"
+          BUILD = rf"(?:\+({BUILDID}(?:\.{BUILDID})*))"
           FULLPLAIN = rf"v?({NUM})\.({NUM})\.({NUM}){PRE}?{BUILD}?"
-          LOOSEPLAIN = rf"[v={WS}]*([0-9]+)\.([0-9]+)\.([0-9]+)(?:-?({PREIDLOOSE}(?:\.{PREIDLOOSE})*))?{BUILD}?"
+          LOOSEPLAIN = rf"[v={WS}]*({NUMLOOSE})\.({NUMLOOSE})\.({NUMLOOSE}){PRELOOSE}?{BUILD}?"
+          GTLT = r"((?:<|>)?=?)"
           XID = rf"{NUM}|x|X|\*"
           XPLAIN = rf"[v={WS}]*({XID})(?:\.({XID})(?:\.({XID})(?:{PRE})?{BUILD}?)?)?"
+          FULL = re.compile(FULLPLAIN)
+          COERCE = re.compile(r"(^|[^0-9])([0-9]{1,16})(?:\.([0-9]{1,16}))?(?:\.([0-9]{1,16}))?(?:\Z|[^0-9])")
+          BUILDSTRIP = re.compile(r"\+([a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*)")
+          BUILDONE = re.compile(BUILD)
+          HYPHEN = re.compile(rf"{S}?({XPLAIN}){S}-{S}({XPLAIN}){S}?")
+          COMPARATORTRIM = re.compile(rf"({S}?){GTLT}{S}?({LOOSEPLAIN}|{XPLAIN})")
+          TILDETRIM = re.compile(rf"({S}?)~>?{S}")
+          CARETTRIM = re.compile(rf"({S}?)\^{S}")
+          TILDE = re.compile(rf"~>?{XPLAIN}")
+          CARET = re.compile(rf"\^{XPLAIN}")
+          XRANGE = re.compile(rf"{GTLT}{S}?{XPLAIN}")
+          STAR = re.compile(rf"(<|>)?=?{S}?\*")
+          GTE0 = re.compile(rf"{S}?>={S}?0\.0\.0{S}?")
+          GTE0PRE = re.compile(rf"{S}?>={S}?0\.0\.0-0{S}?")
+          COMPARATOR = re.compile(rf"{GTLT}{S}?({FULLPLAIN})")
+          RUN = re.compile(rf"[v={WS}]+")
 
 
-          def version(value):
-              return isinstance(value, str) and value != ""
+          class Throws(Exception):
+              # setup-node throws here, and the JSON read it is in goes on as for
+              # text that is not JSON.
+              pass
 
 
-          def trim(text):
-              return re.sub(rf"^{S}+|{S}+\Z", "", text)
+          class Skip(Exception):
+              # Outside the bounds this read keeps to: the candidate pins nothing.
+              pass
+
+
+          def js_trim(text):
+              return text.strip(WS_CHARS)
+
+
+          def split_ws(text):
+              return re.split(f"{S}+", text)
+
+
+          def semver(text):
+              # The version node-semver parses text as, or None where it throws.
+              if len(text) > 256:
+                  return None
+              found = FULL.fullmatch(js_trim(text))
+              if found is None or max(map(int, found.group(1, 2, 3))) > MAX_SAFE:
+                  return None
+              major, minor, patch, pre = found.group(1, 2, 3, 4)
+              return f"{major}.{minor}.{patch}" + (f"-{pre}" if pre else "")
+
+
+          def clean(value):
+              return semver(re.sub("^[=v]+", "", js_trim(value)))
+
+
+          def coerce(raw):
+              found = COERCE.search(raw)
+              if found is None:
+                  return None
+              return semver(f"{found.group(2)}.{found.group(3) or 0}.{found.group(4) or 0}")
 
 
           def is_x(part):
               return not part or part.lower() == "x" or part == "*"
 
 
-          def semver(text):
-              # Whether node-semver parses text as one version.
-              found = re.fullmatch(FULLPLAIN, text)
-              return found is not None and len(text) <= 256 and max(map(int, found.group(1, 2, 3))) < 2**53
-
-
-          def caret(comp):
-              found = re.fullmatch(rf"\^{XPLAIN}", comp)
+          def caret(comp, z):
+              found = CARET.fullmatch(comp)
               if found is None:
                   return comp
-              major, minor, patch, pre = found.group(1, 2, 3, 4)
-              if is_x(major):
+              M, m, p, pr = found.group(1, 2, 3, 4)
+              if is_x(M):
                   return ""
-              if is_x(minor):
-                  return f">={major}.0.0 <{int(major) + 1}.0.0-0"
-              if is_x(patch):
-                  upper = f"{major}.{int(minor) + 1}.0-0" if major == "0" else f"{int(major) + 1}.0.0-0"
-                  return f">={major}.{minor}.0 <{upper}"
-              lower = f">={major}.{minor}.{patch}" + (f"-{pre}" if pre else "")
-              if major != "0":
-                  return f"{lower} <{int(major) + 1}.0.0-0"
-              if minor != "0":
-                  return f"{lower} <{major}.{int(minor) + 1}.0-0"
-              return f"{lower} <{major}.{minor}.{int(patch) + 1}-0"
+              if is_x(m):
+                  return f">={M}.0.0{z} <{int(M) + 1}.0.0-0"
+              if is_x(p):
+                  upper = f"{M}.{int(m) + 1}.0-0" if M == "0" else f"{int(M) + 1}.0.0-0"
+                  return f">={M}.{m}.0{z} <{upper}"
+              lower = f">={M}.{m}.{p}" + (f"-{pr}" if pr else "")
+              if M != "0":
+                  return f"{lower} <{int(M) + 1}.0.0-0"
+              if m != "0":
+                  return f"{lower} <{M}.{int(m) + 1}.0-0"
+              return f"{lower} <{M}.{m}.{int(p) + 1}-0"
 
 
-          def tilde(comp):
-              found = re.fullmatch(rf"~>?{XPLAIN}", comp)
+          def tilde(comp, z):
+              found = TILDE.fullmatch(comp)
               if found is None:
                   return comp
-              major, minor, patch, pre = found.group(1, 2, 3, 4)
-              if is_x(major):
+              M, m, p, pr = found.group(1, 2, 3, 4)
+              if is_x(M):
                   return ""
-              if is_x(minor):
-                  return f">={major}.0.0 <{int(major) + 1}.0.0-0"
-              lower = f">={major}.{minor}." + ("0" if is_x(patch) else patch + (f"-{pre}" if pre else ""))
-              return f"{lower} <{major}.{int(minor) + 1}.0-0"
+              if is_x(m):
+                  return f">={M}.0.0{z} <{int(M) + 1}.0.0-0"
+              if is_x(p):
+                  return f">={M}.{m}.0{z} <{M}.{int(m) + 1}.0-0"
+              return f">={M}.{m}.{p}" + (f"-{pr}" if pr else "") + f" <{M}.{int(m) + 1}.0-0"
 
 
-          def xrange(comp):
-              comp = trim(comp)
-              found = re.fullmatch(rf"{GTLT}{S}*{XPLAIN}", comp)
+          def xrange(comp, incpr):
+              comp = js_trim(comp)
+              found = XRANGE.fullmatch(comp)
               if found is None:
                   return comp
-              gtlt, major, minor, patch = found.group(1, 2, 3, 4)
-              if (is_x(major) and not is_x(minor)) or (is_x(minor) and patch and not is_x(patch)):
+              gtlt, M, m, p = found.group(1, 2, 3, 4)
+              if (is_x(M) and not is_x(m)) or (is_x(m) and p and not is_x(p)):
                   return comp
-              xm = is_x(major) or is_x(minor)
-              anyx = xm or is_x(patch)
-              if gtlt == "=" and anyx:
+              xM = is_x(M)
+              xm = xM or is_x(m)
+              xp = xm or is_x(p)
+              if gtlt == "=" and xp:
                   gtlt = ""
-              if is_x(major):
+              pr = "-0" if incpr else ""
+              if xM:
                   return "<0.0.0-0" if gtlt in (">", "<") else "*"
-              if gtlt and anyx:
-                  top, mid = int(major), 0 if xm else int(minor)
+              if gtlt and xp:
+                  M, m, p = int(M), 0 if xm else int(m), 0
                   if gtlt == ">":
-                      gtlt, top, mid = (">=", top + 1, 0) if xm else (">=", top, mid + 1)
+                      gtlt = ">="
+                      M, m = (M + 1, 0) if xm else (M, m + 1)
                   elif gtlt == "<=":
-                      gtlt, top, mid = ("<", top + 1, mid) if xm else ("<", top, mid + 1)
-                  return f"{gtlt}{top}.{mid}.0" + ("-0" if gtlt == "<" else "")
+                      gtlt = "<"
+                      M, m = (M + 1, m) if xm else (M, m + 1)
+                  if gtlt == "<":
+                      pr = "-0"
+                  return f"{gtlt}{M}.{m}.{p}{pr}"
               if xm:
-                  return f">={major}.0.0 <{int(major) + 1}.0.0-0"
-              if anyx:
-                  return f">={major}.{minor}.0 <{major}.{int(minor) + 1}.0-0"
+                  return f">={M}.0.0{pr} <{int(M) + 1}.0.0-0"
+              if xp:
+                  return f">={M}.{m}.0{pr} <{M}.{int(m) + 1}.0-0"
               return comp
 
 
-          def comparators(part):
-              # The comparators node-semver splits one `||` alternative into.
-              part = re.sub(BUILD, "", part)
-              hyphen = re.fullmatch(rf"{S}*({XPLAIN}){S}+-{S}+({XPLAIN}){S}*", part)
-              if hyphen:
-                  start, major, minor, patch = hyphen.group(1, 2, 3, 4)
-                  end, top, mid, low, pre = hyphen.group(7, 8, 9, 10, 11)
-                  if is_x(major):
-                      lower = ""
-                  elif is_x(minor):
-                      lower = f">={major}.0.0"
-                  elif is_x(patch):
-                      lower = f">={major}.{minor}.0"
-                  else:
-                      lower = f">={start}"
-                  if is_x(top):
-                      upper = ""
-                  elif is_x(mid):
-                      upper = f"<{int(top) + 1}.0.0-0"
-                  elif is_x(low):
-                      upper = f"<{top}.{int(mid) + 1}.0-0"
-                  elif pre:
-                      upper = f"<={top}.{mid}.{low}-{pre}"
-                  else:
-                      upper = f"<={end}"
-                  part = trim(f"{lower} {upper}")
-              part = re.sub(rf"({S}*){GTLT}{S}*({LOOSEPLAIN}|{XPLAIN})", r"\1\2\3", part)
-              part = re.sub(rf"({S}*)~>?{S}+", r"\1~", part)
-              part = re.sub(rf"({S}*)\^{S}+", r"\1^", part)
-              comps = []
-              for comp in part.split(" "):
-                  comp = re.sub(BUILD, "", comp, count=1)
-                  comp = " ".join(caret(c) for c in re.split(f"{S}+", trim(comp)))
-                  comp = " ".join(tilde(c) for c in re.split(f"{S}+", trim(comp)))
-                  comp = " ".join(xrange(c) for c in re.split(f"{S}+", comp))
-                  comps.append(re.sub(rf"(<|>)?=?{S}*\*", "", trim(comp), count=1))
-              return [
-                  "" if re.fullmatch(rf"{S}*>={S}*0\.0\.0{S}*", c) else c
-                  for c in map(trim, re.split(f"{S}+", " ".join(comps)))
-              ]
+          def hyphen(found, incpr):
+              start, M, m, p, pr = found.group(1, 2, 3, 4, 5)
+              end, top, mid, low, endpr = found.group(7, 8, 9, 10, 11)
+              z = "-0" if incpr else ""
+              if is_x(M):
+                  lower = ""
+              elif is_x(m):
+                  lower = f">={M}.0.0{z}"
+              elif is_x(p):
+                  lower = f">={M}.{m}.0{z}"
+              else:
+                  lower = f">={start}" + ("" if pr else z)
+              if is_x(top):
+                  upper = ""
+              elif is_x(mid):
+                  upper = f"<{int(top) + 1}.0.0-0"
+              elif is_x(low):
+                  upper = f"<{top}.{int(mid) + 1}.0-0"
+              elif endpr:
+                  upper = f"<={top}.{mid}.{low}-{endpr}"
+              elif incpr:
+                  upper = f"<{top}.{mid}.{int(low) + 1}-0"
+              else:
+                  upper = f"<={end}"
+              return js_trim(f"{lower} {upper}")
+
+
+          def comparator_trim(text):
+              # COMPARATORTRIM replaced globally. An attempt that fails at a run of
+              # `v`, `=` and whitespace fails at every later position in that run,
+              # since each of them reaches the end of the run with the same pattern
+              # left to match, so the scan skips the rest of the run.
+              out, done, at = [], 0, 0
+              while at < len(text):
+                  found = COMPARATORTRIM.match(text, at)
+                  if found:
+                      out.append(text[done : found.start()] + found.expand(r"\1\2\3"))
+                      done = at = found.end()
+                      continue
+                  run = RUN.match(text, at)
+                  at = run.end() if run else at + 1
+              return "".join(out) + text[done:]
 
 
           def comparator(comp):
-              # Whether node-semver reads comp as one comparator.
-              return comp == "" or semver(re.sub(rf"^(?:<|>)?=?{S}*", "", comp))
+              # The value of the node-semver Comparator for comp, or None where it
+              # throws.
+              comp = " ".join(split_ws(js_trim(comp)))
+              if comp == "":
+                  return ""
+              found = COMPARATOR.fullmatch(comp)
+              version = found and semver(found.group(2))
+              if not version:
+                  return None
+              return ("" if found.group(1) == "=" else found.group(1)) + version
 
 
-          def node_range(spec):
-              # Whether node-semver reads spec as a range, which semver.satisfies
-              # needs to match any release.
-              alternatives = re.sub(f"{S}+", " ", trim(spec)).split("||")
-              return all(comparator(c) for part in alternatives for c in comparators(trim(part)))
+          def parse_range(part, incpr):
+              part = BUILDSTRIP.sub("", part)
+              found = HYPHEN.fullmatch(part)
+              if found:
+                  part = hyphen(found, incpr)
+              part = comparator_trim(part)
+              part = TILDETRIM.sub(r"\1~", part)
+              part = CARETTRIM.sub(r"\1^", part)
+              z = "-0" if incpr else ""
+              comps = []
+              for comp in part.split(" "):
+                  comp = BUILDONE.sub("", comp, count=1)
+                  comp = " ".join(caret(c, z) for c in split_ws(js_trim(comp)))
+                  comp = " ".join(tilde(c, z) for c in split_ws(js_trim(comp)))
+                  comp = " ".join(xrange(c, incpr) for c in split_ws(comp))
+                  comps.append(STAR.sub("", js_trim(comp), count=1))
+              values = []
+              for comp in split_ws(" ".join(comps)):
+                  comp = js_trim(comp)
+                  value = comparator("" if (GTE0PRE if incpr else GTE0).fullmatch(comp) else comp)
+                  if value is None:
+                      return None
+                  values.append(value)
+              if "<0.0.0-0" in values:
+                  return ["<0.0.0-0"]
+              values = list(dict.fromkeys(values))
+              if len(values) > 1 and "" in values:
+                  values.remove("")
+              return values
+
+
+          def node_range(text, incpr):
+              # The range node-semver formats text as, or None where it throws.
+              sets = [parse_range(js_trim(part), incpr) for part in re.sub(f"{S}+", " ", js_trim(text)).split("||")]
+              if None in sets:
+                  return None
+              if len(sets) > 1:
+                  sets = [c for c in sets if c[0] != "<0.0.0-0"] or sets[:1]
+                  sets = next(([c] for c in sets if c == [""]), sets) if len(sets) > 1 else sets
+              return "||".join(" ".join(c) for c in sets)
+
+
+          def official(value):
+              return clean(value) is not None or node_range(value, False) is not None
+
+
+          def prerelease(value, distribution):
+              raw, _, rest = value.partition("-")
+              valid = semver(raw) is not None
+              if rest != distribution:
+                  return node_range(value, not valid) is not None
+              version = raw if valid else coerce(raw)
+              bounds = version and node_range(f"^{version}-{distribution}", False)
+              return bounds is not None and node_range((bounds or "*") + "-0", not valid) is not None
 
 
           def lts(alias):
@@ -499,50 +609,40 @@ jobs:
               # settled at run time.
               if alias == "*" or (re.fullmatch("[a-z]+", alias) is not None and alias != "constructor"):
                   return True
-              number = re.fullmatch(r"-(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:e[+-]?[0-9]+)?", trim(alias))
+              number = re.fullmatch(r"-(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:e[+-]?[0-9]+)?", js_trim(alias))
               return number is not None and float(number.group(0)) < 0 and float(number.group(0)).is_integer()
 
 
           def resolves(value):
-              # Whether setup-node accepts value as a Node version. A nightly or
-              # v8-canary value that is a version, a dash and the distribution
-              # name takes the version setup-node coerces out of it, and any
-              # other such value must be a node-semver range. Any other value
-              # that holds no `rc` and starts `lts/` is accepted only as the
-              # alias `lts` accepts, which setup-node reads as the text between
-              # that `lts/` and the next one, lowercased; one that holds no `rc`
-              # is also accepted as `current`, `latest` or `node`. Every other
-              # value is accepted as a version once leading `=` and `v` are
-              # stripped, or as a node-semver range. Whether a release matches
-              # the value is settled at run time. A value over 256 characters,
-              # the longest version node-semver parses, pins nothing, which
-              # bounds the time the patterns take on any value.
-              if len(value) > 256:
-                  return False
+              # Whether setup-node resolves value; whether a release matches it is
+              # settled at run time. A value holding `nightly`, else one holding
+              # `v8-canary`, is read as that distribution whatever else it holds,
+              # an `lts/` prefix included. Split at its first dash, such a value
+              # whose remainder is the distribution name stands for the caret range
+              # of its first part, or of the version node-semver coerces out of
+              # that part when it is no version; any other must be a node-semver
+              # range. Any other value holding `rc`, and any value no arm below
+              # takes, must be a version once trimmed and stripped of leading `=`
+              # and `v`, or a node-semver range. A value starting `lts/` is read
+              # only as the alias `lts` accepts, the text between that `lts/` and
+              # the next one, lowercased, and `current`, `latest` and `node` name
+              # the newest release.
               for distribution in ("nightly", "v8-canary"):
                   if distribution in value:
-                      raw, _, pre = value.partition("-")
-                      if pre == distribution:
-                          found = re.search(
-                              r"(?:^|[^0-9])([0-9]{1,16})(?:\.([0-9]{1,16}))?(?:\.([0-9]{1,16}))?(?:[^0-9]|\Z)", raw
-                          )
-                          return found is not None and max(int(n or 0) for n in found.group(1, 2, 3)) < 2**53
-                      return node_range(value)
+                      return prerelease(value, distribution)
               if "rc" not in value:
                   if value.startswith("lts/"):
                       return lts(value.split("lts/")[1].lower())
                   if value in ("current", "latest", "node"):
                       return True
-              return semver(re.sub("^[=v]+", "", trim(value))) or node_range(value)
-
-
-          def pinned(value):
-              return version(value) and resolves(value)
+              return official(value)
 
 
           def truthy(value):
               # JavaScript truthiness, under which an empty object or array is true.
-              return isinstance(value, (dict, list)) or bool(value)
+              if isinstance(value, (bool, int, float)):
+                  return value == value and bool(value)
+              return value is not None and value != ""
 
 
           def get(value, key):
@@ -554,12 +654,88 @@ jobs:
               raise ValueError(constant)
 
 
+          def deep_json(text):
+              # JSON.parse for text too deeply nested for json.loads, without
+              # recursion.
+              space = re.compile(r"[ \t\n\r]*")
+              number = re.compile(r"-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][-+]?[0-9]+)?")
+              stack = []
+
+              def key(at):
+                  if text[at : at + 1] != "\"":
+                      raise ValueError(at)
+                  name, at = json.decoder.scanstring(text, at + 1, True)
+                  at = space.match(text, at).end()
+                  if text[at : at + 1] != ":":
+                      raise ValueError(at)
+                  stack[-1][1] = name
+                  return space.match(text, at + 1).end()
+
+              at = space.match(text, 0).end()
+              while True:
+                  head = text[at : at + 1]
+                  if head in ("{", "["):
+                      container = {} if head == "{" else []
+                      at = space.match(text, at + 1).end()
+                      if text[at : at + 1] != ("}" if head == "{" else "]"):
+                          stack.append([container, None])
+                          at = key(at) if head == "{" else at
+                          continue
+                      value, at = container, at + 1
+                  elif head == "\"":
+                      value, at = json.decoder.scanstring(text, at + 1, True)
+                  elif found := number.match(text, at):
+                      value, at = float(found.group(0)), found.end()
+                  else:
+                      for word, value in (("true", True), ("false", False), ("null", None)):
+                          if text.startswith(word, at):
+                              at += len(word)
+                              break
+                      else:
+                          raise ValueError(at)
+                  while True:
+                      at = space.match(text, at).end()
+                      if not stack:
+                          if at != len(text):
+                              raise ValueError(at)
+                          return value
+                      container, name = stack[-1]
+                      if isinstance(container, dict):
+                          container[name] = value
+                      else:
+                          container.append(value)
+                      if text[at : at + 1] == ",":
+                          at = space.match(text, at + 1).end()
+                          at = key(at) if isinstance(container, dict) else at
+                          break
+                      if text[at : at + 1] != ("}" if isinstance(container, dict) else "]"):
+                          raise ValueError(at)
+                      value, at = stack.pop()[0], at + 1
+
+
+          def parse_json(text):
+              try:
+                  return json.loads(text, parse_constant=not_json, parse_int=float)
+              except RecursionError:
+                  return deep_json(text)
+
+
           def read(path):
+              # getNodeVersionFromFile throws on a path that holds NUL or does not
+              # exist, for which fs.existsSync is false, and on a directory, which
+              # fs.readFileSync fails on.
+              if "\0" in path:
+                  raise Throws(path)
               parts = path.split("/")
               for i in range(len(parts)):
-                  mode = os.lstat("/".join(parts[: i + 1])).st_mode
+                  try:
+                      mode = os.lstat("/".join(parts[: i + 1])).st_mode
+                  except OSError:
+                      raise Throws(path)
                   if stat.S_ISLNK(mode):
-                      raise ValueError(path)
+                      raise Skip(path)
+              if stat.S_ISDIR(mode):
+                  raise Throws(path)
               staged = subprocess.run(
                   ["git", "--literal-pathspecs", "ls-files", "--stage", "-z", "--", path],
                   capture_output=True,
@@ -572,67 +748,80 @@ jobs:
                   or name != os.fsencode(path)
                   or meta.split(b" ")[0] not in (b"100644", b"100755")
               ):
-                  raise ValueError(path)
+                  raise Skip(path)
               with open(path, "rb", opener=lambda p, flags: os.open(p, flags | os.O_NOFOLLOW)) as f:
                   contents = f.read(CAP + 1)
               if len(contents) > CAP:
-                  raise ValueError(path)
-              return contents.decode("utf-8")
+                  raise Skip(path)
+              return contents.decode("utf-8", "replace")
 
 
           def extended(path, target):
-              if not version(target) or os.path.isabs(target):
-                  raise ValueError(target)
+              # path.resolve against the file naming target, which node encodes
+              # with U+FFFD for a lone surrogate.
+              target = target.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "replace")
+              if os.path.isabs(target):
+                  raise Skip(target)
               resolved = os.path.normpath(os.path.join(os.path.dirname(path), target))
-              if resolved == "." or resolved.split("/")[0] == "..":
-                  raise ValueError(target)
+              if resolved.split("/")[0] == "..":
+                  raise Skip(target)
               return resolved
 
 
           def from_manifest(path, manifest, hops):
               volta = get(manifest, "volta")
               if truthy(get(volta, "node")):
-                  return pinned(get(volta, "node"))
+                  return volta["node"]
               runtime = get(get(manifest, "devEngines"), "runtime")
               if truthy(runtime):
                   for entry in runtime if isinstance(runtime, list) else [runtime]:
                       name = get(entry, "name")
                       if entry is None or not (name is None or isinstance(name, str)):
-                          raise ValueError(path)
+                          raise Throws(path)
                       if name is not None and name.lower() == "node" and truthy(get(entry, "version")):
-                          return pinned(get(entry, "version"))
+                          return entry["version"]
               engines = get(manifest, "engines")
               if truthy(get(engines, "node")):
-                  return pinned(get(engines, "node"))
+                  return engines["node"]
               if truthy(get(volta, "extends")):
+                  if not isinstance(volta["extends"], str):
+                      raise Throws(path)
                   if hops == HOPS:
-                      raise ValueError(path)
-                  return pins(extended(path, get(volta, "extends")), hops + 1)
-              return False
+                      raise Skip(path)
+                  return value_of(extended(path, volta["extends"]), hops + 1)
+              return None
 
 
-          def pins(path, hops=0):
+          def value_of(path, hops=0):
+              # The value getNodeVersionFromFile returns for path.
               contents = read(path)
-              if path.endswith(".toml"):
-                  tools = tomllib.loads(contents).get("tools")
-                  node = tools.get("node") if isinstance(tools, dict) else None
-                  return pinned(node.get("version")) if isinstance(node, dict) else pinned(node)
-              first = NODE_VERSION.search(contents)
-              if hops == 0 and path == ".tool-versions":
-                  return first is not None and first.group(1) is not None and resolves(first.group(2))
               try:
-                  manifest = json.loads(contents, parse_constant=not_json)
-              except (ValueError, RecursionError):
+                  manifest = parse_json(contents)
+              except ValueError:
                   manifest = None
               if isinstance(manifest, (dict, list)):
-                  return from_manifest(path, manifest, hops)
-              return first is not None and not first.group(0).startswith("#") and resolves(first.group(2))
+                  try:
+                      return from_manifest(path, manifest, hops)
+                  except Throws:
+                      pass
+              try:
+                  manifest = tomllib.loads(contents)
+              except Exception:
+                  manifest = None
+              node = get(get(manifest, "tools"), "node")
+              if truthy(node):
+                  if isinstance(node, dict) and truthy(node.get("version")):
+                      return node["version"]
+                  return node if isinstance(node, str) else None
+              first = NODE_VERSION.search(contents)
+              return first.group(2) if first else js_trim(contents)
 
 
           chosen = ""
           for candidate in sys.argv[1:]:
               try:
-                  pinning = pins(candidate)
+                  value = value_of(candidate)
+                  pinning = isinstance(value, str) and value != "" and resolves(value)
               except Exception:
                   pinning = False
               if pinning:

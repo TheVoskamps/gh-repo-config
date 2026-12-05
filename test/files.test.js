@@ -599,9 +599,9 @@ test("the install gate and the lockfile regen take Node from the repo's version 
   };
   const chosen = (toolVersions) => chosenFrom({ ".tool-versions": toolVersions });
 
-  // .tool-versions pins Node when the first line actions/setup-node's
-  // pattern matches is a `node` or `nodejs` line, with CR, LF and CRLF
-  // each ending a line.
+  // .tool-versions is read as every candidate is: from the first line
+  // actions/setup-node's pattern matches, with CR, LF and CRLF each ending
+  // a line, whether or not that line names node.
   assert.equal(chosen("node 20.11.0\n"), ".tool-versions");
   assert.equal(chosen("nodejs v20.11.0\n"), ".tool-versions");
   assert.equal(chosen("python 3.12.1\nnode 20.11.0\n"), ".tool-versions");
@@ -610,12 +610,12 @@ test("the install gate and the lockfile regen take Node from the repo's version 
   assert.equal(chosen("python 3.12.1\rnode 20.11.0\r"), ".tool-versions");
   assert.equal(chosen("python 3.12.1\n"), "");
   assert.equal(chosen("# node 20.11.0\n"), "");
-  assert.equal(chosen("node\n"), "");
+  assert.equal(chosen("node\n"), ".tool-versions");
   assert.equal(chosen("node # 20.11.0\n"), "");
   assert.equal(chosen("nodenv 1.0\n"), "");
   assert.equal(chosen("golang\nnode 20.11.0\n"), "");
   assert.equal(chosen("golang\r\nnode 20.11.0\r\n"), "");
-  assert.equal(chosen("20.11.0\n"), "");
+  assert.equal(chosen("20.11.0\n"), ".tool-versions");
   assert.equal(chosen(""), "");
 
   // A value actions/setup-node cannot resolve pins nothing, on every kind of
@@ -627,8 +627,9 @@ test("the install gate and the lockfile regen take Node from the repo's version 
   assert.equal(chosen("node lts/*\n"), ".tool-versions");
   assert.equal(chosen("nodejs 20.x\n"), ".tool-versions");
 
-  // .nvmrc and .node-version pin Node when the first line
-  // actions/setup-node's pattern matches is not a `#` comment.
+  // .nvmrc and .node-version are read from the first line
+  // actions/setup-node's pattern matches, or, with no such line, from the
+  // whole text trimmed; a `#` line the pattern matches pins nothing.
   for (const file of [".nvmrc", ".node-version"]) {
     const pick = (body) => chosenFrom({ [file]: body });
     assert.equal(pick("20.11.0\n"), file);
@@ -639,7 +640,10 @@ test("the install gate and the lockfile regen take Node from the repo's version 
     assert.equal(pick("#lts\n20\n"), "");
     assert.equal(pick("#lts\r\n20\r\n"), "");
     assert.equal(pick("#lts\r20\r"), "");
-    assert.equal(pick("  20.11.0  \n"), "");
+    assert.equal(pick("  20.11.0  \n"), file);
+    assert.equal(pick(">=18 <22\n"), file);
+    assert.equal(pick("^18 || ^20\r\n"), file);
+    assert.equal(pick("# 20\n"), "");
     assert.equal(pick("# the LTS line\n"), "");
     assert.equal(pick("\n \r\n"), "");
     assert.equal(pick(""), "");
@@ -655,6 +659,37 @@ test("the install gate and the lockfile regen take Node from the repo's version 
     assert.equal(pick(">=20\n"), file);
     assert.equal(pick("^20.11\n"), file);
     assert.equal(pick("22-nightly\n"), file);
+
+    // TOML is tried on every candidate, between the JSON and line reads.
+    assert.equal(pick('[tools]\nnode = "20"\n'), file);
+    assert.equal(pick('[tools]\nnode = "system"\n'), "");
+
+    // Ranges are read by node-semver 7.8.5, which setup-node bundles: an
+    // x-range takes no number after an x, and a range has no length cap.
+    for (const range of ["20.x.3", "1.x.3", ">=x.0", "x.1", "=20.11.0 - 22", "^9007199254740991"]) {
+      assert.equal(pick(`${range}\n`), "", range);
+    }
+    for (const range of [
+      "20.x",
+      ">=20.x",
+      "v20 - v22",
+      "=20 - 22",
+      "^9007199254740990",
+      "20.0.0-rc.1",
+    ]) {
+      assert.equal(pick(`${range}\n`), file, range);
+    }
+    assert.equal(pick(`${">=20 ".repeat(60)}\n`), file);
+
+    // A value holding `nightly` or `v8-canary` is read as that
+    // distribution whatever else it holds, an `lts/` prefix included,
+    // taking the version node-semver coerces out of its first part.
+    assert.equal(pick("lts/5-nightly\n"), file);
+    assert.equal(pick("lts/iron-nightly\n"), "");
+    assert.equal(pick("20-v8-canary\n"), file);
+    assert.equal(pick("01-nightly\n"), "");
+    assert.equal(pick("9007199254740991-nightly\n"), "");
+    assert.equal(pick("lts/iron-rc\n"), "");
 
     // An `lts/` alias is the text up to the next `lts/`, lowercased, and
     // pins Node only as `*`, a codename or what JavaScript's Number reads
@@ -689,9 +724,9 @@ test("the install gate and the lockfile regen take Node from the repo's version 
 
     // A JSON object or array is read as setup-node reads a package.json:
     // it pins Node through the first of volta.node, a node
-    // devEngines.runtime entry, engines.node and volta.extends that is set.
-    // A JSON scalar, and text json.loads gives up on as nested too deeply,
-    // fall back to the line rule.
+    // devEngines.runtime entry, engines.node and volta.extends that is set,
+    // and through nothing else. A JSON scalar and text that is not JSON,
+    // however deeply nested, fall back to the TOML and line reads.
     const json = (manifest) => pick(JSON.stringify(manifest));
     assert.equal(pick("{}"), "");
     assert.equal(pick("{}\n"), "");
@@ -699,9 +734,24 @@ test("the install gate and the lockfile regen take Node from the repo's version 
     assert.equal(pick('["20"]\n'), "");
     assert.equal(pick("20\n"), file);
     assert.equal(pick("NaN\n"), "");
+    assert.equal(pick('{"x": [\n20\n]}\n'), "");
     // Deep enough to overflow the stack of json.loads under CAP.
     assert.equal(pick(`${"[".repeat(900000)} x\n20\n`), file);
     assert.equal(pick(`${"[".repeat(900000)} x\nsystem\n`), "");
+    assert.equal(pick(`{"x": ${"[".repeat(5000)}${"]".repeat(5000)}, "y": [\n20\n]}\n`), "");
+    assert.equal(pick(`{"x": ${"1".repeat(5000)}, "engines": {"node": "20"}}\n`), file);
+    // Where the package.json read throws, setup-node goes on to the TOML
+    // and line reads: on a devEngines.runtime entry before the node entry
+    // that is null or whose name is neither null nor a string, and on a
+    // volta.extends that is not a string.
+    for (const head of [
+      '"devEngines": {"runtime": [null, {"name": "node", "version": "20"}]}',
+      '"devEngines": {"runtime": [{"name": 1}]}',
+      '"volta": {"extends": 1}',
+    ]) {
+      assert.equal(pick(`{${head}, "x": [\n20\n]}\n`), file, head);
+      assert.equal(pick(`{${head}, "x": [\nsystem\n]}\n`), "", head);
+    }
     assert.equal(json({ volta: { node: "20.11.0" } }), file);
     assert.equal(json({ volta: { node: 20 } }), "");
     assert.equal(json({ volta: { node: "" } }), "");
@@ -736,8 +786,10 @@ test("the install gate and the lockfile regen take Node from the repo's version 
 
   // volta.extends continues the read in a file relative to the one naming
   // it, which must be a regular file git tracks inside the checkout with no
-  // symlink in its path; anything else, and a chain past eight hops, pins
-  // nothing, and the step still exits 0.
+  // symlink in its path. A path that does not exist or is a directory makes
+  // setup-node go on to the TOML and line reads of the file naming it; any
+  // other target, and a chain past eight hops, pins nothing, and the step
+  // still exits 0.
   const extendsTo = (target, opts = {}) =>
     chosenFrom({ ".nvmrc": JSON.stringify({ volta: { extends: target } }), ...opts.tree }, opts);
   const pinned = JSON.stringify({ volta: { node: "20" } });
@@ -788,6 +840,20 @@ test("the install gate and the lockfile regen take Node from the repo's version 
   );
   assert.equal(extendsTo("sub", { tree: { "sub/package.json": pinned } }), "");
   assert.equal(extendsTo(".nvmrc"), "");
+  const fallsThrough = (target, opts = {}) =>
+    chosenFrom(
+      {
+        ".nvmrc": `{"volta": {"extends": ${JSON.stringify(target)}}, "x": [\n20\n]}\n`,
+        ...opts.tree,
+      },
+      opts,
+    );
+  assert.equal(fallsThrough("missing.json"), ".nvmrc");
+  assert.equal(fallsThrough("missing/package.json"), ".nvmrc");
+  assert.equal(fallsThrough("sub", { tree: { "sub/package.json": "{}" } }), ".nvmrc");
+  assert.equal(fallsThrough("."), ".nvmrc");
+  assert.equal(fallsThrough("package.json", { untracked: { "package.json": "{}" } }), "");
+  assert.equal(fallsThrough("../outside.json"), "");
   const chain = (hops) => {
     const tree = { [`h${hops}.json`]: pinned };
     for (let i = 1; i < hops; i++)
@@ -799,7 +865,8 @@ test("the install gate and the lockfile regen take Node from the repo's version 
 
   // mise: `[tools] node` must be a non-empty string or a table whose
   // `version` is one, holding a value actions/setup-node resolves; a file
-  // that does not parse is skipped.
+  // that does not parse as TOML, or sets no `tools.node`, is read by the
+  // line rule.
   const mise = (body) => chosenFrom({ "mise.toml": body });
   assert.equal(mise('[tools]\nnode = "20"\n'), "mise.toml");
   assert.equal(mise('[tools]\r\nnode = "20"\r\n'), "mise.toml");
