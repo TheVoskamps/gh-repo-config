@@ -432,6 +432,10 @@ jobs:
 
 
           def caret(comp, z):
+              # The comparators node-semver expands the caret range comp to, or
+              # comp unchanged when it is not one. z is `-0` where prereleases
+              # are included and empty otherwise, and ends each lower bound an x
+              # leaves open.
               found = CARET.fullmatch(comp)
               if found is None:
                   return comp
@@ -452,6 +456,8 @@ jobs:
 
 
           def tilde(comp, z):
+              # The comparators node-semver expands the tilde range comp to, or
+              # comp unchanged when it is not one, with z as caret takes it.
               found = TILDE.fullmatch(comp)
               if found is None:
                   return comp
@@ -466,6 +472,9 @@ jobs:
 
 
           def xrange(comp, incpr):
+              # The comparators node-semver expands the x-range comp to, or comp
+              # trimmed and otherwise unchanged when it is not one node-semver
+              # expands. incpr is whether prereleases are included.
               comp = js_trim(comp)
               found = XRANGE.fullmatch(comp)
               if found is None:
@@ -500,6 +509,8 @@ jobs:
 
 
           def hyphen(found, incpr):
+              # The comparators node-semver expands the hyphen range HYPHEN
+              # matched as found to, with incpr as xrange takes it.
               start, M, m, p, pr = found.group(1, 2, 3, 4, 5)
               end, top, mid, low, endpr = found.group(7, 8, 9, 10, 11)
               z = "-0" if incpr else ""
