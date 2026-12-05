@@ -602,7 +602,7 @@ export interface SweepOptions {
    * with {@link DefaultSetupConvergeResult.staleConfigurationsUnfinished}
    * skips stamping without marking the repo `failed`, unless
    * {@link deleteStaleConfigurations} runs for the repo again and finishes
-   * its deletion. It runs after {@link convergeGhas}, so it sees Code
+   * its deletion. This step runs after {@link convergeGhas}, so it sees Code
    * Security that step enabled; `codeSecurityEnabled` and
    * `codeSecurityEnabledThisPass` are that step's
    * {@link GhasConvergeResult.codeSecurityEnabled} and
