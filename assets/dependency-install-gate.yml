@@ -288,11 +288,23 @@ jobs:
           if [ "${#candidates[@]}" -gt 0 ]; then
             node_version_file="$(python3 -c '
           # Prints the first candidate that pins Node, or nothing, and exits
-          # 0 whatever a candidate holds. A candidate pins Node when the
+          # 0 whatever a candidate holds. Whether a candidate pins Node turns
+          # on the files its own read opens alone, never on the candidates
+          # judged before it.
+          #
+          # A candidate pins Node when the rule for its kind admits it and the
           # getNodeVersionFromFile of actions/setup-node@949feb2 reads from it a
-          # value that setup-node resolves, by the rule `resolves` states. Whether
-          # a candidate pins Node turns on the files its own read opens alone,
-          # never on the candidates judged before it.
+          # value that setup-node resolves, by the rule `resolves` states:
+          #
+          # - A mise file, a candidate whose name ends .toml, only when tomllib
+          #   parses it and its `tools.node` is a non-empty string or a table
+          #   whose `version` is one. tomllib parses TOML 1.0 alone before Python
+          #   3.15, so where the runner python3 is older a mise file that only
+          #   TOML 1.1 parses is skipped, though setup-node reads it.
+          # - .tool-versions only when setup-node reads its value from a line,
+          #   and that line is a `node` or `nodejs` line.
+          # - .nvmrc and .node-version unless the line setup-node reads the
+          #   value from, or the whole text it falls back to, starts with `#`.
           #
           # setup-node reads every file the same way, whatever its name, from its
           # text decoded as UTF-8 with U+FFFD for each invalid byte sequence:
@@ -307,10 +319,11 @@ jobs:
           #   `volta.extends` that is not a string, and on one naming a path that
           #   does not exist or is a directory; setup-node then goes on as for
           #   text that is not JSON.
-          # - Then as TOML, which tomllib parses as TOML 1.0, where setup-node
-          #   parses it with smol-toml 1.7.1. A set `tools.node` is the value when
-          #   it is a string, its `version` when it is a table whose `version` is
-          #   set, and nothing otherwise.
+          # - Then as TOML. A set `tools.node` is the value when it is a string,
+          #   its `version` when it is a table whose `version` is set, and nothing
+          #   otherwise. setup-node parses TOML with smol-toml 1.7.1, which also
+          #   reads TOML 1.1, so where tomllib reads TOML 1.0 alone, text that
+          #   only TOML 1.1 parses goes on to the line read here.
           # - Then from the first line NODE_VERSION matches, as the second group
           #   of the pattern, or else as the whole text, trimmed.
           #
@@ -609,7 +622,7 @@ jobs:
               # settled at run time.
               if alias == "*" or (re.fullmatch("[a-z]+", alias) is not None and alias != "constructor"):
                   return True
-              number = re.fullmatch(r"-(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:e[+-]?[0-9]+)?", js_trim(alias))
+              number = re.fullmatch(r"-(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:e[+-]?[0-9]+)?", js_trim(alias))
               return number is not None and float(number.group(0)) < 0 and float(number.group(0)).is_integer()
 
 
@@ -788,12 +801,14 @@ jobs:
                       raise Throws(path)
                   if hops == HOPS:
                       raise Skip(path)
-                  return value_of(extended(path, volta["extends"]), hops + 1)
+                  return value_of(extended(path, volta["extends"]), hops + 1)[0]
               return None
 
 
           def value_of(path, hops=0):
-              # The value getNodeVersionFromFile returns for path.
+              # The value getNodeVersionFromFile returns for path, the text of
+              # the line it read that value from or None when it read no line,
+              # and whether that line is a `node` or `nodejs` line.
               contents = read(path)
               try:
                   manifest = parse_json(contents)
@@ -801,7 +816,7 @@ jobs:
                   manifest = None
               if isinstance(manifest, (dict, list)):
                   try:
-                      return from_manifest(path, manifest, hops)
+                      return from_manifest(path, manifest, hops), None, False
                   except Throws:
                       pass
               try:
@@ -811,16 +826,34 @@ jobs:
               node = get(get(manifest, "tools"), "node")
               if truthy(node):
                   if isinstance(node, dict) and truthy(node.get("version")):
-                      return node["version"]
-                  return node if isinstance(node, str) else None
+                      return node["version"], None, False
+                  return (node if isinstance(node, str) else None), None, False
               first = NODE_VERSION.search(contents)
-              return first.group(2) if first else js_trim(contents)
+              if first:
+                  return first.group(2), first.group(0), first.group(1) is not None
+              return js_trim(contents), js_trim(contents), False
+
+
+          def pinned(candidate):
+              # The value candidate pins Node with by the rule for its kind, or
+              # None.
+              if candidate.endswith(".toml"):
+                  node = get(get(tomllib.loads(read(candidate)), "tools"), "node")
+                  version = get(node, "version") if isinstance(node, dict) else node
+                  if not (isinstance(version, str) and version):
+                      return None
+              value, line, named = value_of(candidate)
+              if candidate == ".tool-versions" and not named:
+                  return None
+              if candidate in (".nvmrc", ".node-version") and line is not None and line.startswith("#"):
+                  return None
+              return value
 
 
           chosen = ""
           for candidate in sys.argv[1:]:
               try:
-                  value = value_of(candidate)
+                  value = pinned(candidate)
                   pinning = isinstance(value, str) and value != "" and resolves(value)
               except Exception:
                   pinning = False
