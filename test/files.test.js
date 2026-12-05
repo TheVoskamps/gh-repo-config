@@ -467,9 +467,9 @@ test("the install gate and the lockfile regen take Node from the repo's version 
   };
   const chosen = (toolVersions) => chosenFrom({ ".tool-versions": toolVersions });
 
-  // .tool-versions is read as every candidate is: from the first line
-  // actions/setup-node's pattern matches, with CR, LF and CRLF each ending
-  // a line, whether or not that line names node.
+  // .tool-versions pins Node only when the first line actions/setup-node's
+  // pattern matches, with CR, LF and CRLF each ending a line, is a `node`
+  // or `nodejs` line.
   assert.equal(chosen("node 20.11.0\n"), ".tool-versions");
   assert.equal(chosen("nodejs v20.11.0\n"), ".tool-versions");
   assert.equal(chosen("python 3.12.1\nnode 20.11.0\n"), ".tool-versions");
@@ -478,12 +478,15 @@ test("the install gate and the lockfile regen take Node from the repo's version 
   assert.equal(chosen("python 3.12.1\rnode 20.11.0\r"), ".tool-versions");
   assert.equal(chosen("python 3.12.1\n"), "");
   assert.equal(chosen("# node 20.11.0\n"), "");
-  assert.equal(chosen("node\n"), ".tool-versions");
+  assert.equal(chosen("node\n"), "");
   assert.equal(chosen("node # 20.11.0\n"), "");
   assert.equal(chosen("nodenv 1.0\n"), "");
   assert.equal(chosen("golang\nnode 20.11.0\n"), "");
   assert.equal(chosen("golang\r\nnode 20.11.0\r\n"), "");
-  assert.equal(chosen("20.11.0\n"), ".tool-versions");
+  assert.equal(chosen("20.11.0\n"), "");
+  assert.equal(chosen("v20.11.0\n"), "");
+  assert.equal(chosen('[tools]\nnode = "20"\n'), "");
+  assert.equal(chosen(JSON.stringify({ volta: { node: "20" } })), "");
   assert.equal(chosen(""), "");
 
   // A value actions/setup-node cannot resolve pins nothing, on every kind of
@@ -497,7 +500,8 @@ test("the install gate and the lockfile regen take Node from the repo's version 
 
   // .nvmrc and .node-version are read from the first line
   // actions/setup-node's pattern matches, or, with no such line, from the
-  // whole text trimmed; a `#` line the pattern matches pins nothing.
+  // whole text trimmed; a `#` line the pattern matches pins nothing, even
+  // one setup-node would resolve.
   for (const file of [".nvmrc", ".node-version"]) {
     const pick = (body) => chosenFrom({ [file]: body });
     assert.equal(pick("20.11.0\n"), file);
@@ -508,6 +512,8 @@ test("the install gate and the lockfile regen take Node from the repo's version 
     assert.equal(pick("#lts\n20\n"), "");
     assert.equal(pick("#lts\r\n20\r\n"), "");
     assert.equal(pick("#lts\r20\r"), "");
+    assert.equal(pick("#1-nightly\n"), "");
+    assert.equal(pick("#1-v8-canary\n20\n"), "");
     assert.equal(pick("  20.11.0  \n"), file);
     assert.equal(pick(">=18 <22\n"), file);
     assert.equal(pick("^18 || ^20\r\n"), file);
@@ -652,6 +658,16 @@ test("the install gate and the lockfile regen take Node from the repo's version 
     assert.equal(json({ volta: { node: "lts/ iron" } }), "");
   }
 
+  // Every read finishes in bounded time on a candidate up to the read cap:
+  // an `lts/-` alias of digits ending in a character no number takes is
+  // the input an ambiguous number pattern backtracks quadratically on.
+  for (const body of [`lts/-${"1".repeat(1 << 19)}x\n`, `lts/-.${"1".repeat(1 << 19)}x\n`]) {
+    const started = Date.now();
+    assert.equal(chosenFrom({ ".nvmrc": body }), "");
+    const took = Date.now() - started;
+    assert.ok(took < 10000, `${body.length} bytes took ${took} ms`);
+  }
+
   // volta.extends continues the read in a file relative to the one naming
   // it, which must be a regular file git tracks inside the checkout with no
   // symlink in its path. A path that does not exist or is a directory makes
@@ -733,8 +749,8 @@ test("the install gate and the lockfile regen take Node from the repo's version 
 
   // mise: `[tools] node` must be a non-empty string or a table whose
   // `version` is one, holding a value actions/setup-node resolves; a file
-  // that does not parse as TOML, or sets no `tools.node`, is read by the
-  // line rule.
+  // that tomllib does not parse, or that sets no such `tools.node`, is
+  // skipped, whatever line setup-node would read from it.
   const mise = (body) => chosenFrom({ "mise.toml": body });
   assert.equal(mise('[tools]\nnode = "20"\n'), "mise.toml");
   assert.equal(mise('[tools]\r\nnode = "20"\r\n'), "mise.toml");
@@ -746,6 +762,11 @@ test("the install gate and the lockfile regen take Node from the repo's version 
   assert.equal(mise('[tools]\nnode = ["20"]\n'), "");
   assert.equal(mise('[tools]\npython = "3.12"\n'), "");
   assert.equal(mise("[tools\nnode = 20\n"), "");
+  assert.equal(mise("20\n"), "");
+  assert.equal(mise("[tools\n20\n"), "");
+  assert.equal(mise('a = """\n20\n"""\n'), "");
+  assert.equal(mise('[tools]\nnode = ""\nx = """\n20\n"""\n'), "");
+  assert.equal(mise('[tools]\nnode = ["20"]\nx = """\n20\n"""\n'), "");
   assert.equal(mise(`a = ${"[".repeat(20000)}${"]".repeat(20000)}\n`), "");
   assert.equal(mise(Buffer.from([0xff, 0xfe, 0x00, 0x5b])), "");
   assert.equal(mise('[tools]\nnode = "system"\n'), "");
