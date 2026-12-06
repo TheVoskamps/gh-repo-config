@@ -1112,11 +1112,20 @@ test("dryRun is passed through to evaluateAndMerge so the merge pass never issue
 // repo is behind and opens a converger PR; `merges` names the repos whose
 // PR the merge pass merges. `defaultSetup` stands in for the default-setup
 // step, which runs before that merge, and `deleteStale` for the post-merge
-// deletion.
-function staleRerunSweep({ repos, merges, defaultSetup, deleteStale }) {
+// deletion. `privateRepos` names the repos the GHAS step reports private,
+// and `codeSecurityRead` is the Code Security schema default's read.
+function staleRerunSweep({
+  repos,
+  merges,
+  defaultSetup,
+  deleteStale,
+  privateRepos = [],
+  codeSecurityRead,
+}) {
   const events = [];
   const client = fakeClient({
     defaultMode: "opt-out",
+    codeSecurityRead,
     repos: repos.map((repo) => ({ repo, mode: "opt-in", version: "0.1.0" })),
     stampVersionImpl: async (names) => {
       events.push(`stamp ${names.join(",")}`);
@@ -1143,6 +1152,13 @@ function staleRerunSweep({ repos, merges, defaultSetup, deleteStale }) {
     mergeClient,
     appSlug: "test-converger",
     converge: () => ({ noop: false, changed: [".github/workflows/codeql.yml"] }),
+    convergeGhas: (repo) => ({
+      noop: true,
+      results: [],
+      privateRepo: privateRepos.includes(repo),
+      codeSecurityEnabled: false,
+      codeSecurityEnabledThisPass: false,
+    }),
     convergeDefaultSetup: (repo) => {
       events.push(`default-setup ${repo}`);
       return defaultSetup(repo);
@@ -1242,6 +1258,73 @@ test("a repo whose post-merge deletion is unfinished is converged but left unsta
   assert.deepEqual(report.converged, ["fixture-b"]);
   assert.deepEqual(report.failed, []);
   assert.equal(report.defaultSetupResults[0].result.staleConfigurationsUnfinished, true);
+  assert.deepEqual(report.staleConfigurationsUnfinished, ["fixture-a"]);
+});
+
+test("staleConfigurationsUnfinished keeps the default-setup results' order", async () => {
+  const { client, options } = staleRerunSweep({
+    repos: ["fixture-z", "fixture-m", "fixture-a"],
+    merges: ["fixture-z", "fixture-m", "fixture-a"],
+    defaultSetup: () => ({ outcome: "already-converged", staleConfigurationsDeleted: [] }),
+    deleteStale: (repo) => (repo === "fixture-m" ? { deleted: [] } : STILL_DELETABLE),
+  });
+
+  const report = await runSweep(client, "TheVoskamps", V, options);
+
+  assert.deepEqual(report.staleConfigurationsUnfinished, ["fixture-z", "fixture-a"]);
+  assert.deepEqual(report.stamped, ["fixture-m"]);
+});
+
+test("a repo whose deletion is unfinished and whose ruleset then fails is both unfinished and failed", async () => {
+  const { client, options } = staleRerunSweep({
+    repos: ["fixture-a"],
+    merges: ["fixture-a"],
+    defaultSetup: () => ({ outcome: "already-converged", staleConfigurationsDeleted: [] }),
+    deleteStale: () => STILL_DELETABLE,
+  });
+  options.convergeRuleset = () => {
+    throw new Error("Failed to create ruleset: 500");
+  };
+
+  const report = await runSweep(client, "TheVoskamps", V, options);
+
+  assert.deepEqual(report.staleConfigurationsUnfinished, ["fixture-a"]);
+  assert.deepEqual(report.failed, ["fixture-a"]);
+  assert.deepEqual(report.stamped, []);
+});
+
+test("a private repo left unstamped for Code Security whose deletion is unfinished is on both lists", async () => {
+  const { client, options } = staleRerunSweep({
+    repos: ["fixture-a"],
+    merges: ["fixture-a"],
+    privateRepos: ["fixture-a"],
+    codeSecurityRead: { provenance: "not-defined" },
+    defaultSetup: () => ({ outcome: "already-converged", staleConfigurationsDeleted: [] }),
+    deleteStale: () => STILL_DELETABLE,
+  });
+
+  const report = await runSweep(client, "TheVoskamps", V, options);
+
+  assert.deepEqual(report.codeSecurityUnstamped, ["fixture-a"]);
+  assert.deepEqual(report.staleConfigurationsUnfinished, ["fixture-a"]);
+  assert.deepEqual(report.stamped, []);
+  assert.deepEqual(report.converged, []);
+});
+
+test("a dry run fills staleConfigurationsUnfinished as a real run does", async () => {
+  const { client, options } = staleRerunSweep({
+    repos: ["fixture-a", "fixture-b"],
+    merges: ["fixture-a", "fixture-b"],
+    defaultSetup: () => ({ outcome: "already-converged", staleConfigurationsDeleted: [] }),
+    deleteStale: (repo) => (repo === "fixture-a" ? STILL_DELETABLE : { deleted: [] }),
+  });
+  options.dryRun = true;
+
+  const report = await runSweep(client, "TheVoskamps", V, options);
+
+  assert.deepEqual(report.staleConfigurationsUnfinished, ["fixture-a"]);
+  assert.deepEqual(report.converged, ["fixture-b"]);
+  assert.deepEqual(report.stamped, []);
 });
 
 test("a repo whose default-setup step's deletion is unfinished is left unstamped", async () => {
@@ -1265,6 +1348,7 @@ test("a repo whose default-setup step's deletion is unfinished is left unstamped
   assert.deepEqual(report.stamped, []);
   assert.deepEqual(report.converged, []);
   assert.deepEqual(report.failed, []);
+  assert.deepEqual(report.staleConfigurationsUnfinished, ["fixture-a"]);
 });
 
 test("a post-merge deletion that finishes clears the default-setup step's unfinished deletion", async () => {
@@ -1287,6 +1371,7 @@ test("a post-merge deletion that finishes clears the default-setup step's unfini
     outcome: "already-converged",
     staleConfigurationsDeleted: ["/language:go"],
   });
+  assert.deepEqual(report.staleConfigurationsUnfinished, []);
 });
 
 // Each way the post-merge deletion can end, after a default-setup step
@@ -1366,6 +1451,7 @@ for (const firstUnfinished of [true, false]) {
           report.defaultSetupResults[0].result.staleConfigurationsUnfinished,
           unfinished ? true : undefined,
         );
+        assert.deepEqual(report.staleConfigurationsUnfinished, unfinished ? ["fixture-a"] : []);
       }
     });
   }
