@@ -56,7 +56,8 @@ switch (command) {
           `${report.merged.length} PR(s) merged, ` +
           `${report.awaitingChecks.length - held.length} PR(s) awaiting checks, ` +
           `${held.length} PR(s) held for a human, ` +
-          `${report.rulesetDeferred.length} ruleset(s) deferred` +
+          `${report.rulesetDeferred.length} ruleset(s) deferred, ` +
+          `${report.staleConfigurationsUnfinished.length} stale CodeQL deletion(s) unfinished` +
           (report.dryRun ? " (dry-run, no stamps or merges written)" : ""),
       );
       for (const { repo, result } of report.convergeResults) {
@@ -124,6 +125,12 @@ switch (command) {
       for (const repo of report.rulesetDeferred) {
         console.log(
           `  ${repo}: protect-main ruleset deferred — file PR not yet merged (retry next tick)`,
+        );
+      }
+      for (const repo of report.staleConfigurationsUnfinished) {
+        console.log(
+          `  ${repo}: stale CodeQL deletion unfinished — an analysis is still deletable ` +
+            `after its deletion (retry next tick)`,
         );
       }
       // The sweep ran its full tick either way — every repo decided and

@@ -181,9 +181,8 @@ export interface SweepReport {
    * stamping (in dry-run, "would have been stamped"; otherwise identical
    * to `stamped` unless a mid-batch stamp write failed partway — see
    * {@link stamped}). Excludes the repos withheld from the stamp:
-   * {@link rulesetDeferred}, {@link codeSecurityUnstamped}, and those whose
-   * stale-configuration deletion is unfinished
-   * ({@link DefaultSetupConvergeResult.staleConfigurationsUnfinished}).
+   * {@link rulesetDeferred}, {@link codeSecurityUnstamped} and
+   * {@link staleConfigurationsUnfinished}.
    */
   readonly converged: readonly string[];
   /**
@@ -237,6 +236,18 @@ export interface SweepReport {
    */
   readonly rulesetDeferred: readonly string[];
   /**
+   * Repos whose final default-setup result carries
+   * {@link DefaultSetupConvergeResult.staleConfigurationsUnfinished}: an
+   * analysis the stale-configuration deletion started from is still
+   * deletable after it. In {@link defaultSetupResults} order, in dry runs
+   * and real runs alike. None of them is stamped, so the next sweep tries
+   * the deletion again. A repo is listed whatever else held it back or
+   * failed it, so it can also be in {@link rulesetDeferred},
+   * {@link codeSecurityUnstamped} or {@link failed}. Not a failure on its
+   * own.
+   */
+  readonly staleConfigurationsUnfinished: readonly string[];
+  /**
    * Repos actually confirmed stamped by the properties API. Equal to
    * `converged` on a fully successful (non-dry-run) sweep. When a batch
    * `stampVersion` write fails partway through, this reflects only the
@@ -261,8 +272,8 @@ export interface SweepReport {
    * is expected and not a failure. Every one of those but the held case
    * is retried next tick; a held PR waits for a human instead. Nor does
    * it include a repo withheld from the stamp alone — one in
-   * {@link rulesetDeferred} or {@link codeSecurityUnstamped}, or one whose
-   * stale-configuration deletion is unfinished.
+   * {@link rulesetDeferred}, {@link codeSecurityUnstamped} or
+   * {@link staleConfigurationsUnfinished}.
    */
   readonly failed: readonly string[];
   readonly skippedUnmanaged: number;
@@ -1030,12 +1041,10 @@ export async function runSweep(
   // A repo whose stale-configuration deletion stopped on an analysis still
   // deletable after its deletion, with no later run finishing it, is
   // withheld from the stamp too, so the next sweep tries the deletion again.
-  const staleUnfinished = new Set(
-    defaultSetupResults
-      .filter((entry) => entry.result.staleConfigurationsUnfinished === true)
-      .map((entry) => entry.repo),
-  );
-  for (const repo of toStamp.filter((name) => staleUnfinished.has(name))) {
+  const staleConfigurationsUnfinished = defaultSetupResults
+    .filter((entry) => entry.result.staleConfigurationsUnfinished === true)
+    .map((entry) => entry.repo);
+  for (const repo of toStamp.filter((name) => staleConfigurationsUnfinished.includes(name))) {
     toStamp.splice(toStamp.indexOf(repo), 1);
     log(`  ${repo}: not stamping — a stale CodeQL configuration is still deletable`);
   }
@@ -1090,6 +1099,7 @@ export async function runSweep(
     defaultSetupResults,
     rulesetResults,
     rulesetDeferred,
+    staleConfigurationsUnfinished,
     stamped: dryRun ? [] : stamped,
     failed,
     skippedUnmanaged: results.filter((r) => r.action === "skip-unmanaged").length,
