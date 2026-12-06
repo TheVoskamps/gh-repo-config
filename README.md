@@ -179,7 +179,10 @@ the same sweep. Where a list still shows as deletable an analysis the
 sweep already started a deletion from, another round would make no
 progress: the sweep stops deleting there, reports the category, and
 leaves the repo unstamped without failing it, so the next tick tries
-again.
+again. The sweep's closing summary counts those repos and names each
+one: where GitHub keeps listing that analysis, the repo stays at its
+old version tick after tick, and a run that exits zero would otherwise
+read as clean.
 
 ### Community files are the org's own, seeded once
 
