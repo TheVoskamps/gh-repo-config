@@ -222,6 +222,9 @@ function parseRegistries(raw: unknown): DependabotRegistries {
       'org config "dependabot-registries": must be an object mapping registry name to its definition',
     );
   }
+  if (Object.hasOwn(raw, "")) {
+    throw new Error('org config "dependabot-registries": every registry name must be non-empty');
+  }
   return Object.fromEntries(
     Object.entries(raw).map(([name, definition]) => [name, parseRegistry(name, definition)]),
   );

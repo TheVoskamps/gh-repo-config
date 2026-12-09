@@ -197,6 +197,15 @@ test("a malformed dependabot-registries is a hard error naming the key", () => {
   for (const value of [3, null, ["a"], { a: "b" }, ""]) {
     rejects({ r: { type: "npm-registry", url: value } });
   }
+  assert.throws(
+    () =>
+      parseOrgConfig(
+        JSON.stringify({
+          "dependabot-registries": { "": { type: "npm-registry", url: "https://x" } },
+        }),
+      ),
+    /"dependabot-registries": every registry name must be non-empty/,
+  );
 });
 
 test("DEPENDABOT_REGISTRY_ECOSYSTEMS maps each accepted type to the ecosystems it serves", () => {

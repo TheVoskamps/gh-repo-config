@@ -1045,7 +1045,7 @@ export function renderDependabotYml(
   const withEcosystems = outerBody.split("__DEPENDABOT_ECOSYSTEMS__").join(ecosystems);
   // The outer template may also carry the plain per-repo tokens.
   const rendered = renderTemplate(withEcosystems, ctx);
-  assertNoUnresolvedTokens(rendered, "dependabot.yml");
+  assertNoUnresolvedTokens(rendered, ".github/dependabot.yml");
   const spliced = rendered.replace(/\0(\d+)\0/g, (_, i: string) => verbatim[Number(i)]);
   // Guarantee a single trailing newline.
   return spliced.endsWith("\n") ? spliced : spliced + "\n";

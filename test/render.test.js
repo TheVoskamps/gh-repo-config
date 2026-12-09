@@ -726,7 +726,7 @@ test("a template token left unresolved still fails the dependabot.yml render", (
         CTX,
         { dependabotRegistries: REGISTRIES },
       ),
-    /unresolved placeholder\(s\).*__BOGUS__/,
+    /Template \.github\/dependabot\.yml has unresolved placeholder\(s\).*__BOGUS__/,
   );
 });
 
