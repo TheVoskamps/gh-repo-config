@@ -18,10 +18,11 @@ import {
 
 // A minimal fake of OrgPropertiesClient — runSweep only calls
 // readDefaultMode, readPrivateCodeSecurityDefault, readAllRepoValues,
-// clearVersion, and stampVersion. `defaultMode` is the raw property value the org carries;
-// tests that care about provenance pass `defaultModeRead` instead, which
-// is the full discriminated union readDefaultMode returns.
-// `codeSecurityRead` is readPrivateCodeSecurityDefault's result.
+// clearVersion, and stampVersion. `defaultMode` is the raw property value
+// the org carries; tests that care about provenance pass
+// `defaultModeRead` instead, which is the full discriminated union
+// readDefaultMode returns. `codeSecurityRead` is
+// readPrivateCodeSecurityDefault's result.
 function fakeClient({ defaultMode, defaultModeRead, codeSecurityRead, repos, stampVersionImpl }) {
   const stamped = [];
   return {

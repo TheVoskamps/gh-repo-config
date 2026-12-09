@@ -63,7 +63,8 @@ function parseCore(version: string | undefined | null): SemverCore | undefined {
  * not behind can still be due, on its stamp's config hash.
  *
  * @param stamp   the repo's `gh-repo-config-version` value, or
- *   `undefined`/empty when the property is unset (never converged).
+ *   `undefined`/empty when the property is unset (never converged, or
+ *   cleared by a converge that has not finished).
  * @param current the converger's `CURRENT_VERSION`.
  * @returns `true` when the repo should be converged: the stamp is
  *   missing, unparseable, or strictly older than `current`. `false` when
@@ -82,7 +83,7 @@ export function isBehind(stamp: string | undefined | null, current: string): boo
   }
   const stampCore = parseCore(stamp);
   if (!stampCore) {
-    // Missing or unparseable stamp: never (validly) converged ⇒ behind.
+    // Missing or unparseable stamp: no finished converge on record ⇒ behind.
     return true;
   }
   if (stampCore.major !== currentCore.major) {

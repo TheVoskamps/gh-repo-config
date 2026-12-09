@@ -192,15 +192,15 @@ export interface SweepReport {
   /**
    * Per-repo file-convergence outcome (which files changed, whether a PR
    * was opened, updated, or left unchanged and its number/url, or
-   * `noop: true` when there was no diff to write) for every repo whose
+   * `noop: true` when there was no diff to write, plus the obsolete PR
+   * closed for that reason, if any) for every repo whose
    * `converge` step returned a {@link ConvergeResult} — i.e. every repo
    * in `converged` whose injected `converge` callback reported one.
    * `runSweepFromEnv`'s real converge step (issue #14,
    * {@link convergeRepoFiles}) always returns one; a test stub that
    * returns nothing simply contributes no entry here. This is what lets
-   * a sweep run's report surface which converger PR was opened, updated,
-   * or left unchanged per repo, rather than only whether convergence
-   * succeeded.
+   * a sweep run's report surface what became of each repo's converger PR,
+   * rather than only whether convergence succeeded.
    */
   readonly convergeResults: readonly SweepConvergeResult[];
   /**
@@ -263,7 +263,7 @@ export interface SweepReport {
   readonly stamped: readonly string[];
   /**
    * Repos that did not end the sweep successfully: the old stamp could
-   * not be cleared, so nothing was converged, a converge step
+   * not be cleared (and so nothing was converged), a converge step
    * (file, GHAS, default-setup or ruleset) threw or returned a `failed`
    * outcome, the post-merge stale-configuration deletion threw,
    * convergence succeeded but the subsequent `stampVersion` batch write
@@ -302,8 +302,9 @@ export interface SweepReport {
    * a person (issue #92's `awaiting-human` — it changes a reserved path
    * or it is a draft; a human resolves that one, except where the
    * reservation is withdrawn and the converge pass releases its own
-   * hold, see `converge/files.ts`'s `sweeperPolicyReleasesHold`). None
-   * of these count as a sweep failure.
+   * hold, see `converge/files.ts`'s `sweeperPolicyReleasesHold`, or where
+   * a later converge finds no diff and closes the PR). None of these
+   * count as a sweep failure.
    */
   readonly awaitingChecks: readonly MergeAttemptResult[];
   /**
@@ -324,11 +325,11 @@ export interface SweepReport {
 /**
  * Record a repo's outcome as `failed` in `results`, in place.
  *
- * Every per-step catch in {@link runSweep} — file converge, GHAS,
- * default setup, merge pass, ruleset, and the `PartialStampError`
- * downgrade — needs to encode "this repo did not end the sweep
- * successfully, here's why" into the same `results` array, so a
- * re-sweep retries it. This is the one canonical way to do that:
+ * Every per-step catch in {@link runSweep}, from the clearing of the old
+ * stamp to the `PartialStampError` downgrade, needs to encode "this repo
+ * did not end the sweep successfully, here's why" into the same `results`
+ * array, so a re-sweep retries it. This is the one canonical way to do
+ * that:
  *
  * - Finds the repo's existing entry by name (every repo already got a
  *   `results.push` from the initial selection loop, so an entry always
@@ -595,10 +596,11 @@ export interface SweepOptions {
    * {@link SweepReport.failed}. The callback may optionally return a
    * {@link ConvergeResult} describing what it wrote (or would have
    * written, under `dryRun`); when it does, `runSweep` carries it into
-   * {@link SweepReport.convergeResults} so the report can surface which
-   * converger PR was opened, updated, or left unchanged per repo. A stub
-   * that returns nothing (the common case in tests that don't care about
-   * file convergence) simply contributes no `convergeResults` entry.
+   * {@link SweepReport.convergeResults}, and the merge pass skips the PR
+   * it reports closed and merges the PR it reports written only at that
+   * result's `headSha`. A stub that returns nothing (the common case in
+   * tests that don't care about file convergence) simply contributes no
+   * `convergeResults` entry.
    */
   readonly converge?: (repo: string) => Promise<ConvergeResult | void> | ConvergeResult | void;
   /**
@@ -1331,8 +1333,8 @@ export async function runSweepFromEnv(env: NodeJS.ProcessEnv = process.env): Pro
   // not stamped and is retried next tick. Under `dryRun` it computes the
   // file diff without writing. Its return value (which files changed,
   // and the PR that was opened, updated, or left unchanged, or
-  // `noop: true`) flows back into `runSweep`, which carries it into
-  // `SweepReport.convergeResults`.
+  // `noop: true` and the obsolete PR it closed, if any) flows back into
+  // `runSweep`, which carries it into `SweepReport.convergeResults`.
   return runSweep(client, org, CURRENT_VERSION, {
     dryRun,
     ...(config.configHash !== undefined ? { configHash: config.configHash } : {}),

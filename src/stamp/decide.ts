@@ -16,16 +16,16 @@ import {
 import { isBehind } from "../version-compare.js";
 
 /**
- * What the sweep should do with a single repo, or (for `failed`) what it
- * ended up doing after an attempted convergence didn't succeed.
+ * What the sweep should do with a single repo, or (for `failed`) that its
+ * work on the repo didn't succeed.
  *
- * {@link decideRepo} only ever returns the first three — `failed` is not
- * a selection or skip verdict, it is a post-hoc outcome the sweep
- * itself assigns in {@link SweepRepoResult} when a `converge` decision's
- * convergence step throws. It is part of this shared union (rather than
- * a separate sweep-only type) so callers that switch over
- * `SweepRepoResult.action` get exhaustiveness checking against the same
- * type `decideRepo` produces.
+ * {@link decideRepo} never returns `failed`, which is not a selection or
+ * skip verdict: it is a post-hoc outcome the sweep itself assigns in
+ * {@link SweepRepoResult} when any step of its work on a managed repo
+ * fails. It is part of this shared union (rather than a separate
+ * sweep-only type) so callers that switch over `SweepRepoResult.action`
+ * get exhaustiveness checking against the same type `decideRepo`
+ * produces.
  */
 export type RepoAction =
   /** Not managed (excluded by selection) — the sweep leaves it alone. */
@@ -41,10 +41,11 @@ export type RepoAction =
    */
   | "converge"
   /**
-   * Managed and due, convergence was attempted, and it threw. Distinct
-   * from `skip-current` (which means "already up to date") — a `failed`
-   * repo is *not* stamped and *not* up to date; it must be retried on the
-   * next sweep and must not be silently reported as a success.
+   * Managed, and a step of the sweep's work on it failed. That includes
+   * the clearing of the old stamp, after which no convergence is
+   * attempted. Distinct from `skip-current` (which means "already up to
+   * date") — a `failed` repo must be retried on the next sweep and must
+   * not be silently reported as a success.
    */
   | "failed";
 

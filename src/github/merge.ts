@@ -110,12 +110,14 @@ export type MergeOutcome =
    * kept converged every tick, until a human marks it ready and merges
    * it.
    * Expected, not a failure and not a retry: while the reservation
-   * stands, no later tick resolves this one on its own, unlike the
-   * other left-open outcomes. The one exception is the reservation
-   * being withdrawn — a sweeper repo moved to `auto` or `off` has its
-   * drafted PR marked ready by the next tick with a diff (see
-   * `converge/files.ts`'s `sweeperPolicyReleasesHold`), which is the
-   * sweep releasing its own hold rather than resolving the outcome.
+   * stands and the PR still has a diff to land, no later tick resolves
+   * this one on its own, unlike the other left-open outcomes. A sweeper
+   * repo moved to `auto` or `off` has its drafted PR marked ready by the
+   * next tick with a diff (see `converge/files.ts`'s
+   * `sweeperPolicyReleasesHold`), which is the sweep releasing its own
+   * hold rather than resolving the outcome. On any repo, a tick that
+   * converges it and finds no diff closes the PR as obsolete, held or
+   * not.
    */
   | "awaiting-human"
   /**

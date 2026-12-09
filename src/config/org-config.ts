@@ -438,9 +438,9 @@ function parsePolicy(raw: unknown): SweeperUpdatePolicy {
  * @returns the resolved config.
  * @throws Error naming the offending key when any value fails its key's
  *   check — a wrong shape, a `dependabot-ignore` pattern repeated or
- *   found in an effective named group, or a `pr-automation-identity`
- *   value that can render a `__…__` run — or when the text is not a JSON
- *   object.
+ *   found in an effective named group, a schedule entry GitHub Actions
+ *   rejects, or a `pr-automation-identity` value that can render a
+ *   `__…__` run — or when the text is not a JSON object.
  */
 export function parseOrgConfig(
   text: string,

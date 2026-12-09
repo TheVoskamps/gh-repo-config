@@ -445,7 +445,7 @@ export class ContentsClient {
   /**
    * Find an open PR whose head ref is `branch`, or `undefined` when none
    * is open. Used to decide "update the existing converger PR's branch"
-   * vs "open a new PR".
+   * vs "open a new PR", and to find the PR a tick with no diff closes.
    */
   async findOpenPullRequest(
     owner: string,
