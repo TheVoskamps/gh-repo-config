@@ -194,8 +194,8 @@ export interface SweepReport {
    * was opened, updated, or left unchanged and its number/url, or
    * `noop: true` when there was no diff to write, plus the obsolete PR
    * closed for that reason, if any) for every repo whose
-   * `converge` step returned a {@link ConvergeResult} — i.e. every repo
-   * in `converged` whose injected `converge` callback reported one.
+   * `converge` step returned a {@link ConvergeResult}, including one a
+   * later step failed or withheld from the stamp.
    * `runSweepFromEnv`'s real converge step (issue #14,
    * {@link convergeRepoFiles}) always returns one; a test stub that
    * returns nothing simply contributes no entry here. This is what lets
@@ -268,11 +268,12 @@ export interface SweepReport {
    * outcome, the post-merge stale-configuration deletion threw,
    * convergence succeeded but the subsequent `stampVersion` batch write
    * for that repo failed, or that repo's merge-pass work (listing or
-   * evaluating/merging its open PRs) threw an unexpected error. Not
-   * stamped, not up to date, not confirmed merged — must be retried on
-   * the next sweep. A non-empty `failed` means the sweep as a whole did
-   * not fully succeed; see `runSweepFromEnv`'s exit-code contract in
-   * `bin/gh-repo-config.js`. Does NOT include repos whose PRs are simply
+   * evaluating/merging its open PRs) threw an unexpected error. This
+   * sweep stamps none of them, and the next one must retry each. A repo
+   * that was not due, or whose old stamp could not be cleared, can still
+   * carry the stamp it had. A non-empty `failed` means the sweep as a
+   * whole did not fully succeed; see `runSweepFromEnv`'s exit-code
+   * contract in `bin/gh-repo-config.js`. Does NOT include repos whose PRs are simply
    * `awaitingChecks` (red/pending/405-409/held for a human) — that
    * is expected and not a failure. Every one of those but the held case
    * is retried next tick; a held PR waits for a human instead. Nor does
@@ -673,8 +674,9 @@ export interface SweepOptions {
    * in a **separate pass after the merge pass**, gated by the ordering
    * rule: for each due repo not already failed this tick, the ruleset
    * step runs only once the repo's file convergence has reached the
-   * default branch this tick — i.e. its file convergence was a no-op (nothing to merge) OR its converger PR
-   * merged in the merge pass this tick. When the file PR is still open
+   * default branch this tick — i.e. its file convergence was a no-op
+   * (nothing to merge) OR its converger PR merged in the merge pass this
+   * tick. When the file PR is still open
    * (opened this tick, checks pending), the ruleset is **deferred** and
    * the repo is not stamped (see {@link SweepReport.rulesetDeferred}); the
    * next tick retries. `runSweepFromEnv` wires in the real
@@ -685,9 +687,8 @@ export interface SweepOptions {
    * converge steps, on neither the merge pass nor the post-merge
    * stale-configuration deletion throwing, on the repo's
    * stale-configuration deletion not being unfinished, and on a private
-   * repo's
-   * `gh-repo-config-private-code-security` value resolving. A thrown error
-   * marks the repo `failed` and skips stamping.
+   * repo's `gh-repo-config-private-code-security` value resolving. A
+   * thrown error marks the repo `failed` and skips stamping.
    */
   readonly convergeRuleset?: (
     repo: string,
@@ -788,8 +789,9 @@ export async function runSweep(
   // ruleset ordering gate and less a repo the merge pass or the rerun
   // throws on (which that pass removes from this list),
   // `codeSecurityUnresolvedRepos` and the repos whose stale-configuration
-  // deletion is unfinished. Kept as an ordered list plus a per-repo record of whether the file convergence
-  // was a no-op (no PR to merge), which the ordering gate reads.
+  // deletion is unfinished. Kept as an ordered list plus a per-repo record
+  // of whether the file convergence was a no-op (no PR to merge), which the
+  // ordering gate reads.
   const convergedOk: string[] = [];
   const fileConvergeNoop = new Map<string, boolean>();
   // Repos whose selection decision was NOT skip-unmanaged — i.e. the
