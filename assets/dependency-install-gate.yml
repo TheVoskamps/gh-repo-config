@@ -106,7 +106,8 @@
 # therefore calls the fanned-out `./.github/actions/codeartifact-auth`
 # composite action AFTER checkout and BEFORE the install loop (that
 # ordering is required: the loop's npm/pnpm/yarn installs read the
-# credential the action writes); it no-ops on a repo where the
+# credential the action writes, yarn Berry's only when
+# `CODEARTIFACT_ROLE` names no scope); it no-ops on a repo where the
 # `CODEARTIFACT_ROLE` variable is unset. The step is skipped entirely on
 # a repo with no Node PM present: without that guard a pip-only repo
 # would still perform a real `AssumeRoleWithWebIdentity` and a real
@@ -256,11 +257,11 @@ jobs:
       # Skipped when no Node package manager is present, mirroring
       # `Set up Node` above and preserving the per-leg
       # `if: matrix.pm != 'pip'` guard the matrix shape carried: the
-      # action configures npm, pnpm, and yarn Berry, none of which pip
-      # reads, and an unguarded run would perform a real
-      # `AssumeRoleWithWebIdentity` on a repo with no role for it. Must
-      # run BEFORE the install loop below, which is what consumes the
-      # credential it writes.
+      # action configures npm, pnpm, and, when `CODEARTIFACT_ROLE` names
+      # no scope, yarn Berry, none of which pip reads, and an unguarded
+      # run would perform a real `AssumeRoleWithWebIdentity` on a repo
+      # with no role for it. Must run BEFORE the install loop below,
+      # which is what consumes the credential it writes.
       - name: Authenticate against CodeArtifact
         if: ${{ steps.detect.outputs.node == 'true' }}
         uses: ./.github/actions/codeartifact-auth
