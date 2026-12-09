@@ -90,8 +90,9 @@
 # those guards are now STEP-LEVEL conditions computed by the detect
 # step: `node` is true when any of npm/pnpm/yarn is present, `pnpm` when
 # pnpm is and the root package.json's `packageManager` pins it,
-# `pnpm_latest` when pnpm is and that field pins none, `yarn` when yarn
-# is, `pip` when pip is. This is load-bearing, not tidiness — see the
+# `pnpm_latest` when pnpm is and that field pins none (neither where
+# pnpm/action-setup cannot read that file), `yarn` when yarn is, `pip`
+# when pip is. This is load-bearing, not tidiness — see the
 # CodeArtifact note below.
 #
 # It is also the whole reason detection is its own STEP here while the
@@ -136,7 +137,10 @@
 #     integrity check never needs scripts to run, so none are allowed.
 #     `--ignore-scripts` does not stop pnpm loading a PR head's
 #     `.pnpmfile.cjs`, so its hooks still run in the install and can
-#     read the CodeArtifact token. The checkout persists no credential.
+#     read the CodeArtifact token and the AWS session credentials
+#     (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`)
+#     the CodeArtifact step exports to every later step. The checkout
+#     persists no credential.
 #
 # Placeholders:
 #   __DEFAULT_BRANCH__   Default branch of the target repo. The gate
@@ -207,7 +211,9 @@ jobs:
       # its outputs. `--present` itself needs no toolchain beyond what
       # the runner image already ships (it is `git ls-files` discovery
       # plus stdlib python3 for pyproject parsing) — the same
-      # arrangement the `detect` job this step replaces relied on.
+      # arrangement the `detect` job this step replaces relied on. The
+      # root package.json read runs on the runner image's own Node, and
+      # parses with Node's JSON.parse, as pnpm/action-setup does.
       - name: Detect present package managers
         id: detect
         run: |
@@ -223,7 +229,8 @@ jobs:
           # `node` arms `Detect the Node version`, `Set up Node` AND the
           # CodeArtifact auth step; `pnpm` arms `Set up pnpm`;
           # `pnpm_latest` arms `Set up the latest pnpm`; `yarn` arms
-          # `Set up Corepack`; `pip` arms `Set up Python`.
+          # `Set up Corepack`; `pip` arms `Set up Python`;
+          # `pnpm_root_unreadable` reaches the gate script.
           # Computed here rather than in the steps' own `if:` expressions
           # because only a shell can split the array.
           node=false
@@ -252,33 +259,32 @@ jobs:
           # `packageManager` pins no pnpm version, which would redden this
           # required check on every PR. Without a root pin it is skipped,
           # and `Set up the latest pnpm` installs the latest pnpm instead.
-          # A missing root package.json pins nothing, and so does a
-          # packageManager value that is not ASCII text, as every
-          # pnpm@<version> pin is. A root package.json that exists but
-          # cannot be read, or does not parse as a JSON object, arms
-          # neither setup: pnpm/action-setup reads that file too, and fails
-          # its step on one it cannot read or parse. With no pnpm set up,
-          # the install below fails each pnpm manifest saying so.
+          # Neither runs where pnpm/action-setup throws on the root
+          # package.json, and `pnpm_root_unreadable` then tells the install
+          # below to fail each pnpm manifest naming that file as the cause.
+          pnpm_root_unreadable=false
           if [ "${pnpm}" = "true" ]; then
-            root_pm="$(python3 -c '
-          import json
-
-          def reject(constant):
-              raise ValueError(constant)
-
-          try:
-              with open("package.json", encoding="utf-8", errors="replace") as f:
-                  manifest = json.load(f, parse_constant=reject)
-          except FileNotFoundError:
-              manifest = {}
-          except Exception:
-              manifest = None
-          if isinstance(manifest, dict):
-              pm = manifest.get("packageManager", "")
-              pinned = isinstance(pm, str) and pm.isascii() and pm.startswith("pnpm@")
-              print("pinned" if pinned else "none")
-          else:
-              print("unreadable")
+            root_pm="$(node -e '
+          // The root package.json as pnpm/action-setup@73e46992 reads it:
+          // "unreadable" where the action throws on it, which is when it
+          // exists and cannot be read, does not parse as JSON, or is null;
+          // "pinned" where its packageManager is a string starting
+          // "pnpm@" with a version before any "+"; and "none" otherwise,
+          // a missing file included.
+          const fs = require("fs");
+          let manifest = {};
+          try {
+            manifest = JSON.parse(fs.readFileSync("package.json", "utf8"));
+          } catch (error) {
+            if (error.code !== "ENOENT") manifest = null;
+          }
+          if (manifest === null) {
+            console.log("unreadable");
+          } else {
+            const pm = manifest.packageManager;
+            const pinned = typeof pm === "string" && pm.startsWith("pnpm@") && pm.slice(5).split("+")[0] !== "";
+            console.log(pinned ? "pinned" : "none");
+          }
           ')"
             case "${root_pm}" in
               pinned) ;;
@@ -289,7 +295,8 @@ jobs:
                 ;;
               *)
                 pnpm=false
-                echo "pnpm is present, but the root package.json is not a JSON object; installing no pnpm."
+                pnpm_root_unreadable=true
+                echo "pnpm is present, but pnpm/action-setup cannot read the root package.json; installing no pnpm."
                 ;;
             esac
           fi
@@ -299,6 +306,7 @@ jobs:
             echo "node=${node}"
             echo "pnpm=${pnpm}"
             echo "pnpm_latest=${pnpm_latest}"
+            echo "pnpm_root_unreadable=${pnpm_root_unreadable}"
             echo "yarn=${yarn}"
             echo "pip=${pip}"
           } >> "${GITHUB_OUTPUT}"
@@ -545,6 +553,10 @@ jobs:
           # the script body, so the detect step's output is data to the
           # shell and never shell syntax.
           PM_CSV: ${{ steps.detect.outputs.pm_csv }}
+          # `true` where pnpm/action-setup cannot read the root
+          # package.json, so the gate script fails each pnpm manifest
+          # naming that file as the reason no pnpm was set up.
+          PNPM_ROOT_UNREADABLE: ${{ steps.detect.outputs.pnpm_root_unreadable }}
         run: |
           set -euo pipefail
 

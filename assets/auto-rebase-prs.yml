@@ -235,8 +235,8 @@ on:
 #   Dependabot; gate-red-from-lockfile-desync regen acts on every author.
 #   pip and yarn are out of scope (a pip gate failure is an unresolvable
 #   pin set, not a lockfile-only desync -- see the script header).
-#   The pass is skipped where the default branch tracks no Node
-#   lockfile, since this job then sets up no Node to regenerate under.
+#   Where the default branch tracks no Node lockfile, the pass runs
+#   under Node 22, with no pnpm set up and no CodeArtifact step.
 #
 # CodeArtifact, for the lockfile-regen pass: a regen resolves packages
 # as the install gate's replay does, so in a repo whose packages come
@@ -411,9 +411,8 @@ jobs:
           git config user.name "__BOT_SLUG__"
           git config user.email "__BOT_SLUG__@users.noreply.github.com"
 
-      # Arms the Node version read, `Set up Node`, the CodeArtifact step
-      # and the lockfile-regen pass. Reads the default-branch checkout,
-      # before any pass checks out a PR head.
+      # Arms the Node version read and the CodeArtifact step. Reads the
+      # default-branch checkout, before any pass checks out a PR head.
       - name: Detect a tracked Node lockfile
         id: node-lockfile
         run: |
@@ -427,9 +426,9 @@ jobs:
       # The Node version `Set up Node` installs, read with the install
       # gate's detection text. Read here, from the default-branch
       # checkout, before any pass checks out a PR head, so no PR chooses
-      # the Node this App-token job runs. Guarded as `Set up Node` is, so
-      # a Node version file never fails or changes the job of a repo whose
-      # default branch tracks no Node lockfile.
+      # the Node this App-token job runs. Skipped where the default branch
+      # tracks no Node lockfile, so a Node version file never fails or
+      # changes that repo's job.
       - name: Detect the Node version
         id: node-version
         if: ${{ steps.node-lockfile.outputs.present == 'true' }}
@@ -599,19 +598,19 @@ jobs:
 
       # Needed by the lockfile-regen pass below (`npm ci` / `npm install
       # --package-lock-only`, the regen script's `packageManager` read, and
-      # pnpm itself). Installs the version the dependency-install-gate
-      # job's own `Set up Node` does, so the regen replays the lockfile
-      # under the Node the gate will use after the force-push, unless the
-      # PR itself changes the repo's Node version: the gate reads the PR
-      # head, this job the default branch. Skipped where the default
-      # branch tracks no Node lockfile, and so is the lockfile-regen pass,
-      # so no lockfile is replayed or regenerated under the runner image's
-      # own Node.
+      # pnpm itself). Where the default branch tracks a Node lockfile, it
+      # installs the version the dependency-install-gate job's own
+      # `Set up Node` does, so the regen replays the lockfile under the
+      # Node the gate will use after the force-push, unless the PR itself
+      # changes the repo's Node version: the gate reads the PR head, this
+      # job the default branch. Where it tracks none, `Detect the Node
+      # version` is skipped and this installs Node 22, reading no version
+      # file, so a PR head adding the repo's first lockfile still gets the
+      # lockfile-regen pass.
       - name: Set up Node
-        if: ${{ steps.node-lockfile.outputs.present == 'true' }}
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: ${{ steps.node-version.outputs.version }}
+          node-version: ${{ steps.node-version.outputs.version || '22' }}
           # setup-node otherwise restores an npm cache whenever package.json
           # names npm as its packageManager, which can fail the step when it
           # finds no lockfile, and adds a cache restore to this App-token job.
@@ -623,42 +622,42 @@ jobs:
       # pnpm, and `pnpm_latest` arms `Set up the latest pnpm` when it pins
       # none. `Set up pnpm` takes no `version` input and fails where that
       # field names no pnpm version, which would end every pass of this
-      # job. A missing root package.json pins nothing, and so does a
-      # packageManager value that is not ASCII text, as every
-      # pnpm@<version> pin is. A root package.json that exists but cannot
-      # be read, or does not parse as a JSON object, arms neither setup:
-      # pnpm/action-setup reads that file too, and fails its step on one
-      # it cannot read or parse. With no pnpm set up, the regen leaves
-      # each pnpm lockfile for a human.
+      # job. Neither runs where pnpm/action-setup throws on the root
+      # package.json, and `pnpm_root_unreadable` then tells the regen to
+      # leave each pnpm lockfile for a human, naming that file as the
+      # cause.
       - name: Detect a pinned pnpm
         id: pnpm-present
         run: |
           set -euo pipefail
           tracked="$(git ls-files '*pnpm-lock.yaml' \
             | grep -vE '(^|/)(node_modules|cdk\.out|\.build)/' || true)"
-          root_pm="$(python3 -c '
-          import json
-
-          def reject(constant):
-              raise ValueError(constant)
-
-          try:
-              with open("package.json", encoding="utf-8", errors="replace") as f:
-                  manifest = json.load(f, parse_constant=reject)
-          except FileNotFoundError:
-              manifest = {}
-          except Exception:
-              manifest = None
-          if isinstance(manifest, dict):
-              pm = manifest.get("packageManager", "")
-              pinned = isinstance(pm, str) and pm.isascii() and pm.startswith("pnpm@")
-              print("pinned" if pinned else "none")
-          else:
-              print("unreadable")
-          ')"
           pnpm=false
           pnpm_latest=false
+          pnpm_root_unreadable=false
           if [ -n "${tracked}" ]; then
+            root_pm="$(node -e '
+          // The root package.json as pnpm/action-setup@73e46992 reads it:
+          // "unreadable" where the action throws on it, which is when it
+          // exists and cannot be read, does not parse as JSON, or is null;
+          // "pinned" where its packageManager is a string starting
+          // "pnpm@" with a version before any "+"; and "none" otherwise,
+          // a missing file included.
+          const fs = require("fs");
+          let manifest = {};
+          try {
+            manifest = JSON.parse(fs.readFileSync("package.json", "utf8"));
+          } catch (error) {
+            if (error.code !== "ENOENT") manifest = null;
+          }
+          if (manifest === null) {
+            console.log("unreadable");
+          } else {
+            const pm = manifest.packageManager;
+            const pinned = typeof pm === "string" && pm.startsWith("pnpm@") && pm.slice(5).split("+")[0] !== "";
+            console.log(pinned ? "pinned" : "none");
+          }
+          ')"
             case "${root_pm}" in
               pinned) pnpm=true ;;
               none)
@@ -666,13 +665,15 @@ jobs:
                 echo "A pnpm lockfile is tracked, but the root package.json's packageManager pins no pnpm version; installing the latest pnpm."
                 ;;
               *)
-                echo "A pnpm lockfile is tracked, but the root package.json is not a JSON object; installing no pnpm."
+                pnpm_root_unreadable=true
+                echo "A pnpm lockfile is tracked, but pnpm/action-setup cannot read the root package.json; installing no pnpm."
                 ;;
             esac
           fi
           {
             echo "pnpm=${pnpm}"
             echo "pnpm_latest=${pnpm_latest}"
+            echo "pnpm_root_unreadable=${pnpm_root_unreadable}"
           } >> "$GITHUB_OUTPUT"
 
       # The pnpm the lockfile-regen pass replays and regenerates with, at
@@ -922,13 +923,9 @@ jobs:
       # on a DIFFERENT trigger (the dependency-install-gate's
       # `__INSTALL_GATE_CHECK__` check failing) and on a DIFFERENT
       # candidate set (any author, including Dependabot). See the header
-      # comment. Guarded as `Set up Node` is: where the default branch
-      # tracks no Node lockfile this job set up no Node, so a PR head
-      # that adds the repo's first lockfile is left to a human rather
-      # than replayed under the runner image's own Node.
+      # comment.
       # ---------------------------------------------------------------
       - name: Regenerate desynced lockfiles on gate-red PRs
-        if: ${{ steps.node-lockfile.outputs.present == 'true' }}
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           REPO: ${{ github.repository }}
@@ -938,6 +935,11 @@ jobs:
           BASE_BRANCH: __DEFAULT_BRANCH__
           INSTALL_GATE_WORKFLOW: __INSTALL_GATE_WORKFLOW__
           INSTALL_GATE_CHECK: __INSTALL_GATE_CHECK__
+          # `true` where pnpm/action-setup cannot read the default branch's
+          # root package.json, so the regen script leaves each pnpm
+          # lockfile for a human naming that file as the reason no pnpm
+          # was set up.
+          PNPM_ROOT_UNREADABLE: ${{ steps.pnpm-present.outputs.pnpm_root_unreadable }}
         run: |
           set -euo pipefail
 

@@ -33,6 +33,10 @@
 #   detect step reports cannot drift from what the gate checks. Emits
 #   `[]` (valid JSON, not an empty string) when none are present.
 #
+#   PNPM_ROOT_UNREADABLE -- `true` when the workflow set up no pnpm
+#   because pnpm/action-setup cannot read the root package.json; pnpm
+#   mode then fails each pnpm manifest naming that file as the cause.
+#
 # Behavior:
 #   - Discovers every relevant manifest via `git ls-files` (tracked
 #     files only), excluding generated/vendored trees. Each Node package
@@ -48,7 +52,7 @@
 #     `pnpm install --frozen-lockfile --ignore-scripts`
 #     (--frozen-lockfile fails on any package.json/pnpm-lock.yaml drift;
 #     a PR head's `.pnpmfile.cjs` still runs, and can read the
-#     CodeArtifact token)
+#     CodeArtifact token and the AWS session credentials)
 #     with the pnpm the workflow installed: the root package.json's
 #     pinned pnpm, or the latest where it pins none. A manifest whose
 #     nearest `packageManager` pins a different pnpm version fails its
@@ -241,14 +245,19 @@ nearest_package_manager() {
 # that field pins no pnpm. The workflow installs the version the ROOT
 # package.json pins, or the latest where the root pins none, so a nested
 # package that pins another version would otherwise be checked by a pnpm
-# the project does not use. On a mismatch, or when either version cannot
-# be read, it prints an error naming <manifest> and returns non-zero, so
-# the caller runs no install. The installed version is read outside the
+# the project does not use. On a mismatch, when either version cannot be
+# read, or when PNPM_ROOT_UNREADABLE says no pnpm was set up because of
+# the root package.json, it prints an error naming <manifest> and returns
+# non-zero, so the caller runs no install. The installed version is read outside the
 # repo, so no project's `packageManager` can change which pnpm answers,
 # and from stdout alone, so a warning pnpm or Node writes to stderr is
 # never part of it.
 check_pnpm_version() {
   local manifest="$1" dir="$2" pm pinned installed
+  if [ "${PNPM_ROOT_UNREADABLE:-}" = "true" ]; then
+    echo "::error file=$manifest::pnpm/action-setup cannot read the root package.json (it cannot be read, does not parse as JSON, or is null), so no pnpm was set up; running no pnpm install for $manifest."
+    return 1
+  fi
   if ! installed="$( cd / && pnpm --version )"; then
     echo "::error file=$manifest::No pnpm could be run for $manifest; running no pnpm install for it."
     return 1
@@ -289,7 +298,8 @@ install_one() {
     # fails on any drift between package.json and pnpm-lock.yaml.
     # --ignore-scripts blocks lifecycle scripts (same ACE rationale as
     # npm above), but not a PR head's `.pnpmfile.cjs`, whose hooks run
-    # here and can read the CodeArtifact token. Skipping the pnpmfile
+    # here and can read the CodeArtifact token and the AWS session
+    # credentials the CodeArtifact step exports. Skipping the pnpmfile
     # would leave the lockfile's `pnpmfileChecksum` uncomputed on pnpm 9
     # and 10, failing every in-sync lockfile in a repo with a pnpmfile
     # with ERR_PNPM_LOCKFILE_CONFIG_MISMATCH. The version check makes the

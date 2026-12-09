@@ -53,7 +53,8 @@
 #     the one the project would write. Where that install fails, the
 #     lockfile is UNFIXABLE, with an error naming it and the pinned
 #     version, and no pnpm install runs for it. Every pnpm lockfile is
-#     UNFIXABLE when no pnpm can be run.
+#     UNFIXABLE when no pnpm can be run, and, with an error naming the
+#     root package.json as the cause, when PNPM_ROOT_UNREADABLE is `true`.
 #   - A directory tracking both package-lock.json and pnpm-lock.yaml is
 #     UNFIXABLE and neither lockfile is regenerated: which one the
 #     project means is not this script's call.
@@ -70,7 +71,9 @@
 # script does not need to pre-prove its own output beyond the local
 # replay.
 #
-# Inputs: none (operates on the current working tree / checkout).
+# Inputs: the current working tree / checkout, and PNPM_ROOT_UNREADABLE,
+# `true` when the workflow set up no pnpm because pnpm/action-setup cannot
+# read the default branch's root package.json.
 # `npm`, `pnpm`, and `node` run by name from PATH, but for a pinned pnpm
 # this script installs, which runs by its own path; no environment
 # variable substitutes another binary for any of them.
@@ -268,15 +271,21 @@ install_pinned_pnpm() {
 # select_pnpm <lockfile> <dir>: set PNPM_CMD to the pnpm that replays and
 # regenerates <lockfile>: the installed one when the nearest
 # `packageManager` for <dir> pins it or pins no pnpm, and otherwise the
-# pinned version, which install_pinned_pnpm installs. When no pnpm can be
-# run, the field cannot be read, or the pinned pnpm cannot be installed,
-# print an error naming <lockfile> and fail. The installed version is
+# pinned version, which install_pinned_pnpm installs. When
+# PNPM_ROOT_UNREADABLE says no pnpm was set up because of the root
+# package.json, no pnpm can be run, the field cannot be read, or the
+# pinned pnpm cannot be installed, print an error naming <lockfile> and
+# fail. The installed version is
 # read outside the repo, so no project's `packageManager` can change
 # which pnpm answers, and from stdout alone, so a warning pnpm or Node
 # writes to stderr is never part of it.
 select_pnpm() {
   local lockfile="$1" dir="$2" pm pinned installed
   PNPM_CMD=pnpm
+  if [ "${PNPM_ROOT_UNREADABLE:-}" = "true" ]; then
+    echo "::error file=$lockfile::pnpm/action-setup cannot read the default branch's root package.json (it cannot be read, does not parse as JSON, or is null), so no pnpm was set up; running no pnpm install for $lockfile. Leaving for a human."
+    return 1
+  fi
   if ! installed="$( cd / && pnpm --version )"; then
     echo "::error file=$lockfile::No pnpm could be run for $lockfile; running no pnpm install for it. Leaving for a human."
     return 1
