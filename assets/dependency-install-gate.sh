@@ -197,8 +197,9 @@ if [ "$MODE" = "--present" ]; then
   # re-exported as a job output for its `gate` matrix to consume. The
   # issue-#77 collapse removed that job, and the detect STEP that
   # replaced it captures this stdout and derives its OWN outputs
-  # (`pm_csv`, `node`, `pnpm`, `pnpm_latest`, `yarn`, `pip`) from it.
-  # Nothing reads a `pms` output any more, so writing one back would be
+  # (`pm_csv`, `node`, `pnpm`, `pnpm_latest`, `pnpm_root_unreadable`,
+  # `yarn`, `pip`) from it, the pnpm ones together with the root
+  # package.json's `packageManager`. Nothing reads a `pms` output any more, so writing one back would be
   # dead code. Do not reinstate it.
   echo "$json"
   exit 0
@@ -248,10 +249,10 @@ nearest_package_manager() {
 # the project does not use. On a mismatch, when either version cannot be
 # read, or when PNPM_ROOT_UNREADABLE says no pnpm was set up because of
 # the root package.json, it prints an error naming <manifest> and returns
-# non-zero, so the caller runs no install. The installed version is read outside the
-# repo, so no project's `packageManager` can change which pnpm answers,
-# and from stdout alone, so a warning pnpm or Node writes to stderr is
-# never part of it.
+# non-zero, so the caller runs no install. The installed version is read
+# outside the repo, so no project's `packageManager` can change which
+# pnpm answers, and from stdout alone, so a warning pnpm or Node writes
+# to stderr is never part of it.
 check_pnpm_version() {
   local manifest="$1" dir="$2" pm pinned installed
   if [ "${PNPM_ROOT_UNREADABLE:-}" = "true" ]; then
