@@ -216,7 +216,8 @@ jobs:
           csv="$(printf '%s' "${present}" | tr -d '[]" ')"
           echo "Present package managers: ${present}"
 
-          # `node` arms `Set up Node` AND the CodeArtifact auth step;
+          # `node` arms `Detect the Node version`, `Set up Node` AND the
+          # CodeArtifact auth step;
           # `pnpm` arms `Set up pnpm`; `pip` arms `Set up Python`.
           # Computed here rather than in the steps' own `if:` expressions
           # because only a shell can split the array.
@@ -264,8 +265,22 @@ jobs:
             esac
           fi
 
-          # `node_version` is the Node version `Set up Node` installs, read
-          # from the PR head this job checked out.
+          {
+            echo "pm_csv=${csv}"
+            echo "node=${node}"
+            echo "pnpm=${pnpm}"
+            echo "pip=${pip}"
+          } >> "${GITHUB_OUTPUT}"
+
+      # The Node version `Set up Node` installs, read from the PR head this
+      # job checked out, with the lockfile regen's detection text. Guarded
+      # as `Set up Node` is, so a Node version file never fails or changes
+      # the job of a repo with no Node package manager present.
+      - name: Detect the Node version
+        id: node-version
+        if: ${{ steps.detect.outputs.node == 'true' }}
+        run: |
+          set -euo pipefail
           node_version=""
           if ! node_version="$(python3 -c '
           # Prints the Node version held by the first candidate at the repo
@@ -410,20 +425,13 @@ jobs:
             exit 1
           fi
           echo "Node version: ${node_version}"
-
-          {
-            echo "pm_csv=${csv}"
-            echo "node=${node}"
-            echo "pnpm=${pnpm}"
-            echo "pip=${pip}"
-            echo "node_version=${node_version}"
-          } >> "${GITHUB_OUTPUT}"
+          echo "version=${node_version}" >> "${GITHUB_OUTPUT}"
 
       - name: Set up Node
         if: ${{ steps.detect.outputs.node == 'true' }}
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: ${{ steps.detect.outputs.node_version }}
+          node-version: ${{ steps.node-version.outputs.version }}
           # setup-node otherwise restores an npm cache whenever package.json
           # names npm as its packageManager, which can fail the step when it
           # finds no lockfile.
