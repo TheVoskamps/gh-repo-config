@@ -571,6 +571,9 @@ jobs:
 
 
           def parse_range(part, incpr):
+              # The comparator values node-semver parses part, one `||`
+              # alternative of a range, into, with incpr as xrange takes it,
+              # or None where it throws.
               part = BUILDSTRIP.sub("", part)
               found = HYPHEN.fullmatch(part)
               if found:
@@ -617,6 +620,8 @@ jobs:
 
 
           def prerelease(value, distribution):
+              # Whether setup-node resolves value read as the distribution
+              # it holds, by the rule `resolves` states for one.
               raw, _, rest = value.partition("-")
               valid = semver(raw) is not None
               if rest != distribution:
