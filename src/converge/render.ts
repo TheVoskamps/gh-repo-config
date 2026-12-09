@@ -392,8 +392,8 @@ export function renderPrAutomationTemplate(
  *
  * The key and the run are located on the template's own lines. Only then
  * is `renderRest` applied, once to the lines before the run and once to
- * the lines after it, so a value it substitutes can neither add a
- * `schedule:` key nor move the run; the entries never pass through it.
+ * the lines after it, so whatever text a value it substitutes holds, the
+ * run replaced is the template's own; the entries never pass through it.
  * A caller whose token pass and {@link assertNoUnresolvedTokens} check
  * run in `renderRest` leaves each entry written as given.
  *
@@ -659,8 +659,6 @@ export function renderNamedGroupsBlock(
   return renderGroupsWithExclude(
     groups,
     renderExcludePatternsBlock(excludePatterns, JSON.stringify),
-    (name) => name,
-    JSON.stringify,
   );
 }
 
@@ -669,8 +667,8 @@ export function renderNamedGroupsBlock(
  * to, in the layout {@link renderNamedGroupsBlock} describes, placing
  * `exclude` after each group's patterns: an `exclude-patterns:` list as
  * {@link renderExcludePatternsBlock} renders it, or the empty string
- * for none. Each group name is rendered by `bare` and each pattern by
- * `quote`. {@link renderNamedGroupsBlock} and
+ * for none. Each group name renders bare and each pattern
+ * double-quoted. {@link renderNamedGroupsBlock} and
  * {@link renderDependabotYml} both render their named groups through it.
  *
  * A group whose pattern list is empty is rejected, not rendered: the
@@ -683,12 +681,7 @@ export function renderNamedGroupsBlock(
  *
  * @throws when any group's pattern list is empty.
  */
-function renderGroupsWithExclude(
-  groups: NamedDependabotGroups,
-  exclude: string,
-  bare: (name: string) => string,
-  quote: QuoteScalar,
-): string {
+function renderGroupsWithExclude(groups: NamedDependabotGroups, exclude: string): string {
   const empty = Object.entries(groups)
     .filter(([, patterns]) => patterns.length === 0)
     .map(([name]) => name);
@@ -697,8 +690,8 @@ function renderGroupsWithExclude(
   }
   return Object.entries(groups)
     .map(([name, patterns], i) => {
-      const key = `${i === 0 ? "" : "      "}${bare(name)}:`;
-      const items = patterns.map((p) => `          - ${quote(p)}`);
+      const key = `${i === 0 ? "" : "      "}${name}:`;
+      const items = patterns.map((p) => `          - ${JSON.stringify(p)}`);
       return [
         key,
         "        patterns:",
@@ -974,12 +967,14 @@ function substituteBlockLine(placeholderLine: string, value: string): string {
  * template, and assert the result free of unresolved tokens (via
  * {@link assertNoUnresolvedTokens}).
  *
- * Every registry name, field name and string value, every named group's
- * name and patterns, and every `dependabot-ignore` pattern, is held out
- * of both the per-repo substitution and that assertion: each renders as
- * a placeholder that neither matches, and the placeholders are replaced
- * last, a group name bare and every other value double-quoted. So such a
- * value renders verbatim on every repo, whatever `__…__` run it holds.
+ * Every registry name, field name and string value, and every
+ * `dependabot-ignore` pattern, is held out of both the per-repo
+ * substitution and that assertion: each renders as a placeholder that
+ * neither matches, and the placeholders are replaced last, each value
+ * double-quoted. So such a value renders verbatim on every repo,
+ * whatever `__…__` run it holds. A named group's name and patterns are
+ * not held out: they pass through both, so a per-repo token in one
+ * resolves per repo and any other `__…__` run fails the render.
  *
  * @param outerTemplate raw `dependabot.yml` payload (with comment header).
  * @param blockTemplate raw `ecosystem-block.yml` payload (with header).
@@ -999,19 +994,27 @@ export function renderDependabotYml(
   ctx: RepoContext,
   options: OrgRenderOptions = {},
 ): string {
-  // A NUL-delimited index: no template carries a NUL and every org-config
-  // value is held out as one, so only a placeholder matches.
-  const verbatim: string[] = [];
-  const hold = (text: string): string => {
-    verbatim.push(text);
-    return `\0${verbatim.length - 1}\0`;
-  };
-  const quote: QuoteScalar = (value) => hold(JSON.stringify(value));
   const namedGroups = options.namedDependabotGroups ?? DEFAULT_NAMED_DEPENDABOT_GROUPS;
+  // An index delimited by a NUL run longer than any in the text rendered
+  // unheld — the templates and the group names, since a pattern renders
+  // JSON-quoted and so with its NULs escaped — so only a placeholder
+  // matches.
+  const longestNulRun = Math.max(
+    0,
+    ...[outerTemplate, blockTemplate, ...Object.keys(namedGroups)].flatMap((text) =>
+      (text.match(/\0+/g) ?? []).map((run) => run.length),
+    ),
+  );
+  const delimiter = "\0".repeat(longestNulRun + 1);
+  const verbatim: string[] = [];
+  const quote: QuoteScalar = (value) => {
+    verbatim.push(JSON.stringify(value));
+    return `${delimiter}${verbatim.length - 1}${delimiter}`;
+  };
   const ignorePatterns = options.dependabotIgnore ?? [];
   assertDependabotIgnore(ignorePatterns, namedGroups);
   const excludePatternsBlock = renderExcludePatternsBlock(ignorePatterns, quote);
-  const namedGroupsBlock = renderGroupsWithExclude(namedGroups, excludePatternsBlock, hold, quote);
+  const namedGroupsBlock = renderGroupsWithExclude(namedGroups, excludePatternsBlock);
   const registries = options.dependabotRegistries ?? {};
   const blockBody = stripLeadingComments(blockTemplate);
   const renderedBlocks = DEPENDABOT_ECOSYSTEMS.map((eco) =>
@@ -1046,7 +1049,10 @@ export function renderDependabotYml(
   // The outer template may also carry the plain per-repo tokens.
   const rendered = renderTemplate(withEcosystems, ctx);
   assertNoUnresolvedTokens(rendered, ".github/dependabot.yml");
-  const spliced = rendered.replace(/\0(\d+)\0/g, (_, i: string) => verbatim[Number(i)]);
+  const spliced = rendered.replace(
+    new RegExp(`${delimiter}(\\d+)${delimiter}`, "g"),
+    (_, i: string) => verbatim[Number(i)],
+  );
   // Guarantee a single trailing newline.
   return spliced.endsWith("\n") ? spliced : spliced + "\n";
 }

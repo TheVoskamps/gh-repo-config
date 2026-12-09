@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   buildDesiredFiles,
   assertNoUnresolvedTokens,
+  renderDependabotYml,
   renderNamedGroupsBlock,
   NAMED_DEPENDABOT_GROUPS,
   COMMUNITY_FILE_PATHS,
@@ -196,17 +197,53 @@ test("a registry name or value, or an ignore pattern, holding a __…__ run buil
   assert.match(a, /^ {10}- "__FOO__"$/m);
 });
 
-test("a named group's name or pattern holding a __…__ run builds an identical dependabot.yml on every repo", () => {
-  const options = {
-    namedDependabotGroups: { "__GH_REPO__-sdk": ["@acme/*"], acme: ["a__B__", "__GH_ORG__-x"] },
+test("a per-repo token in a named group's name or pattern resolves per repo, as when the groups were part of the template", () => {
+  const namedDependabotGroups = {
+    "__GH_REPO__-sdk": ["@acme/*"],
+    acme: ["__GH_ORG__-x", "__DEFAULT_BRANCH__-y"],
   };
-  const dependabotOf = (ctx) =>
-    buildDesiredFiles(ctx, options).find((f) => f.path === ".github/dependabot.yml").content;
-  const a = dependabotOf(CTX);
-  assert.equal(dependabotOf({ org: "Other", repo: "else", defaultBranch: CTX.defaultBranch }), a);
-  assert.match(a, /^ {6}__GH_REPO__-sdk:$/m);
-  assert.match(a, /^ {10}- "a__B__"$/m);
-  assert.match(a, /^ {10}- "__GH_ORG__-x"$/m);
+  const OTHER = { org: "Other", repo: "else", defaultBranch: "trunk" };
+  // The groups block spliced into the template before the token pass.
+  const asTemplate = readAssetText("ecosystem-block.yml").replace(
+    /^( *)__NAMED_GROUPS_BLOCK__$/m,
+    (_, indent) => indent + renderNamedGroupsBlock(namedDependabotGroups),
+  );
+  for (const ctx of [CTX, OTHER]) {
+    const content = buildDesiredFiles(ctx, { namedDependabotGroups }).find(
+      (f) => f.path === ".github/dependabot.yml",
+    ).content;
+    assert.equal(
+      content,
+      renderDependabotYml(readAssetText("dependabot.yml"), asTemplate, ctx, {
+        namedDependabotGroups: {},
+      }),
+    );
+    assert.match(content, new RegExp(`^ {6}${ctx.repo}-sdk:$`, "m"));
+    assert.match(content, new RegExp(`^ {10}- "${ctx.org}-x"$`, "m"));
+    assert.match(content, new RegExp(`^ {10}- "${ctx.defaultBranch}-y"$`, "m"));
+  }
+});
+
+test("a named group's name or pattern holding a run no per-repo token resolves fails the dependabot.yml render", () => {
+  for (const namedDependabotGroups of [{ acme: ["a__B__"] }, { __B__: ["acme"] }]) {
+    assert.throws(
+      () => buildDesiredFiles(CTX, { namedDependabotGroups }),
+      /Template \.github\/dependabot\.yml has unresolved placeholder\(s\).*__B__/,
+    );
+  }
+});
+
+test("a NUL in a named group's name renders as written", () => {
+  const namedDependabotGroups = { "a\u00000\u0000b": ["acme"] };
+  for (const options of [
+    { namedDependabotGroups },
+    { namedDependabotGroups, dependabotIgnore: ["x"] },
+  ]) {
+    const content = buildDesiredFiles(CTX, options).find(
+      (f) => f.path === ".github/dependabot.yml",
+    ).content;
+    assert.ok(content.split("\n").includes("      a\u00000\u0000b:"), JSON.stringify(content));
+  }
 });
 
 test("an identity value holding a line and a schedule: key leaves the org's schedule in the template's cron run", () => {

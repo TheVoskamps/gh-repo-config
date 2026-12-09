@@ -470,9 +470,9 @@ export function buildDesiredFiles(
   // renderPrAutomationTemplate, not the plain three-token render.
   // auto-rebase-prs.yml takes the org's own schedule entries, when it
   // sets any. The cron run is located on the raw template, and the token
-  // pass and its assertion render only the text around it, so an
-  // identity value cannot add a `schedule:` key, and an entry renders as
-  // the org wrote it, whatever `__…__` run it holds.
+  // pass and its assertion render only the text around it, so the run
+  // replaced is the template's own whatever an identity value holds, and
+  // an entry renders as the org wrote it, whatever `__…__` run it holds.
   for (const name of RENDERED_PR_AUTOMATION_WORKFLOWS) {
     const render = (text: string): string => {
       const rendered = renderPrAutomationTemplate(text, ctx, options);
