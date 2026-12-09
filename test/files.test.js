@@ -865,7 +865,7 @@ test("the install gate reads no Node version file unless a Node package manager 
   }
 });
 
-test("the regen job reads no Node version file and sets up no Node unless the default branch tracks a Node lockfile", () => {
+test("the regen job reads no Node version file, sets up no Node and regenerates no lockfile unless the default branch tracks a Node lockfile", () => {
   const files = buildDesiredFiles(CTX);
   const rebase = files.find((f) => f.path === ".github/workflows/auto-rebase-prs.yml").content;
   const steps = rebase.split(/\n(?= {6}- name: )/).slice(1);
@@ -891,6 +891,13 @@ test("the regen job reads no Node version file and sets up no Node unless the de
     step("Set up Node"),
     new RegExp(`^ {6}- name: Set up Node\\n${guard} {8}uses: actions/setup-node@`),
   );
+  // No lockfile is replayed or regenerated under a Node this job did not
+  // set up: the regen pass runs under the same guard as `Set up Node`.
+  assert.match(
+    step("Regenerate desynced lockfiles on gate-red PRs"),
+    new RegExp(`^ {6}- name: Regenerate desynced lockfiles on gate-red PRs\\n${guard} {8}env:\\n`),
+  );
+  assert.ok(at("Set up Node") < at("Regenerate desynced lockfiles on gate-red PRs"));
   assert.ok(at("Checkout") < at("Detect a tracked Node lockfile"));
   assert.ok(at("Detect a tracked Node lockfile") < at("Detect the Node version"));
 
@@ -1004,32 +1011,42 @@ test("the install gate and the lockfile regen install pnpm with a SHA-pinned pnp
         name,
       );
     }
-    // A root package.json that cannot be read, parsed or printed pins no
-    // pnpm, and the read exits 0 rather than failing the step.
+    // The read exits 0 and names one of three cases: the root pins pnpm,
+    // pins none (a missing root package.json included), or exists and is
+    // not a JSON object pnpm/action-setup could read.
     const m = /root_pm="\$\(python3 -c '\n([\s\S]+?)\n +'\)"/.exec(wf);
     assert.ok(m, "a root packageManager read");
     const read = m[1].replace(/^ {10}/gm, "");
     const rootPm = (packageJson) => {
       const dir = mkdtempSync(join(tmpdir(), "gh-repo-config-test-"));
       try {
-        if (packageJson !== undefined) writeFileSync(join(dir, "package.json"), packageJson);
+        if (packageJson === null) mkdirSync(join(dir, "package.json"));
+        else if (packageJson !== undefined) writeFileSync(join(dir, "package.json"), packageJson);
         return execFileSync("python3", ["-c", read], { cwd: dir, encoding: "utf8" });
       } finally {
         rmSync(dir, { recursive: true, force: true });
       }
     };
-    assert.equal(rootPm('{"packageManager":"pnpm@9.15.0"}'), "pnpm@9.15.0\n");
-    assert.equal(rootPm('{"packageManager":"pnpm@9.15.0\\ud800"}'), "\n");
-    assert.equal(rootPm('{"packageManager":5}'), "\n");
-    assert.equal(rootPm('["pnpm@9.15.0"]'), "\n");
-    assert.equal(rootPm("[".repeat(200000)), "\n");
-    assert.equal(rootPm(Buffer.from([0xff, 0xfe])), "\n");
-    assert.equal(rootPm("{"), "\n");
-    assert.equal(rootPm(undefined), "\n");
+    assert.equal(rootPm('{"packageManager":"pnpm@9.15.0"}'), "pinned\n");
+    assert.equal(rootPm('{"packageManager":"pnpm@9.15.0\\ud800"}'), "none\n");
+    assert.equal(rootPm('{"packageManager":5}'), "none\n");
+    assert.equal(rootPm('{"packageManager":"npm@10.0.0"}'), "none\n");
+    assert.equal(rootPm("{}"), "none\n");
+    assert.equal(rootPm(undefined), "none\n");
+    assert.equal(rootPm('["pnpm@9.15.0"]'), "unreadable\n");
+    assert.equal(rootPm("null"), "unreadable\n");
+    assert.equal(rootPm('"pnpm@9.15.0"'), "unreadable\n");
+    assert.equal(rootPm('{"a":NaN}'), "unreadable\n");
+    assert.equal(rootPm("[".repeat(200000)), "unreadable\n");
+    assert.equal(rootPm(Buffer.from([0xff, 0xfe])), "unreadable\n");
+    assert.equal(rootPm("﻿{}"), "unreadable\n");
+    assert.equal(rootPm("{"), "unreadable\n");
+    assert.equal(rootPm(null), "unreadable\n");
   }
 
   // The gate arms exactly one pnpm setup where pnpm is present: the pinned
-  // one where the root package.json pins pnpm, the latest otherwise.
+  // one where the root package.json pins pnpm, the latest where it pins
+  // none, and neither where it exists and is not a JSON object.
   const gateDetect = (present, tree = {}) => {
     const run = runStep(stepScript(gate, "Detect present package managers"), {
       ...tree,
@@ -1044,7 +1061,9 @@ test("the install gate and the lockfile regen install pnpm with a SHA-pinned pnp
     [["pnpm"], pinned, "true", "false"],
     [["pnpm", "npm"], unpinned, "false", "true"],
     [["pnpm"], {}, "false", "true"],
-    [["pnpm"], { "package.json": "{" }, "false", "true"],
+    [["pnpm"], { "package.json": "{" }, "false", "false"],
+    [["pnpm"], { "package.json": "null" }, "false", "false"],
+    [["pnpm"], { "package.json": '["pnpm@9.15.0"]' }, "false", "false"],
     [["npm"], pinned, "false", "false"],
     [["npm"], unpinned, "false", "false"],
     [[], {}, "false", "false"],
@@ -1066,6 +1085,8 @@ test("the install gate and the lockfile regen install pnpm with a SHA-pinned pnp
     [{ ...lock, ...pinned }, "true", "false"],
     [{ ...lock, ...unpinned }, "false", "true"],
     [lock, "false", "true"],
+    [{ ...lock, "package.json": "{" }, "false", "false"],
+    [{ ...lock, "package.json": "null" }, "false", "false"],
     [pinned, "false", "false"],
     [{ ...pinned, ".build/pnpm-lock.yaml": "" }, "false", "false"],
   ]) {
@@ -1078,7 +1099,7 @@ test("the install gate and the lockfile regen install pnpm with a SHA-pinned pnp
   assert.doesNotMatch(rebase, /corepack/i);
 });
 
-test("the gate and the regen run every pnpm install with --ignore-pnpmfile, and read pnpm's version from stdout alone", () => {
+test("the gate and the regen run every pnpm install with --ignore-scripts and without --ignore-pnpmfile, and read pnpm's version from stdout alone", () => {
   for (const name of ["dependency-install-gate.sh", "auto-rebase-lockfile-regen.sh"]) {
     const script = readAssetText(name);
     // Every line that runs, or builds the arguments of, a pnpm install:
@@ -1091,12 +1112,19 @@ test("the gate and the regen run every pnpm install with --ignore-pnpmfile, and 
       installs.some((line) => line.includes("--frozen-lockfile")),
       name,
     );
+    // Skipping the pnpmfile leaves pnpm 9 and 10 unable to compute the
+    // lockfile's pnpmfileChecksum, so a frozen replay of an in-sync
+    // lockfile fails wherever the repo has a pnpmfile.
     for (const line of installs) {
-      assert.match(line, /--ignore-scripts --ignore-pnpmfile/, `${name}: ${line}`);
+      assert.match(line, /--ignore-scripts/, `${name}: ${line}`);
     }
+    assert.doesNotMatch(script, /--ignore-pnpmfile/, name);
     const versions = script.split("\n").filter((line) => /pnpm["']? --version/.test(line));
     assert.ok(versions.length > 0, name);
     for (const line of versions) assert.doesNotMatch(line, /2>&1/, `${name}: ${line}`);
+  }
+  for (const name of ["auto-rebase-prs.yml", "dependency-install-gate.yml"]) {
+    assert.doesNotMatch(readAssetText(name), /--ignore-pnpmfile/, name);
   }
 });
 

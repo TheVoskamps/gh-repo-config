@@ -420,8 +420,9 @@ REPO_G="$TMP/case-g"
 git_init_repo "$REPO_G"
 make_pnpm_manifest "$REPO_G" "." "insync"
 run_case "g: pnpm already in sync" 3 "$REPO_G"
-check "g: the frozen-lockfile replay ran, ignoring scripts and the pnpmfile" \
-  grep -q "pnpm install --frozen-lockfile --ignore-scripts --ignore-pnpmfile" "$FAKE_CALL_LOG"
+check "g: the frozen-lockfile replay ran, ignoring scripts and not the pnpmfile" \
+  grep -qF "pnpm install --frozen-lockfile --ignore-scripts (version" "$FAKE_CALL_LOG"
+check_lacks "g: no pnpm call skipped the pnpmfile" '--ignore-pnpmfile' "$FAKE_CALL_LOG"
 check_lacks "g: no pnpm was installed" ' npm install --global' "$FAKE_CALL_LOG"
 
 # ---------------------------------------------------------------
@@ -433,8 +434,9 @@ make_pnpm_manifest "$REPO_H" "apps/web" "desync"
 run_case "h: fixable pnpm desync" 0 "$REPO_H"
 check "h: pnpm lockfile actually rewritten" \
   grep -q '^sentinel: fixed$' "$REPO_H/apps/web/pnpm-lock.yaml"
-check "h: the regen ignored scripts and the pnpmfile" \
-  grep -q "pnpm install --lockfile-only --ignore-scripts --ignore-pnpmfile" "$FAKE_CALL_LOG"
+check "h: the regen ignored scripts and not the pnpmfile" \
+  grep -qF "pnpm install --lockfile-only --ignore-scripts (version" "$FAKE_CALL_LOG"
+check_lacks "h: no pnpm call skipped the pnpmfile" '--ignore-pnpmfile' "$FAKE_CALL_LOG"
 
 # ---------------------------------------------------------------
 # Case (i): pnpm replay fails without ERR_PNPM_OUTDATED_LOCKFILE -> exit 1
@@ -490,9 +492,9 @@ run_case "m: packageManager pins another pnpm" 0 "$REPO_M"
 check "m: the pinned pnpm was installed, ignoring scripts" \
   grep -qE '^/ npm install --global --prefix [^ ]+/9\.15\.0 pnpm@9\.15\.0 --ignore-scripts$' "$FAKE_CALL_LOG"
 check "m: the replay ran with the pinned pnpm" \
-  grep -qF 'pnpm install --frozen-lockfile --ignore-scripts --ignore-pnpmfile (version 9.15.0)' "$FAKE_CALL_LOG"
+  grep -qF 'pnpm install --frozen-lockfile --ignore-scripts (version 9.15.0)' "$FAKE_CALL_LOG"
 check "m: the regen ran with the pinned pnpm" \
-  grep -qF 'pnpm install --lockfile-only --ignore-scripts --ignore-pnpmfile (version 9.15.0)' "$FAKE_CALL_LOG"
+  grep -qF 'pnpm install --lockfile-only --ignore-scripts (version 9.15.0)' "$FAKE_CALL_LOG"
 check_lacks "m: no pnpm install ran with the installed pnpm" \
   ' pnpm install .*(version 10\.4\.1)' "$FAKE_CALL_LOG"
 check "m: pnpm lockfile regenerated" \
@@ -534,7 +536,7 @@ git -C "$REPO_P" commit -q -m "root package.json"
 make_pnpm_manifest "$REPO_P" "apps/web" "insync"
 run_case "p: the root pins another pnpm" 3 "$REPO_P"
 check "p: the nested lockfile was replayed with the root's pin" \
-  grep -qF "$REPO_P/apps/web pnpm install --frozen-lockfile --ignore-scripts --ignore-pnpmfile (version 9.15.0)" \
+  grep -qF "$REPO_P/apps/web pnpm install --frozen-lockfile --ignore-scripts (version 9.15.0)" \
   "$FAKE_CALL_LOG"
 check_lacks "p: no pnpm install ran with the installed pnpm" \
   ' pnpm install .*(version 10\.4\.1)' "$FAKE_CALL_LOG"

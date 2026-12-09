@@ -45,9 +45,10 @@
 #     blocks install lifecycle scripts, which the integrity check never
 #     needs and which are an arbitrary-code-execution vector in CI).
 #   - pnpm: runs
-#     `pnpm install --frozen-lockfile --ignore-scripts --ignore-pnpmfile`
+#     `pnpm install --frozen-lockfile --ignore-scripts`
 #     (--frozen-lockfile fails on any package.json/pnpm-lock.yaml drift;
-#     --ignore-pnpmfile keeps a PR head's `.pnpmfile.cjs` from running)
+#     a PR head's `.pnpmfile.cjs` still runs, and can read the
+#     CodeArtifact token)
 #     with the pnpm the workflow installed: the root package.json's
 #     pinned pnpm, or the latest where it pins none. A manifest whose
 #     nearest `packageManager` pins a different pnpm version fails its
@@ -287,13 +288,17 @@ install_one() {
     # pnpm install --frozen-lockfile replays pnpm-lock.yaml exactly and
     # fails on any drift between package.json and pnpm-lock.yaml.
     # --ignore-scripts blocks lifecycle scripts (same ACE rationale as
-    # npm above), and --ignore-pnpmfile does the same for a
-    # `.pnpmfile.cjs`. The version check makes the gate run the same pnpm
-    # the project pins, or fail the manifest saying it cannot.
+    # npm above), but not a PR head's `.pnpmfile.cjs`, whose hooks run
+    # here and can read the CodeArtifact token. Skipping the pnpmfile
+    # would leave the lockfile's `pnpmfileChecksum` uncomputed on pnpm 9
+    # and 10, failing every in-sync lockfile in a repo with a pnpmfile
+    # with ERR_PNPM_LOCKFILE_CONFIG_MISMATCH. The version check makes the
+    # gate run the same pnpm the project pins, or fail the manifest saying
+    # it cannot.
     local dir
     dir="$(dirname "$manifest")"
     check_pnpm_version "$manifest" "$dir" || return 1
-    ( cd "$dir" && pnpm install --frozen-lockfile --ignore-scripts --ignore-pnpmfile )
+    ( cd "$dir" && pnpm install --frozen-lockfile --ignore-scripts )
   elif [ "$MODE" = "yarn" ]; then
     # Replay yarn.lock exactly (drift check) AND block install/build
     # lifecycle scripts -- the same ACE rationale as npm/pnpm above: the

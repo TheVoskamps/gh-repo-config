@@ -134,8 +134,9 @@
 #     lockfile entry): npm `--ignore-scripts`, pnpm `--ignore-scripts`,
 #     yarn `--ignore-scripts` (v1) / `--mode=skip-build` (Berry). The
 #     integrity check never needs scripts to run, so none are allowed.
-#     pnpm also runs with `--ignore-pnpmfile`, so a PR head's
-#     `.pnpmfile.cjs` never runs.
+#     `--ignore-scripts` does not stop pnpm loading a PR head's
+#     `.pnpmfile.cjs`, so its hooks still run in the install and can
+#     read the CodeArtifact token. The checkout persists no credential.
 #
 # Placeholders:
 #   __DEFAULT_BRANCH__   Default branch of the target repo. The gate
@@ -251,26 +252,44 @@ jobs:
           # `packageManager` pins no pnpm version, which would redden this
           # required check on every PR. Without a root pin it is skipped,
           # and `Set up the latest pnpm` installs the latest pnpm instead.
-          # A root package.json that cannot be read or parsed pins
-          # nothing, and so does a packageManager value that is not ASCII
-          # text, as every pnpm@<version> pin is.
+          # A missing root package.json pins nothing, and so does a
+          # packageManager value that is not ASCII text, as every
+          # pnpm@<version> pin is. A root package.json that exists but
+          # cannot be read, or does not parse as a JSON object, arms
+          # neither setup: pnpm/action-setup reads that file too, and fails
+          # its step on one it cannot read or parse. With no pnpm set up,
+          # the install below fails each pnpm manifest saying so.
           if [ "${pnpm}" = "true" ]; then
             root_pm="$(python3 -c '
           import json
+
+          def reject(constant):
+              raise ValueError(constant)
+
           try:
-              with open("package.json", encoding="utf-8") as f:
-                  pm = json.load(f).get("packageManager", "")
-              pm = pm if isinstance(pm, str) and pm.isascii() else ""
+              with open("package.json", encoding="utf-8", errors="replace") as f:
+                  manifest = json.load(f, parse_constant=reject)
+          except FileNotFoundError:
+              manifest = {}
           except Exception:
-              pm = ""
-          print(pm)
+              manifest = None
+          if isinstance(manifest, dict):
+              pm = manifest.get("packageManager", "")
+              pinned = isinstance(pm, str) and pm.isascii() and pm.startswith("pnpm@")
+              print("pinned" if pinned else "none")
+          else:
+              print("unreadable")
           ')"
             case "${root_pm}" in
-              pnpm@*) ;;
-              *)
+              pinned) ;;
+              none)
                 pnpm=false
                 pnpm_latest=true
                 echo "pnpm is present, but the root package.json's packageManager pins no pnpm version; installing the latest pnpm."
+                ;;
+              *)
+                pnpm=false
+                echo "pnpm is present, but the root package.json is not a JSON object; installing no pnpm."
                 ;;
             esac
           fi
