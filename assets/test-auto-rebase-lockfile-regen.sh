@@ -75,6 +75,9 @@
 #       spec that is not a release             no pnpm install
 #   (u) pnpm warns on stderr               -> exit 3 (the warning is not
 #                                              part of the version)
+#   (v) the workflow set up no pnpm        -> exit 1, error names the
+#       because pnpm/action-setup cannot       lockfile and the root
+#       read the root package.json             package.json, no pnpm run
 #
 # Exit codes:
 #   0 -- all cases pass
@@ -603,6 +606,22 @@ git_init_repo "$REPO_U"
 make_pnpm_manifest "$REPO_U" "apps/web" "insync" "pnpm@10.4.1"
 FAKE_PNPM_WARN=1 run_case "u: pnpm warns on stderr" 3 "$REPO_U"
 check_lacks "u: no pnpm was installed" ' npm install --global' "$FAKE_CALL_LOG"
+
+# ---------------------------------------------------------------
+# Case (v): the workflow set up no pnpm because pnpm/action-setup cannot
+# read the root package.json -> exit 1, the error names the lockfile and
+# the root package.json, no pnpm run
+# ---------------------------------------------------------------
+REPO_V="$TMP/case-v"
+git_init_repo "$REPO_V"
+make_pnpm_manifest "$REPO_V" "apps/web" "desync"
+PNPM_ROOT_UNREADABLE=true run_case "v: the root package.json is unreadable" 1 "$REPO_V"
+check "v: the error names the lockfile and the root package.json" \
+  grep -qF "::error file=apps/web/pnpm-lock.yaml::pnpm/action-setup cannot read the default branch's root package.json" \
+  <<< "$LAST_OUT"
+check_lacks "v: no pnpm ran" ' pnpm ' "$FAKE_CALL_LOG"
+check "v: pnpm lockfile not regenerated" \
+  grep -q '^sentinel: desync$' "$REPO_V/apps/web/pnpm-lock.yaml"
 
 # ---------------------------------------------------------------
 # Summary
