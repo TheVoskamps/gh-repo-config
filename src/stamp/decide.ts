@@ -1,7 +1,7 @@
 /**
  * The per-repo sweep verdict: combine the selection precedence
- * (managed-or-not) with the version-skip check into a single decision the
- * sweep acts on (issue #13, slice 2).
+ * (managed-or-not) with the version and config-hash skip check into a
+ * single decision the sweep acts on (issue #13, slice 2).
  *
  * This is the whole control plane of the walking skeleton, expressed as a
  * pure function so the sweep's I/O (reading properties, stub-converging,
@@ -30,12 +30,15 @@ import { isBehind } from "../version-compare.js";
 export type RepoAction =
   /** Not managed (excluded by selection) — the sweep leaves it alone. */
   | "skip-unmanaged"
-  /** Managed, but already at/ahead of the current version — no work. */
+  /**
+   * Managed, but already at/ahead of the current version and stamped with
+   * the current config hash, when there is one — no work.
+   */
   | "skip-current"
-  /** Managed and behind — converge (stubbed this slice) and re-stamp. */
+  /** Managed, and behind or stamped with another config — converge and re-stamp. */
   | "converge"
   /**
-   * Managed and behind, convergence was attempted, and it threw. Distinct
+   * Managed and due, convergence was attempted, and it threw. Distinct
    * from `skip-current` (which means "already up to date") — a `failed`
    * repo is *not* stamped and *not* up to date; it must be retried on the
    * next sweep and must not be silently reported as a success.
@@ -58,17 +61,43 @@ export interface RepoDecision {
 }
 
 /**
+ * The `gh-repo-config-version` value a converged repo is stamped with:
+ * `<version>+cfg.<configHash>`, or the bare version when the sweep runs
+ * with no org config file. The hash sits in semver build metadata, which
+ * the version comparison ignores, so a converger that knows nothing of
+ * it still reads the stamp's version.
+ */
+export function formatStamp(version: string, configHash?: string): string {
+  return configHash === undefined ? version : `${version}+cfg.${configHash}`;
+}
+
+/** The config hash a {@link formatStamp} value carries, or `undefined` for none. */
+function stampConfigHash(stamp: string | undefined | null): string | undefined {
+  return /\+cfg\.([0-9a-f]{8})$/.exec(stamp?.trim() ?? "")?.[1];
+}
+
+/**
  * Decide what to do with one repo given its raw custom-property values,
- * the schema default, and the converger's current version.
+ * the schema default, the converger's current version, and the org config
+ * file's hash.
  *
  * Applies the precedence table in order: resolve managed-or-not first (a
  * repo's own value beats the schema default), then, only for managed
- * repos, apply the version-skip.
+ * repos, apply the skip: a repo is current when its stamp's version is
+ * not behind and its stamp's config hash is `configHash`.
+ *
+ * A differing hash converges a repo stamped by a newer converger too: the
+ * config edit that moves `version-pin` back to an older release must
+ * reach every managed repo when that release runs.
+ *
+ * @param configHash the current org config file's hash. Absent means the
+ *   sweep runs with no config file, and the version alone decides.
  */
 export function decideRepo(
   props: RepoProperties,
   defaultMode: DefaultMode,
   currentVersion: string,
+  configHash?: string,
 ): RepoDecision {
   const mode = normalizeMode(props.mode);
   const managed = resolveManaged(mode, defaultMode);
@@ -78,16 +107,21 @@ export function decideRepo(
     return { action: "skip-unmanaged", reason: `not managed (${why})` };
   }
 
-  if (!isBehind(props.version, currentVersion)) {
+  const stamp = props.version ?? "(unset)";
+  if (isBehind(props.version, currentVersion)) {
+    return { action: "converge", reason: `managed, stamp ${stamp} behind ${currentVersion}` };
+  }
+
+  if (configHash !== undefined && stampConfigHash(props.version) !== configHash) {
     return {
-      action: "skip-current",
-      reason: `managed, stamp ${props.version ?? "(unset)"} is current (${currentVersion})`,
+      action: "converge",
+      reason: `managed, stamp ${stamp} does not carry the current config hash ${configHash}`,
     };
   }
 
   return {
-    action: "converge",
-    reason: `managed, stamp ${props.version ?? "(unset)"} behind ${currentVersion}`,
+    action: "skip-current",
+    reason: `managed, stamp ${stamp} is current (${formatStamp(currentVersion, configHash)})`,
   };
 }
 
@@ -99,6 +133,7 @@ export function decideRepoFromRaw(
   props: RepoProperties,
   rawDefaultMode: string | undefined | null,
   currentVersion: string,
+  configHash?: string,
 ): RepoDecision {
-  return decideRepo(props, normalizeDefaultMode(rawDefaultMode), currentVersion);
+  return decideRepo(props, normalizeDefaultMode(rawDefaultMode), currentVersion, configHash);
 }

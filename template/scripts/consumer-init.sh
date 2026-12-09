@@ -25,9 +25,10 @@
 #      release's assets/sweeper-sweep.yml to .github/workflows/sweep.yml,
 #      commits it and pushes the default branch. The converger renders
 #      that asset to the same path through its plain token substitution,
-#      and the asset carries no placeholder, so the copy is byte-identical
-#      to what the first sweep would write and that sweep opens no PR
-#      restating it. The placeholder guard turns a future placeholder in
+#      and the asset carries no placeholder, so unless the org has set
+#      `sweep-schedule` by then, the copy is byte-identical to what the
+#      first sweep would write and that sweep opens no PR restating it.
+#      The placeholder guard turns a future placeholder in
 #      the asset into a failure here instead of a silent mismatch. From
 #      the first tick on, the converger owns the file;
 #   6. disables the sweep workflow, so no tick runs before the Apps,

@@ -5,7 +5,8 @@
  * Reads the org custom properties that drive the sweep, applies the
  * precedence table + version-skip to every repo, converges each due
  * repo, and re-stamps the converged repos with the current release
- * version. `runSweep`'s `converge` step is an injectable callback — the
+ * version and the org config file's hash, so a change to either makes
+ * every managed repo due again. `runSweep`'s `converge` step is an injectable callback — the
  * function itself stays convergence-agnostic and tests supply their own
  * stub. `runSweepFromEnv` wires in the real converge step (issue #14,
  * `convergeRepoFiles` in `./converge/writer.js`), which renders this
@@ -63,7 +64,7 @@
  * repo whose stale-configuration deletion is unfinished.
  */
 import { normalizeDefaultMode, type DefaultMode } from "./config/selection.js";
-import { decideRepo, type RepoAction } from "./stamp/decide.js";
+import { decideRepo, formatStamp, type RepoAction } from "./stamp/decide.js";
 import {
   OrgPropertiesClient,
   PartialStampError,
@@ -563,6 +564,14 @@ export interface SweepOptions {
    */
   readonly dryRun?: boolean;
   /**
+   * The org config file's hash (`OrgConfig.configHash`). It is part of
+   * the value converged repos are stamped with, and a managed repo whose
+   * stamp carries another hash, or none, is converged at any version.
+   * Absent means no config file: stamps are the bare version and the
+   * version alone decides.
+   */
+  readonly configHash?: string;
+  /**
    * Injectable converge step. `runSweep` has no built-in default and
    * stays convergence-agnostic; `runSweepFromEnv` supplies the real
    * (throwing-on-failure) converger (issue #14,
@@ -707,7 +716,8 @@ export interface SweepOptions {
  *
  * @param client the org custom-properties client (already authenticated).
  * @param version the converger version to compare stamps against and to
- *   stamp converged repos with. Defaults to {@link CURRENT_VERSION}.
+ *   stamp converged repos with, alongside
+ *   {@link SweepOptions.configHash}. Defaults to {@link CURRENT_VERSION}.
  */
 export async function runSweep(
   client: OrgPropertiesClient,
@@ -722,6 +732,7 @@ export async function runSweep(
   const deleteStaleConfigurationsStep = options.deleteStaleConfigurations;
   const convergeRulesetStep = options.convergeRuleset;
   const dryRun = options.dryRun ?? false;
+  const stamp = formatStamp(version, options.configHash);
 
   // Only a `set` read carries a value to normalize; both no-value
   // provenances feed `undefined` to the fail-safe collapse.
@@ -774,7 +785,12 @@ export async function runSweep(
   const managedRepos: RepoPropertyValues[] = [];
 
   for (const repo of repos) {
-    const decision = decideRepo({ mode: repo.mode, version: repo.version }, defaultMode, version);
+    const decision = decideRepo(
+      { mode: repo.mode, version: repo.version },
+      defaultMode,
+      version,
+      options.configHash,
+    );
     results.push({ repo: repo.repo, action: decision.action, reason: decision.reason });
     log(`  ${repo.repo}: ${decision.action} — ${decision.reason}`);
 
@@ -1051,9 +1067,9 @@ export async function runSweep(
 
   let stamped: string[] = [];
   if (toStamp.length > 0 && !dryRun) {
-    log(`Stamping ${toStamp.length} repo(s) with ${version}...`);
+    log(`Stamping ${toStamp.length} repo(s) with ${stamp}...`);
     try {
-      await client.stampVersion(toStamp, version);
+      await client.stampVersion(toStamp, stamp);
       stamped = [...toStamp];
     } catch (err) {
       if (err instanceof PartialStampError) {
@@ -1075,7 +1091,7 @@ export async function runSweep(
       }
     }
   } else if (toStamp.length > 0) {
-    log(`[dry-run] would stamp ${toStamp.length} repo(s) with ${version}`);
+    log(`[dry-run] would stamp ${toStamp.length} repo(s) with ${stamp}`);
   }
 
   // Computed after the merge pass loop, stale-configuration rerun, ruleset
@@ -1134,11 +1150,10 @@ export async function runSweep(
  * - `GH_REPO_CONFIG_DRY_RUN` — `true` to decide/log without stamping or
  *   merging.
  * - `GH_REPO_CONFIG_FILE` — path to the org config file (issue #91,
- *   `./config/org-config.js`), the per-org source of the named
- *   Dependabot groups, the PR-automation App identity, the converger
- *   version pin, and the sweeper update policy. Unset or empty — the
+ *   `./config/org-config.js`), the source of every per-org value. Its
+ *   hash is part of each converged repo's stamp. Unset or empty — the
  *   shape an unset Actions expression renders as — means every value
- *   takes its baked default. Set but missing, unreadable, or malformed
+ *   takes its baked default and the stamp is the bare version. Set but missing, unreadable, or malformed
  *   is a hard error before the first API call.
  * - `GH_REPO_CONFIG_SWEEPER_REPO` — the sweeper repo (`owner/repo`) this
  *   sweep runs from, as the invoking workflow states it. Absent or empty
@@ -1180,6 +1195,7 @@ export async function runSweepFromEnv(env: NodeJS.ProcessEnv = process.env): Pro
     ...(config.dependabotIgnore ? { dependabotIgnore: config.dependabotIgnore } : {}),
     ...(config.prAutomationIdentity ? { prAutomationIdentity: config.prAutomationIdentity } : {}),
     ...(config.autoRebaseSchedule ? { autoRebaseSchedule: config.autoRebaseSchedule } : {}),
+    ...(config.sweepSchedule ? { sweepSchedule: config.sweepSchedule } : {}),
   };
 
   const apiBase = env.GITHUB_API_URL;
@@ -1271,6 +1287,7 @@ export async function runSweepFromEnv(env: NodeJS.ProcessEnv = process.env): Pro
   // `SweepReport.convergeResults`.
   return runSweep(client, org, CURRENT_VERSION, {
     dryRun,
+    ...(config.configHash !== undefined ? { configHash: config.configHash } : {}),
     converge: async (repo: string) =>
       convergeRepoFiles(contentsClient, org, repo, dryRun, {
         ...renderOptions,

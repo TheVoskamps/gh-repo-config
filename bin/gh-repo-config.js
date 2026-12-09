@@ -14,8 +14,8 @@
 //              optional GH_REPO_CONFIG_FILE — the per-org config file
 //              (#91) — and optional GH_REPO_CONFIG_SWEEPER_REPO, the
 //              owner/repo the sweep runs from); intended to be invoked by
-//              the scheduled + workflow_dispatch sweep workflow, which
-//              mints the App installation token.
+//              the sweep workflow, which mints the App installation
+//              token.
 //   preflight — check the converger App installation's granted
 //              permissions against what the sweep needs, exiting
 //              non-zero with the shortfall, or the failed read, on

@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -279,43 +280,59 @@ test("a dependabot-ignore pattern in an effective named group is a hard error na
   );
 });
 
-test("auto-rebase-schedule resolves to its entries, in order, checked for shape only", () => {
-  const entries = ["0 9 * * 1-5", "30 17 * * 1-5", "60 * * * *"];
-  const config = parseOrgConfig(JSON.stringify({ "auto-rebase-schedule": entries }));
-  assert.deepEqual(config.autoRebaseSchedule, entries);
-  assert.equal(parseOrgConfig("{}").autoRebaseSchedule, undefined);
-});
+// Both schedule keys, driven through the same cases: they accept and
+// reject exactly the same entries, with the same messages.
+for (const [key, field] of [
+  ["auto-rebase-schedule", "autoRebaseSchedule"],
+  ["sweep-schedule", "sweepSchedule"],
+]) {
+  test(`${key} resolves to its entries, in order, checked for shape only`, () => {
+    const entries = ["0 9 * * 1-5", "30 17 * * 1-5", "60 * * * *"];
+    const warnings = [];
+    const config = parseOrgConfig(JSON.stringify({ [key]: entries }), (w) => warnings.push(w));
+    assert.deepEqual(config[field], entries);
+    assert.deepEqual(warnings, []);
+    assert.equal(parseOrgConfig("{}")[field], undefined);
+  });
 
-test("a malformed auto-rebase-schedule is a hard error naming the key", () => {
-  for (const bad of ["0 9 * * 1-5", {}, null, []]) {
-    assert.throws(
-      () => parseOrgConfig(JSON.stringify({ "auto-rebase-schedule": bad })),
-      /"auto-rebase-schedule": must be a non-empty array/,
-    );
-  }
-  for (const entry of [
-    7,
-    null,
-    ["0 9 * * 1-5"],
-    "0 9 * *",
-    "0 9 * * 1-5 2026",
-    "0  9 * * 1-5",
-    " 0 9 * * 1-5",
-    "0 9 * * 1-5 ",
-    "0\t9 * * 1-5",
-    "0 9\u0007 * * 1-5",
-    "0 9 * * 1-5\u007f",
-    "0 9 * * \u00851-5",
-    "0 9 * * 1–5",
-    "0 9 * * \ud8001-5",
-  ]) {
-    assert.throws(
-      () => parseOrgConfig(JSON.stringify({ "auto-rebase-schedule": ["0 15 * * *", entry] })),
-      /"auto-rebase-schedule": every entry must be five cron fields of printable ASCII/,
-      JSON.stringify(entry),
-    );
-  }
-});
+  test(`a malformed ${key} is a hard error naming the key and the value, under every policy`, () => {
+    const rejects = (value, message) => {
+      for (const policy of SWEEPER_UPDATE_POLICIES) {
+        assert.throws(
+          () => parseOrgConfig(JSON.stringify({ [key]: value, "sweeper-update-policy": policy })),
+          { message },
+        );
+      }
+    };
+    for (const bad of ["0 9 * * 1-5", {}, null, []]) {
+      rejects(
+        bad,
+        `org config "${key}": must be a non-empty array of cron strings, got ${JSON.stringify(bad)}`,
+      );
+    }
+    for (const entry of [
+      7,
+      null,
+      ["0 9 * * 1-5"],
+      "0 9 * *",
+      "0 9 * * 1-5 2026",
+      "0  9 * * 1-5",
+      " 0 9 * * 1-5",
+      "0 9 * * 1-5 ",
+      "0\t9 * * 1-5",
+      "0 9\u0007 * * 1-5",
+      "0 9 * * 1-5\u007f",
+      "0 9 * * \u00851-5",
+      "0 9 * * 1–5",
+      "0 9 * * \ud8001-5",
+    ]) {
+      rejects(
+        ["0 15 * * *", entry],
+        `org config "${key}": every entry must be five cron fields of printable ASCII separated by single spaces, got ${JSON.stringify(entry)}`,
+      );
+    }
+  });
+}
 
 test("a partial pr-automation-identity is a hard error naming the missing sub-key", () => {
   const partial = { ...IDENTITY_JSON };
@@ -534,6 +551,17 @@ test("readOrgConfig reads and parses a file, passing its sink through", async ()
   assert.deepEqual(warnings, ['org config: unknown key "sweeper-update-schedule" (ignored)']);
 });
 
+test("readOrgConfig hashes the file's raw bytes, and a parse alone carries no hash", async () => {
+  // `printf '{}' | shasum -a 256` and `printf '{}\n' | shasum -a 256`:
+  // the same parsed config, so only the bytes tell them apart.
+  assert.equal((await withConfigFile("{}", (path) => readOrgConfig(path))).configHash, "44136fa3");
+  assert.equal(
+    (await withConfigFile("{}\n", (path) => readOrgConfig(path))).configHash,
+    "ca3d163b",
+  );
+  assert.equal(parseOrgConfig("{}").configHash, undefined);
+});
+
 test("readOrgConfig on a missing file is a hard error naming the path", async () => {
   const path = join(tmpdir(), "gh-repo-config-does-not-exist.json");
   await assert.rejects(() => readOrgConfig(path), unreadableConfigError(path));
@@ -569,12 +597,14 @@ test("parseSweeperRepo accepts owner/repo, treats absent as none, rejects the re
  * A `global.fetch` stand-in serving one behind repo through the whole
  * sweep (properties -> converge -> GHAS -> merge -> ruleset -> stamp).
  * Records what the sweep wrote: the created blobs (by the path the tree
- * POST assigns them) and the `protect-main` ruleset create body.
+ * POST assigns them), the `protect-main` ruleset create body, and the
+ * property values stamped.
  */
 function fakeApi() {
   const blobContents = [];
   const treePaths = new Map();
   const rulesetBodies = [];
+  const stamps = [];
   const calls = [];
 
   const ok = (json, status = 200) => ({
@@ -601,7 +631,10 @@ function fakeApi() {
         },
       ]);
     }
-    if (url.includes("/properties/values") && method === "PATCH") return ok({});
+    if (url.includes("/properties/values") && method === "PATCH") {
+      stamps.push(...body.properties);
+      return ok({});
+    }
     // The merge pass's unfiltered list returns the converger PR this
     // tick's converge opened, so the repo clears the ruleset ordering
     // gate and gets stamped. The writer's own head-filtered list returns
@@ -689,6 +722,7 @@ function fakeApi() {
     fetchImpl,
     calls,
     rulesetBodies,
+    stamps,
     /** The content the sweep wrote at `path`, as the tree POST mapped it. */
     written(path) {
       const sha = treePaths.get(path);
@@ -741,6 +775,38 @@ test("no config file and no sweeper repo: the sweep behaves exactly as before", 
     ).content,
     "no schedule option reaches the render",
   );
+  assert.deepEqual(api.stamps, [
+    { property_name: "gh-repo-config-version", value: CURRENT_VERSION },
+  ]);
+});
+
+test("a config file's sweep-schedule reaches the sweeper repo's sweep.yml, and its hash the stamp", async () => {
+  const api = fakeApi();
+  // `auto`, so the sweeper repo's PR merges and the repo is stamped.
+  const text = JSON.stringify({
+    "sweeper-update-policy": "auto",
+    "sweep-schedule": ["0 18-23 * * 1-5", "0 0-7 * * 2-6"],
+  });
+  await withConfigFile(text, (path) =>
+    withFetch(api.fetchImpl, () =>
+      runSweepFromEnv({
+        ...BASE_ENV,
+        GH_REPO_CONFIG_FILE: path,
+        GH_REPO_CONFIG_SWEEPER_REPO: `${ORG}/${REPO}`,
+      }),
+    ),
+  );
+  assert.deepEqual(
+    api
+      .written(".github/workflows/sweep.yml")
+      .split("\n")
+      .filter((l) => /^\s*- cron:/.test(l)),
+    ['    - cron: "0 18-23 * * 1-5"', '    - cron: "0 0-7 * * 2-6"'],
+  );
+  const hash = createHash("sha256").update(text).digest("hex").slice(0, 8);
+  assert.deepEqual(api.stamps, [
+    { property_name: "gh-repo-config-version", value: `${CURRENT_VERSION}+cfg.${hash}` },
+  ]);
 });
 
 test("a populated config file reaches every consumer", async () => {
@@ -953,6 +1019,11 @@ for (const [name, text, match] of [
     "a bad policy",
     JSON.stringify({ "sweeper-update-policy": "sometimes" }),
     /"sweeper-update-policy"/,
+  ],
+  [
+    "a bad sweep-schedule under policy off",
+    JSON.stringify({ "sweep-schedule": ["hourly"], "sweeper-update-policy": "off" }),
+    /"sweep-schedule": every entry .* got "hourly"/,
   ],
   ["a bad pin shape", JSON.stringify({ "version-pin": "1.2.3" }), /"version-pin"/],
   [

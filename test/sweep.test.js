@@ -79,6 +79,30 @@ test("sweep converges behind managed repos, skips others, and stamps them", asyn
   assert.deepEqual(report.ghasResults, []);
 });
 
+test("a config hash joins the stamp, and converges every managed repo not stamped with it", async () => {
+  const client = fakeClient({
+    defaultMode: "opt-out",
+    repos: [
+      { repo: "fixture-same-config", mode: "opt-in", version: `${V}+cfg.0123abcd` },
+      { repo: "fixture-other-config", mode: "opt-in", version: `${V}+cfg.ffffffff` },
+      { repo: "fixture-no-hash", mode: "opt-in", version: V },
+      { repo: "fixture-opt-out", mode: "opt-out", version: V },
+    ],
+  });
+  const logs = [];
+  const report = await runSweep(client, "TheVoskamps", V, {
+    log: (m) => logs.push(m),
+    configHash: "0123abcd",
+  });
+
+  assert.equal(report.skippedCurrent, 1);
+  assert.equal(report.skippedUnmanaged, 1);
+  assert.deepEqual(client.stamped, [
+    { names: ["fixture-other-config", "fixture-no-hash"], version: "9.9.9+cfg.0123abcd" },
+  ]);
+  assert.ok(logs.includes("Stamping 2 repo(s) with 9.9.9+cfg.0123abcd..."));
+});
+
 test("a converge step's returned ConvergeResult is surfaced in the sweep report, per repo", async () => {
   const client = fakeClient({
     defaultMode: "opt-out",

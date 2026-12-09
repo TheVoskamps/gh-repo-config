@@ -64,6 +64,7 @@ import {
   renderAutoRebaseSchedule,
   renderDependabotYml,
   renderPrAutomationTemplate,
+  renderSweepSchedule,
   renderTemplate,
   type OrgRenderOptions,
   type RepoContext,
@@ -158,7 +159,9 @@ const RENDERED_PR_AUTOMATION_WORKFLOWS: readonly string[] = [
  * plain three-token {@link renderTemplate} path even though it carries
  * no placeholder today: a zero-placeholder template renders
  * byte-identical and trivially passes the unresolved-token assertion,
- * so adding a per-repo value later needs no plumbing change.
+ * so adding a per-repo value later needs no plumbing change. Its
+ * `schedule:` block is the one part an org replaces, through
+ * {@link OrgRenderOptions.sweepSchedule}.
  */
 const SWEEPER_WORKFLOW_ASSET = "sweeper-sweep.yml";
 
@@ -492,13 +495,22 @@ export function buildDesiredFiles(
   }
 
   // The sweeper workflow (issue #92): a payload for the org's sweeper
-  // repo only, and only when the policy is `manual` or `auto`.
+  // repo only, and only when the policy is `manual` or `auto`. It takes
+  // the org's own schedule entries, when it sets any, held out of the
+  // token pass as auto-rebase-prs.yml's are.
   if (shipsSweeperWorkflow(ctx, options)) {
-    const rendered = renderTemplate(readAssetText(SWEEPER_WORKFLOW_ASSET), ctx);
-    assertNoUnresolvedTokens(rendered, SWEEPER_WORKFLOW_PATH);
+    const render = (text: string): string => {
+      const rendered = renderTemplate(text, ctx);
+      assertNoUnresolvedTokens(rendered, SWEEPER_WORKFLOW_PATH);
+      return rendered;
+    };
+    const template = readAssetText(SWEEPER_WORKFLOW_ASSET);
     files.push({
       path: SWEEPER_WORKFLOW_PATH,
-      content: rendered,
+      content:
+        options.sweepSchedule !== undefined
+          ? renderSweepSchedule(template, options.sweepSchedule, render)
+          : render(template),
       executable: false,
     });
   }

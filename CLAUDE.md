@@ -4,7 +4,8 @@ Org-wide repo-configuration converger: TypeScript, Node >=22, ESM. A
 scheduled sweep renders the payloads under `assets/` onto every managed
 repo in an org through one converger PR per repo, converges each repo's
 settings and `protect-main` ruleset through the API, and stamps the repo
-with this package's `version`.
+with this package's `version` and a hash of the org's
+`gh-repo-config.json`.
 
 ## Commands
 

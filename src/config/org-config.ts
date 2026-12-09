@@ -24,14 +24,15 @@
  * being silently ignored — a silently-ignored pin is worse than a failed
  * tick.
  *
- * Editing this file does not on its own re-converge a repo the sweep
- * already stamped at `CURRENT_VERSION`: the version skip reads only the
- * `gh-repo-config-version` stamp, which no config-file change moves.
- * Delivering a new group or a new identity to already-current repos
- * needs the converger's own `version` bumped, or those repos'
- * `gh-repo-config-version` cleared. It is the same hazard an un-bumped
- * `assets/` change carries.
+ * Editing this file re-converges every managed repo on the next sweep,
+ * with no converger release: each repo's `gh-repo-config-version` stamp
+ * carries a hash of the file's raw bytes ({@link OrgConfig.configHash}),
+ * and a repo whose stamp holds another hash, or none, is converged
+ * whatever version it is stamped at. The hash covers the bytes, not the
+ * parsed values, so a whitespace edit re-converges too; a repo whose
+ * rendered files do not change gets no PR.
  */
+import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import {
   assertDependabotIgnore,
@@ -104,6 +105,13 @@ export interface OrgConfig {
    */
   readonly autoRebaseSchedule?: readonly string[];
   /**
+   * The cron entries the sweeper repo's own `sweep.yml` renders under
+   * `schedule:`, in order, replacing the asset's default entry. Checked
+   * exactly as {@link OrgConfig.autoRebaseSchedule} is, under every
+   * `sweeper-update-policy`, `off` included.
+   */
+  readonly sweepSchedule?: readonly string[];
+  /**
    * A converger release tag of the form `vX.Y.Z`, leading `v` included.
    * Absent means latest. Its primary consumer is the sweeper workflow
    * (`assets/sweeper-sweep.yml`), which reads this key with `jq` and
@@ -112,6 +120,12 @@ export interface OrgConfig {
    */
   readonly versionPin?: string;
   readonly sweeperUpdatePolicy: SweeperUpdatePolicy;
+  /**
+   * The first 8 lowercase hex digits of the SHA-256 of the config file's
+   * raw bytes. No key sets it: {@link readOrgConfig} computes it from the
+   * same read it parses, and it is absent when no file was read.
+   */
+  readonly configHash?: string;
 }
 
 /**
@@ -143,6 +157,7 @@ const KNOWN_KEYS = [
   "dependabot-ignore",
   "pr-automation-identity",
   "auto-rebase-schedule",
+  "sweep-schedule",
   "version-pin",
   "sweeper-update-policy",
 ] as const;
@@ -311,14 +326,20 @@ function requireIdentityString(raw: Record<string, unknown>, key: string): strin
   return value;
 }
 
-function parseAutoRebaseSchedule(raw: unknown): string[] {
+/**
+ * Validate the cron list under `key`. Every schedule key parses through
+ * here, so all of them accept and reject exactly the same entries.
+ */
+function parseSchedule(key: "auto-rebase-schedule" | "sweep-schedule", raw: unknown): string[] {
   if (!Array.isArray(raw) || raw.length === 0) {
-    throw new Error('org config "auto-rebase-schedule": must be a non-empty array of cron strings');
+    throw new Error(
+      `org config "${key}": must be a non-empty array of cron strings, got ${JSON.stringify(raw)}`,
+    );
   }
   for (const entry of raw) {
     if (typeof entry !== "string" || !CRON_ENTRY_PATTERN.test(entry)) {
       throw new Error(
-        `org config "auto-rebase-schedule": every entry must be five cron fields of printable ASCII separated by single spaces, got ${JSON.stringify(entry)}`,
+        `org config "${key}": every entry must be five cron fields of printable ASCII separated by single spaces, got ${JSON.stringify(entry)}`,
       );
     }
   }
@@ -390,7 +411,12 @@ export function parseOrgConfig(
       ? { prAutomationIdentity: parseIdentity(parsed["pr-automation-identity"]) }
       : {}),
     ...("auto-rebase-schedule" in parsed
-      ? { autoRebaseSchedule: parseAutoRebaseSchedule(parsed["auto-rebase-schedule"]) }
+      ? {
+          autoRebaseSchedule: parseSchedule("auto-rebase-schedule", parsed["auto-rebase-schedule"]),
+        }
+      : {}),
+    ...("sweep-schedule" in parsed
+      ? { sweepSchedule: parseSchedule("sweep-schedule", parsed["sweep-schedule"]) }
       : {}),
     ...("version-pin" in parsed ? { versionPin: parseVersionPin(parsed["version-pin"]) } : {}),
     sweeperUpdatePolicy:
@@ -402,9 +428,10 @@ export function parseOrgConfig(
 }
 
 /**
- * Read an org config file and parse it. A missing or unreadable file is
- * a hard error: the path was stated explicitly by the invoker, so its
- * absence is a misconfiguration rather than "no config".
+ * Read an org config file, parse it, and hash its raw bytes into
+ * {@link OrgConfig.configHash}. A missing or unreadable file is a hard
+ * error: the path was stated explicitly by the invoker, so its absence
+ * is a misconfiguration rather than "no config".
  *
  * @param path the file path `GH_REPO_CONFIG_FILE` named.
  * @param onWarning where each unknown key's warning goes; defaults to
@@ -414,15 +441,18 @@ export async function readOrgConfig(
   path: string,
   onWarning: OrgConfigWarningSink = warnOnStderr,
 ): Promise<OrgConfig> {
-  let text: string;
+  let bytes: Buffer;
   try {
-    text = await readFile(path, "utf8");
+    bytes = await readFile(path);
   } catch (err) {
     throw new Error(
       `org config file ${path} could not be read: ${err instanceof Error ? err.message : String(err)}`,
     );
   }
-  return parseOrgConfig(text, onWarning);
+  return {
+    ...parseOrgConfig(bytes.toString("utf8"), onWarning),
+    configHash: createHash("sha256").update(bytes).digest("hex").slice(0, 8),
+  };
 }
 
 /**

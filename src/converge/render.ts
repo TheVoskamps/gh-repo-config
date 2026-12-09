@@ -26,7 +26,8 @@
  *   {@link DEFAULT_PR_AUTOMATION_IDENTITY}), and `__BOT_SLUG__` (per-repo,
  *   derived from the identity's `botSlug` pattern and the repo name).
  * - {@link renderAutoRebaseSchedule} replaces the `- cron:` items under a
- *   workflow template's `schedule:` key with an org's own entries.
+ *   workflow template's `schedule:` key with an org's own entries, and
+ *   {@link renderSweepSchedule} replaces the comment above them too.
  *
  * Org-specific content is injected through {@link OrgRenderOptions}
  * (issue #87's multi-org fanout): every field is optional, and an
@@ -67,6 +68,12 @@ export interface OrgRenderOptions {
    * template's own default entries.
    */
   readonly autoRebaseSchedule?: readonly string[];
+  /**
+   * The cron entries the sweeper repo's rendered `sweep.yml` schedules on,
+   * in order (see {@link renderSweepSchedule}). Absent renders the asset
+   * byte-for-byte. No other repo's payload reads it.
+   */
+  readonly sweepSchedule?: readonly string[];
   /**
    * The org's private Dependabot registries, rendered into the top-level
    * `registries:` block and into the `registries:` list of every
@@ -407,17 +414,68 @@ export function renderAutoRebaseSchedule(
   schedule: readonly string[],
   renderRest: (text: string) => string = (text) => text,
 ): string {
+  const { lines, first, end, entries } = locateSchedule("auto-rebase schedule", template, schedule);
+  return spliceLines(lines, first, end, entries, renderRest);
+}
+
+/**
+ * Replace the whole block under the sweeper workflow's one `schedule:`
+ * key — the comment describing the default window, then the `- cron:`
+ * items — with a one-line comment naming `sweep-schedule` as the source
+ * and one `- cron: "<entry>"` line per entry, in order, at the indent of
+ * the first item replaced. The comment goes with the items because it
+ * describes the default window, which the org's entries are not.
+ *
+ * The asset carries no token for this: sweeper repos bootstrap from a
+ * verbatim copy of it, so it must be a valid workflow unrendered.
+ *
+ * @param renderRest renders the text around the block, as in
+ *   {@link renderAutoRebaseSchedule}; the entries never pass through it.
+ * @throws as {@link renderAutoRebaseSchedule} does.
+ */
+export function renderSweepSchedule(
+  template: string,
+  schedule: readonly string[],
+  renderRest: (text: string) => string = (text) => text,
+): string {
+  const { lines, key, end, indent, entries } = locateSchedule("sweep schedule", template, schedule);
+  const comment = `${indent}# Set by \`sweep-schedule\` in gh-repo-config.json.`;
+  return spliceLines(lines, key + 1, end, [comment, ...entries], renderRest);
+}
+
+/**
+ * Find the `- cron:` run under a workflow template's one `schedule:` key,
+ * and render the lines that replace it. `key` is the index of the key's
+ * line, `first` that of the run's first item, and `end` the index just
+ * past the run; comment and blank lines between the key and the first
+ * item are skipped.
+ *
+ * @param label opens every error message, naming the schedule at fault.
+ */
+function locateSchedule(
+  label: string,
+  template: string,
+  schedule: readonly string[],
+): {
+  readonly lines: readonly string[];
+  readonly key: number;
+  readonly first: number;
+  readonly end: number;
+  readonly indent: string;
+  readonly entries: readonly string[];
+} {
   if (schedule.length === 0) {
-    throw new Error("auto-rebase schedule: at least one cron entry is required");
+    throw new Error(`${label}: at least one cron entry is required`);
   }
   const lines = template.split("\n");
   const keys = lines.flatMap((line, i) => (/^\s*schedule:\s*(#.*)?$/.test(line) ? [i] : []));
   if (keys.length !== 1) {
     throw new Error(
-      `auto-rebase schedule: the template must carry exactly one schedule: key, found ${keys.length}`,
+      `${label}: the template must carry exactly one schedule: key, found ${keys.length}`,
     );
   }
-  let first = keys[0] + 1;
+  const key = keys[0];
+  let first = key + 1;
   while (
     first < lines.length &&
     (lines[first].trim() === "" || lines[first].trimStart().startsWith("#"))
@@ -427,17 +485,32 @@ export function renderAutoRebaseSchedule(
   const cronItem = /^(\s*)- cron:/;
   const indent = cronItem.exec(lines[first] ?? "")?.[1];
   if (indent === undefined) {
-    throw new Error("auto-rebase schedule: the template has no - cron: item under schedule:");
+    throw new Error(`${label}: the template has no - cron: item under schedule:`);
   }
   let end = first;
   while (end < lines.length && cronItem.test(lines[end])) {
     end++;
   }
   const entries = schedule.map((entry) => `${indent}- cron: ${JSON.stringify(entry)}`);
-  // The key precedes the run, so at least one line comes before it; an
-  // empty after-part means the run ends the template with no newline.
+  return { lines, key, first, end, indent, entries };
+}
+
+/**
+ * Join `lines` with those from `start` up to `end` replaced by
+ * `replacement`, applying `renderRest` once to the text before them and
+ * once to the text after. `start` is past the `schedule:` key, so at
+ * least one line comes before it; an `end` past the last line means the
+ * replaced lines end the template with no newline.
+ */
+function spliceLines(
+  lines: readonly string[],
+  start: number,
+  end: number,
+  replacement: readonly string[],
+  renderRest: (text: string) => string,
+): string {
   const after = end < lines.length ? [renderRest(lines.slice(end).join("\n"))] : [];
-  return [renderRest(lines.slice(0, first).join("\n")), ...entries, ...after].join("\n");
+  return [renderRest(lines.slice(0, start).join("\n")), ...replacement, ...after].join("\n");
 }
 
 /**

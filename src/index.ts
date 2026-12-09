@@ -49,6 +49,7 @@ export { isBehind } from "./version-compare.js";
 export {
   decideRepo,
   decideRepoFromRaw,
+  formatStamp,
   type RepoAction,
   type RepoDecision,
   type RepoProperties,
@@ -107,6 +108,7 @@ export {
   renderDependabotYml,
   renderPrAutomationTemplate,
   renderAutoRebaseSchedule,
+  renderSweepSchedule,
   assertNoUnresolvedTokens,
   unresolvedTokenWitness,
   renderNamedGroupsBlock,

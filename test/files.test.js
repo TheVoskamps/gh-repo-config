@@ -577,6 +577,53 @@ test("the rendered sweeper workflow ships verbatim, non-executable, converge-and
   assert.doesNotThrow(() => assertNoUnresolvedTokens(sweep.content, SWEEPER_WORKFLOW_PATH));
 });
 
+test("sweep-schedule replaces the sweeper workflow's whole schedule block and nothing else", () => {
+  const schedule = ["0 18-23 * * 1-5", "0 0-7 * * 2-6", "__FOO__ * * * __GH_ORG__"];
+  const build = (options) => buildDesiredFiles(CTX, { ...SWEEPER_OPTIONS, ...options });
+  const scheduled = build({ sweepSchedule: schedule });
+  const lines = scheduled.find((f) => f.path === SWEEPER_WORKFLOW_PATH).content.split("\n");
+
+  // The asset's block: every line after `schedule:` through its cron entry.
+  const asset = readAssetText("sweeper-sweep.yml").split("\n");
+  const start = asset.indexOf("  schedule:") + 1;
+  const end = asset.indexOf('    - cron: "0 12-20 * * 1-5"') + 1;
+  assert.ok(start > 0 && end > start, "the asset carries its default schedule block");
+  assert.deepEqual(lines, [
+    ...asset.slice(0, start),
+    "    # Set by `sweep-schedule` in gh-repo-config.json.",
+    '    - cron: "0 18-23 * * 1-5"',
+    '    - cron: "0 0-7 * * 2-6"',
+    '    - cron: "__FOO__ * * * __GH_ORG__"',
+    ...asset.slice(end),
+  ]);
+
+  const others = (files) => files.filter((f) => f.path !== SWEEPER_WORKFLOW_PATH);
+  assert.deepEqual(others(scheduled), others(build({})));
+  // A repo that is not the sweeper renders the same with the key as without.
+  assert.deepEqual(buildDesiredFiles(CTX, { sweepSchedule: schedule }), buildDesiredFiles(CTX));
+});
+
+test("the sweeper workflow runs on a default-branch push of gh-repo-config.json, beside its schedule and dispatch", () => {
+  const asset = readAssetText("sweeper-sweep.yml");
+  const on = asset.slice(asset.indexOf("\non:\n"), asset.indexOf("\npermissions:"));
+  assert.deepEqual(on.match(/^ {2}[a-z_]+:$/gm), [
+    "  schedule:",
+    "  push:",
+    "  workflow_dispatch:",
+  ]);
+  assert.match(on, /^ {4}branches: \["\*\*"\]\n {4}paths: \[gh-repo-config\.json\]$/m);
+
+  // The job and the shared concurrency group admit the same runs.
+  const sweeps =
+    "github.event_name != 'push' || github.ref_name == github.event.repository.default_branch";
+  assert.ok(asset.includes(`\n  sweep:\n    if: ${sweeps}\n`));
+  assert.ok(
+    asset.includes(
+      `\n  group: \${{ (${sweeps}) && 'sweep' || format('sweep-skipped-{0}', github.run_id) }}\n`,
+    ),
+  );
+});
+
 test("the sweeper workflow mints with client-id, SHA-pins its actions, and verifies before it unpacks (issue #92)", () => {
   const sweep = buildDesiredFiles(CTX, SWEEPER_OPTIONS).find(
     (f) => f.path === SWEEPER_WORKFLOW_PATH,
