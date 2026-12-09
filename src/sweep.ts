@@ -283,8 +283,9 @@ export interface SweepReport {
   /**
    * Converger-authored PRs merged this tick (all required checks green,
    * mergeable, merge-commit issued — or, under `dryRun`, would have
-   * been). Runs over every repo the properties API returned, independent
-   * of that repo's skip decision.
+   * been). The merge pass runs over every managed repo, whether or not
+   * the repo was due for convergence this tick, and never over an
+   * unmanaged one.
    */
   readonly merged: readonly MergeAttemptResult[];
   /**
