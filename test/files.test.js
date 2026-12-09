@@ -538,8 +538,8 @@ test("the install gate and the lockfile regen take Node from the repo, falling b
   }
 
   // Both read the version with the same step, so they can never disagree
-  // about it: every line of it, from its `- name:` to its last, but the
-  // install gate's `if:`, which guards it as that job's `Set up Node` is.
+  // about it: every line of it, from its `- name:` to its last, but its
+  // `if:`, which guards it as its own job's `Set up Node` is.
   const detection = (wf) => {
     const lines = wf.split("\n");
     const start = lines.findIndex((line) => /^ +- name: Detect the Node version$/.test(line));
@@ -1095,7 +1095,7 @@ test("the install gate and the lockfile regen install pnpm with a SHA-pinned pnp
     assert.equal(outputs.pnpm_latest, pnpmLatest, JSON.stringify(tree));
   }
 
-  // The regen pass gets pnpm from `Set up pnpm` alone, never Corepack.
+  // The regen job never provisions pnpm through Corepack.
   assert.doesNotMatch(rebase, /corepack/i);
 });
 

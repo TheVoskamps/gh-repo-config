@@ -412,8 +412,8 @@ jobs:
           git config user.email "__BOT_SLUG__@users.noreply.github.com"
 
       # Arms the Node version read, `Set up Node`, the CodeArtifact step
-      # and the lockfile-regen pass. Reads the default-branch checkout, before any pass checks
-      # out a PR head.
+      # and the lockfile-regen pass. Reads the default-branch checkout,
+      # before any pass checks out a PR head.
       - name: Detect a tracked Node lockfile
         id: node-lockfile
         run: |
