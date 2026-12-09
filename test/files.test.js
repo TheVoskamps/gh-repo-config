@@ -537,25 +537,32 @@ test("the install gate and the lockfile regen take Node from the repo, falling b
     assert.doesNotMatch(wf, /^\s+node-version: 22$/m);
   }
 
-  // Both read the version with the same text, so they can never disagree
-  // about it: from its reset to the line that reports it.
+  // Both read the version with the same step, so they can never disagree
+  // about it: every line of it, from its `- name:` to its last, but the
+  // install gate's `if:`, which guards it as that job's `Set up Node` is.
   const detection = (wf) => {
-    const m = /\n( +)node_version=""\n[\s\S]+?\n\1echo "Node version: /.exec(wf);
-    assert.ok(m, "a node_version detection block");
-    return m[0];
+    const lines = wf.split("\n");
+    const start = lines.findIndex((line) => /^ +- name: Detect the Node version$/.test(line));
+    assert.ok(start >= 0, "a Detect the Node version step");
+    const body = " ".repeat(lines[start].indexOf("-") + 2);
+    let end = start + 1;
+    while (end < lines.length && (lines[end] === "" || lines[end].startsWith(body))) end++;
+    while (lines[end - 1] === "") end--;
+    return lines.slice(start, end).filter((line) => !line.startsWith(`${body}if: `));
   };
-  assert.equal(detection(rebase), detection(gate));
-  const block = detection(gate);
-  const indent = /^\n( +)/.exec(block)[1];
-  const script = block
-    .replace(/\n +echo "Node version: $/, "\n")
-    .split("\n")
+  assert.deepEqual(detection(rebase), detection(gate));
+  const step = detection(gate);
+  const run = step.findIndex((line) => /^ +run: \|$/.test(line));
+  assert.ok(run > 0, "a run block");
+  const indent = `${/^ +/.exec(step[run])[0]}  `;
+  const script = step
+    .slice(run + 1)
     .map((line) => (line.startsWith(indent) ? line.slice(indent.length) : line))
     .join("\n");
 
-  // Runs the detection in a checkout holding `tree`, with `links` (path to
-  // symlink target) and `dirs` created beside it, and returns its exit
-  // status and stdout: the version on 0, the workflow error command on 1.
+  // Runs the detection step in a checkout holding `tree`, with `links`
+  // (path to symlink target) and `dirs` created beside it, and returns its
+  // exit status, stdout, stderr and what it wrote to $GITHUB_OUTPUT.
   const detect = (tree, { links = {}, dirs = [] } = {}) => {
     const dir = mkdtempSync(join(tmpdir(), "gh-repo-config-test-"));
     try {
@@ -568,20 +575,31 @@ test("the install gate and the lockfile regen take Node from the repo, falling b
         mkdirSync(dirname(join(dir, path)), { recursive: true });
         symlinkSync(target, join(dir, path));
       }
-      const run = spawnSync(
-        "bash",
-        ["-c", `set -euo pipefail\n${script}\nprintf '%s' "\${node_version}"`],
-        { cwd: dir, encoding: "utf8" },
-      );
-      return { status: run.status, stdout: run.stdout };
+      const output = join(dir, "github-output");
+      writeFileSync(output, "");
+      const run = spawnSync("bash", ["-c", script], {
+        cwd: dir,
+        encoding: "utf8",
+        env: { ...process.env, GITHUB_OUTPUT: output },
+      });
+      return {
+        status: run.status,
+        stdout: run.stdout,
+        stderr: run.stderr,
+        output: readFileSync(output, "utf8"),
+      };
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
   };
+  // The step reports the version and publishes it as its `version` output.
   const installs = (tree, opts) => {
     const run = detect(tree, opts);
-    assert.equal(run.status, 0, run.stdout);
-    return run.stdout;
+    assert.equal(run.status, 0, run.stdout + run.stderr);
+    const version = /^version=(.*)\n$/.exec(run.output)?.[1];
+    assert.ok(version !== undefined, run.output);
+    assert.equal(run.stdout, `Node version: ${version}\n`);
+    return version;
   };
   const FORMS = {
     plain: "one non-blank line holding a version",
@@ -589,10 +607,12 @@ test("the install gate and the lockfile regen take Node from the repo, falling b
     "tool-versions": "exactly one node or nodejs line",
   };
   // The step fails naming the file, quoting what it found, and listing the
-  // accepted forms for its kind.
+  // accepted forms for its kind, with no traceback and no output.
   const fails = (file, kind, tree, found, opts) => {
     const run = detect(tree, opts);
     assert.equal(run.status, 1, JSON.stringify(tree));
+    assert.equal(run.stderr, "", run.stderr);
+    assert.equal(run.output, "");
     const head = `::error::${file} specifies Node in no accepted form. Found: `;
     assert.ok(run.stdout.startsWith(head), run.stdout);
     if (found !== undefined) assert.ok(run.stdout.startsWith(head + found), run.stdout);
@@ -693,6 +713,24 @@ test("the install gate and the lockfile regen take Node from the repo, falling b
     mise(Buffer.from([0x5b, 0xff, 0x5d])),
     "text that does not parse as TOML",
   );
+  // A hex integer too long for json to write in decimal is quoted in hex.
+  const hex = `0x${"f".repeat(5000)}`;
+  fails(
+    "mise.toml",
+    "mise",
+    mise(`[tools]\nnode = ${hex}\n`),
+    `[tools] node = ${hex.slice(0, 300)}...`,
+  );
+  fails(
+    "mise.toml",
+    "mise",
+    mise(`[tools]\nnode = { version = ${hex} }\n`),
+    `[tools] node = {"version": ${hex.slice(0, 288)}...`,
+  );
+  // However deeply a [tools] node nests, the step fails with the error.
+  for (const depth of [10, 100, 300, 1000, 5000]) {
+    fails("mise.toml", "mise", mise(`[tools]\nnode = ${"[".repeat(depth)}${"]".repeat(depth)}\n`));
+  }
 
   // .tool-versions: a node or nodejs line specifies Node, and exactly one
   // such line, holding the word and one version, is accepted.
