@@ -195,10 +195,11 @@ make_pnpm_manifest() {
 }
 
 # Write a fake `pnpm` into $1/bin. The fake appends
-# `<cwd> pnpm <args>` to $FAKE_CALL_LOG, prints $FAKE_PNPM_VERSION for
-# `--version`, and reads the sentinel in ./pnpm-lock.yaml with the same
-# meanings as the fake npm's, where the out-of-sync signature is the
-# ERR_PNPM_OUTDATED_LOCKFILE code.
+# `<cwd> pnpm <args>` to $FAKE_CALL_LOG. When $FAKE_PNPM_VERSION is
+# empty it then fails every call with exit 127, as a missing pnpm would.
+# Otherwise it prints $FAKE_PNPM_VERSION for `--version`, and reads the
+# sentinel in ./pnpm-lock.yaml with the same meanings as the fake npm's,
+# where the out-of-sync signature is the ERR_PNPM_OUTDATED_LOCKFILE code.
 make_fake_pnpm() {
   local root="$1"
   local bindir="$root/bin"
