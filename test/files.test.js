@@ -624,6 +624,20 @@ test("the sweeper workflow runs on a default-branch push of gh-repo-config.json,
   );
 });
 
+test("the sweeper workflow checks out the default branch's head, and the event's commit only on a dry run", () => {
+  const asset = readAssetText("sweeper-sweep.yml");
+  assert.equal(asset.match(/uses: actions\/checkout@/g)?.length, 1);
+  // A branch ref makes actions/checkout fetch the branch's current head.
+  // With no `ref:` it fetches the event's commit, which a re-run keeps.
+  assert.deepEqual(asset.match(/^ {10}ref: .*$/gm), [
+    "          ref: ${{ inputs.dry-run && github.sha" +
+      " || github.event_name == 'schedule' && github.ref" +
+      " || format('refs/heads/{0}', github.event.repository.default_branch) }}",
+  ]);
+  // The input that selects the event's commit is the one that stops writes.
+  assert.match(asset, /^ {10}GH_REPO_CONFIG_DRY_RUN: \$\{\{ inputs\.dry-run \}\}$/m);
+});
+
 test("the sweeper workflow mints with client-id, SHA-pins its actions, and verifies before it unpacks (issue #92)", () => {
   const sweep = buildDesiredFiles(CTX, SWEEPER_OPTIONS).find(
     (f) => f.path === SWEEPER_WORKFLOW_PATH,
