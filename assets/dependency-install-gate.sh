@@ -27,11 +27,11 @@
 #   is actually present in the tracked tree (e.g. ["npm","pip"]), read by
 #   the workflow's detect STEP. Its output decides which PMs the single
 #   `install-gate-required` job's install LOOP runs this script for, and
-#   arms that job's conditional toolchain steps (`Set up Node`, `Set up
-#   pnpm`, `Set up Python`, CodeArtifact auth). It reuses the SAME
-#   discovery predicate the run loop uses, so what the detect step
-#   reports cannot drift from what the gate checks. Emits `[]` (valid
-#   JSON, not an empty string) when none are present.
+#   arms that job's conditional toolchain steps (`Set up Node`, both pnpm
+#   setups, `Set up Corepack`, `Set up Python`, CodeArtifact auth). It
+#   reuses the SAME discovery predicate the run loop uses, so what the
+#   detect step reports cannot drift from what the gate checks. Emits
+#   `[]` (valid JSON, not an empty string) when none are present.
 #
 # Behavior:
 #   - Discovers every relevant manifest via `git ls-files` (tracked
@@ -44,13 +44,15 @@
 #     fails on any package.json/package-lock.json drift; --ignore-scripts
 #     blocks install lifecycle scripts, which the integrity check never
 #     needs and which are an arbitrary-code-execution vector in CI).
-#   - pnpm: runs `pnpm install --frozen-lockfile --ignore-scripts`
-#     (--frozen-lockfile fails on any package.json/pnpm-lock.yaml drift)
-#     with the pnpm the workflow's `Set up pnpm` step installed. A
-#     manifest whose nearest `packageManager` pins a different pnpm
-#     version fails its check, naming both versions, and runs no install.
-#     So does every pnpm manifest when no pnpm can be run, as where the
-#     root package.json pins none and the step was skipped.
+#   - pnpm: runs
+#     `pnpm install --frozen-lockfile --ignore-scripts --ignore-pnpmfile`
+#     (--frozen-lockfile fails on any package.json/pnpm-lock.yaml drift;
+#     --ignore-pnpmfile keeps a PR head's `.pnpmfile.cjs` from running)
+#     with the pnpm the workflow installed: the root package.json's
+#     pinned pnpm, or the latest where it pins none. A manifest whose
+#     nearest `packageManager` pins a different pnpm version fails its
+#     check, naming both versions, and runs no install. So does every
+#     pnpm manifest when no pnpm can be run.
 #   - yarn: replays yarn.lock and fails on any package.json/yarn.lock
 #     drift, blocking install/build lifecycle scripts to the same ACE
 #     standard as npm/pnpm. The flag surface is version-aware: yarn v1
@@ -190,9 +192,9 @@ if [ "$MODE" = "--present" ]; then
   # re-exported as a job output for its `gate` matrix to consume. The
   # issue-#77 collapse removed that job, and the detect STEP that
   # replaced it captures this stdout and derives its OWN outputs
-  # (`pm_csv`, `node`, `pnpm`, `pip`) from it. Nothing reads a `pms`
-  # output any more, so writing one back would be dead code. Do not
-  # reinstate it.
+  # (`pm_csv`, `node`, `pnpm`, `pnpm_latest`, `yarn`, `pip`) from it.
+  # Nothing reads a `pms` output any more, so writing one back would be
+  # dead code. Do not reinstate it.
   echo "$json"
   exit 0
 fi
@@ -235,19 +237,19 @@ nearest_package_manager() {
 
 # check_pnpm_version <manifest> <dir>: succeed when a pnpm is installed
 # and it is the version the nearest `packageManager` pins for <dir>, or
-# that field pins no pnpm. `Set up pnpm` installs the version the ROOT
-# package.json pins, and nothing at all where the root pins none, so a
-# nested package that pins another version, or a repo with no root pin,
-# would otherwise be checked by a pnpm the project does not use or by
-# none. On a mismatch, or when either version cannot be read, it prints
-# an error naming <manifest> and returns non-zero, so the caller runs no
-# install. The installed version is read outside the repo, so no
-# project's `packageManager` can change which pnpm answers.
+# that field pins no pnpm. The workflow installs the version the ROOT
+# package.json pins, or the latest where the root pins none, so a nested
+# package that pins another version would otherwise be checked by a pnpm
+# the project does not use. On a mismatch, or when either version cannot
+# be read, it prints an error naming <manifest> and returns non-zero, so
+# the caller runs no install. The installed version is read outside the
+# repo, so no project's `packageManager` can change which pnpm answers,
+# and from stdout alone, so a warning pnpm or Node writes to stderr is
+# never part of it.
 check_pnpm_version() {
   local manifest="$1" dir="$2" pm pinned installed
-  if ! installed="$( cd / && pnpm --version 2>&1 )"; then
-    echo "$installed"
-    echo "::error file=$manifest::No pnpm could be run for $manifest; the workflow installs pnpm only where the root package.json's packageManager pins it. Running no pnpm install for it."
+  if ! installed="$( cd / && pnpm --version )"; then
+    echo "::error file=$manifest::No pnpm could be run for $manifest; running no pnpm install for it."
     return 1
   fi
   if ! pm="$(nearest_package_manager "$dir")"; then
@@ -285,12 +287,13 @@ install_one() {
     # pnpm install --frozen-lockfile replays pnpm-lock.yaml exactly and
     # fails on any drift between package.json and pnpm-lock.yaml.
     # --ignore-scripts blocks lifecycle scripts (same ACE rationale as
-    # npm above). The version check makes the gate run the same pnpm the
-    # project pins, or fail the manifest saying it cannot.
+    # npm above), and --ignore-pnpmfile does the same for a
+    # `.pnpmfile.cjs`. The version check makes the gate run the same pnpm
+    # the project pins, or fail the manifest saying it cannot.
     local dir
     dir="$(dirname "$manifest")"
     check_pnpm_version "$manifest" "$dir" || return 1
-    ( cd "$dir" && pnpm install --frozen-lockfile --ignore-scripts )
+    ( cd "$dir" && pnpm install --frozen-lockfile --ignore-scripts --ignore-pnpmfile )
   elif [ "$MODE" = "yarn" ]; then
     # Replay yarn.lock exactly (drift check) AND block install/build
     # lifecycle scripts -- the same ACE rationale as npm/pnpm above: the
