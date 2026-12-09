@@ -209,17 +209,30 @@ policy list the same enumeration by construction.
 
 ### Exactly one endpoint
 
-A value naming more than one endpoint fails the run with a clear
-message, whether the second endpoint sits on a line of its own or as
-extra fields after the scope. This is a constraint of the package managers, not a simplification of
-convenience: npm, pnpm, and yarn each resolve a package to exactly one
-registry — the default `registry`, or `@scope:registry` when scoped —
-with no fallback chain. Two CodeArtifact repositories holding the same
-npm scope therefore cannot both be consumed; `@scope:registry` cannot
-separate them because the scope is identical on both sides. Use
-CodeArtifact **upstream** relationships to reach a second repository;
-that solves the problem at the CodeArtifact layer rather than the
-package-manager layer.
+A value naming more than one endpoint fails the run. Each message
+states the expected form, `<endpoint> <role-arn> [@<scope>]`, and quotes
+the value; which message it is depends on where the second endpoint
+sits:
+
+| Second endpoint | Message |
+| --- | --- |
+| on a line of its own | `CODEARTIFACT_ROLE has more than one line` |
+| as the third and last field of the line | the third field `is not an npm scope` |
+| anywhere on a line of more than three fields | `CODEARTIFACT_ROLE has too many fields` |
+
+The too-many-fields message does not guess what a surplus field was
+meant to be, since a second scope lands there as readily as a second
+endpoint.
+
+One endpoint is a constraint of the package managers, not a
+simplification of convenience: npm, pnpm, and yarn each resolve a
+package to exactly one registry — the default `registry`, or
+`@scope:registry` when scoped — with no fallback chain. Two CodeArtifact
+repositories holding the same npm scope therefore cannot both be
+consumed; `@scope:registry` cannot separate them because the scope is
+identical on both sides. Use CodeArtifact **upstream** relationships to
+reach a second repository; that solves the problem at the CodeArtifact
+layer rather than the package-manager layer.
 
 ## 5. Nothing to provision — the credential is job-scoped
 
@@ -238,8 +251,13 @@ scope in yarn Berry takes its `npmScopes` setting, which is an object,
 and a `YARN_*` environment variable cannot express an object. The
 action writes no yarn Berry file instead: the project `.yarnrc.yml` is
 tracked, so a token there could be committed, and a home-level file is
-not repo-local. The step log says yarn Berry was not configured, and
-why.
+not repo-local.
+
+The step raises a `::warning` annotation titled `codeartifact-auth`
+saying yarn Berry was not configured, and why. It is a warning rather
+than a failure because the action cannot tell whether the repo uses
+yarn Berry at all; where it does, the annotation sits beside the failed
+install of a scoped package.
 
 `$RUNNER_TEMP` is created and wiped per job, so the token cannot be
 committed and does not outlive the run. You do **not** need to add
@@ -266,12 +284,13 @@ one already in the file in place, along with every other scope's
 otherwise is. In either mode a second run in the same job replaces
 the action's lines rather than stacking duplicates.
 
-Scoped mode does not configure yarn Berry (§5).
+Scoped mode writes the `.npmrc` lines above and nothing else: yarn Berry
+is not configured.
 
-The path is the same one
-`actions/setup-node` uses for its own `registry-url` output, so the two
-converge on one file instead of each pointing `NPM_CONFIG_USERCONFIG`
-somewhere different and winning by step order.
+The path is the same one `actions/setup-node` uses for its own
+`registry-url` output, so the two converge on one file instead of each
+pointing `NPM_CONFIG_USERCONFIG` somewhere different and winning by
+step order.
 
 ## Using the action from a repo-owned workflow
 
