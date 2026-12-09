@@ -955,8 +955,9 @@ const stepScript = (wf, name) => {
 };
 
 // Runs `script` with bash in a fresh directory holding `tree`, after
-// `setup(dir)`, and returns its exit status and its $GITHUB_OUTPUT as an
-// object.
+// `setup(dir)`, with `env` over the test's environment, and returns its
+// exit status, stdout, stderr, and its $GITHUB_OUTPUT as an object of
+// outputs.
 const runStep = (script, tree = {}, { setup = () => {}, env = {} } = {}) => {
   const dir = mkdtempSync(join(tmpdir(), "gh-repo-config-test-"));
   try {

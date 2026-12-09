@@ -275,10 +275,9 @@ install_pinned_pnpm() {
 # PNPM_ROOT_UNREADABLE says no pnpm was set up because of the root
 # package.json, no pnpm can be run, the field cannot be read, or the
 # pinned pnpm cannot be installed, print an error naming <lockfile> and
-# fail. The installed version is
-# read outside the repo, so no project's `packageManager` can change
-# which pnpm answers, and from stdout alone, so a warning pnpm or Node
-# writes to stderr is never part of it.
+# fail. The installed version is read outside the repo, so no project's
+# `packageManager` can change which pnpm answers, and from stdout alone,
+# so a warning pnpm or Node writes to stderr is never part of it.
 select_pnpm() {
   local lockfile="$1" dir="$2" pm pinned installed
   PNPM_CMD=pnpm
