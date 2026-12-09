@@ -284,8 +284,9 @@ one already in the file in place, along with every other scope's
 otherwise is. In either mode a second run in the same job replaces
 the action's lines rather than stacking duplicates.
 
-Scoped mode writes the `.npmrc` lines above and nothing else: yarn Berry
-is not configured.
+Scoped mode, like unscoped mode, writes its `.npmrc` lines and exports
+`NPM_CONFIG_USERCONFIG` through `$GITHUB_ENV`. The one thing it skips is
+configuring yarn Berry.
 
 The path is the same one `actions/setup-node` uses for its own
 `registry-url` output, so the two converge on one file instead of each
