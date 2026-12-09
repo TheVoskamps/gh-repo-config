@@ -283,7 +283,8 @@ named-group match, the group.
 
 Private registries rendered into every managed repo's
 `.github/dependabot.yml`, each mapping a registry name to its Dependabot
-registry definition. A definition is a flat object that carries `type`,
+registry definition. A name is non-empty: `""` as a name fails the tick.
+A definition is a flat object that carries `type`,
 and each of its values is a non-empty string or a boolean, so a numeric
 field such as an AWS account ID is written as a string. The converger
 replaces no token in a value: a `${{secrets.NAME}}` reference stays a
