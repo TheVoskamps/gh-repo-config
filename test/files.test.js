@@ -598,6 +598,16 @@ test("the install gate and the lockfile regen take Node from the repo's version 
     }
   };
   const chosen = (toolVersions) => chosenFrom({ ".tool-versions": toolVersions });
+  // Whether the python3 the detection runs on has a tomllib that reads
+  // TOML 1.1, as Python 3.15 and later do.
+  let toml11 = true;
+  try {
+    execFileSync("python3", ["-c", "import tomllib; tomllib.loads('a = {b = 1,}')"], {
+      stdio: "ignore",
+    });
+  } catch {
+    toml11 = false;
+  }
 
   // .tool-versions pins Node only when the first line actions/setup-node's
   // pattern matches, with CR, LF and CRLF each ending a line, is a `node`
@@ -620,6 +630,10 @@ test("the install gate and the lockfile regen take Node from the repo's version 
   assert.equal(chosen('[tools]\nnode = "20"\n'), "");
   assert.equal(chosen(JSON.stringify({ volta: { node: "20" } })), "");
   assert.equal(chosen(""), "");
+  // A `node` line pins nothing in text that sets tools.node as TOML 1.1,
+  // and does in text that sets none.
+  assert.equal(chosen('x = """\nnode 20\n"""\ntools = { node = "18", }\n'), "");
+  assert.equal(chosen('x = """\nnode 20\n"""\ny = { a = "18", }\n'), ".tool-versions");
 
   // A value actions/setup-node cannot resolve pins nothing, on every kind of
   // candidate.
@@ -676,6 +690,31 @@ test("the install gate and the lockfile regen take Node from the repo's version 
     // TOML is tried on every candidate, between the JSON and line reads.
     assert.equal(pick('[tools]\nnode = "20"\n'), file);
     assert.equal(pick('[tools]\nnode = "system"\n'), "");
+
+    // Text that sets tools.node only as TOML 1.1, which setup-node reads,
+    // pins nothing where tomllib reads TOML 1.0 alone; where it reads TOML
+    // 1.1, the file pins Node with that tools.node. Every other text that
+    // tomllib rejects goes on to the line read, here of the line `20`.
+    const lead = 'x = """\n20\n"""\n';
+    for (const rest of [
+      'tools = { node = "18", }\n',
+      'tools = {\n  node = "18", # the LTS line\n}\n',
+      '"\\x74ools" = { node = "18" }\n',
+      'e = "\\e"\n[tools]\nnode = "18"\n',
+      't = 07:32\n[tools]\nnode = "18"\n',
+    ]) {
+      assert.equal(pick(lead + rest), toml11 ? file : "", rest);
+    }
+    for (const rest of [
+      'y = { a = "18", }\n',
+      'tools = { node = "", }\n',
+      'tools = { node = "18",, }\n',
+      'tools = {\n  node\n  = "18"\n}\n',
+      't = 07:32.5\n[tools]\nnode = "18"\n',
+      '"\\x7" = 1\n[tools]\nnode = "18"\n',
+    ]) {
+      assert.equal(pick(lead + rest), file, rest);
+    }
 
     // Ranges are read by node-semver 7.8.5, which setup-node bundles: an
     // x-range takes no number after an x, and a range has no length cap.
@@ -766,6 +805,10 @@ test("the install gate and the lockfile regen take Node from the repo's version 
       assert.equal(pick(`{${head}, "x": [\nsystem\n]}\n`), "", head);
     }
     assert.equal(json({ volta: { node: "20.11.0" } }), file);
+    // setup-node resolves `#0-nightly`, so the `#` line test alone keeps a
+    // line holding it from pinning Node.
+    assert.equal(json({ volta: { node: "#0-nightly" } }), file);
+    assert.equal(pick("#0-nightly\n"), "");
     assert.equal(json({ volta: { node: 20 } }), "");
     assert.equal(json({ volta: { node: "" } }), "");
     assert.equal(json({ volta: { node: 20 }, engines: { node: "20" } }), "");
@@ -839,6 +882,13 @@ test("the install gate and the lockfile regen take Node from the repo's version 
     ".nvmrc",
   );
   assert.equal(extendsTo("sub/.node-version", { tree: { "sub/.node-version": "system\n" } }), "");
+  // The TOML 1.1 skip tests the file the chain ends at.
+  assert.equal(
+    extendsTo("sub/.node-version", {
+      tree: { "sub/.node-version": 'x = """\n20\n"""\ntools = { node = "18", }\n' },
+    }),
+    toml11 ? ".nvmrc" : "",
+  );
   assert.equal(
     extendsTo("package.json", {
       tree: { "package.json": JSON.stringify({ volta: { node: "lts" } }) },

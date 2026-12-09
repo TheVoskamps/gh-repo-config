@@ -309,8 +309,13 @@ jobs:
           #   to. That line is the one the value itself is on, since the
           #   whitespace after a `node` or `nodejs` prefix can span line ends.
           #
-          # setup-node reads every file the same way, whatever its name, from its
-          # text decoded as UTF-8 with U+FFFD for each invalid byte sequence:
+          # A candidate of any kind is also skipped when its read reaches the
+          # TOML step below on text that tomllib rejects and that sets
+          # `tools.node` read as TOML 1.1.
+          #
+          # setup-node reads every file by the steps below, whatever its name,
+          # from its text decoded as UTF-8 with U+FFFD for each invalid byte
+          # sequence. This read takes the same steps, but for the skips above:
           #
           # - As JSON first. A JSON object or array is read as a package.json, and
           #   its value is the first that is set, in JavaScript truthiness, of
@@ -325,8 +330,10 @@ jobs:
           # - Then as TOML. A set `tools.node` is the value when it is a string,
           #   its `version` when it is a table whose `version` is set, and nothing
           #   otherwise. setup-node parses TOML with smol-toml 1.7.1, which also
-          #   reads TOML 1.1, so where tomllib reads TOML 1.0 alone, text that
-          #   only TOML 1.1 parses goes on to the line read here.
+          #   reads TOML 1.1. Where tomllib rejects the text, this read rewrites
+          #   each form TOML 1.1 adds to TOML 1.0 as TOML 1.0 spells it and
+          #   parses the result: the read is skipped when that sets
+          #   `tools.node`, and goes on to the line read otherwise.
           # - Then from the first line NODE_VERSION matches, as the second group
           #   of the pattern, or else as the whole text, trimmed.
           #
@@ -387,6 +394,13 @@ jobs:
           GTE0PRE = re.compile(rf"{S}?>={S}?0\.0\.0-0{S}?")
           COMPARATOR = re.compile(rf"{GTLT}{S}?({FULLPLAIN})")
           RUN = re.compile(rf"[v={WS}]+")
+
+          # A TOML time without seconds, where no seconds or fraction follow
+          # and it is no UTC offset; two hex digits; and a character that
+          # TOML bars from a comment.
+          TIME = re.compile(r"(?<![0-9:+-])[0-9]{2}:[0-9]{2}(?![0-9:.])")
+          HEX2 = re.compile(r"[0-9A-Fa-f]{2}")
+          COMMENT_CTRL = re.compile(r"[\x00-\x08\x0a-\x1f\x7f]")
 
 
           class Throws(Exception):
@@ -752,6 +766,125 @@ jobs:
                   return deep_json(text)
 
 
+          def toml_string(text, i, out):
+              # Copies the string opening at i onto out, its \xHH and \e
+              # escapes rewritten as \u escapes, and returns the index after
+              # it, or None when it is not closed.
+              quote = text[i]
+              multi = text.startswith(quote * 3, i)
+              j = i + (3 if multi else 1)
+              out.append(text[i:j])
+              while j < len(text):
+                  c = text[j]
+                  if c == quote and (not multi or text.startswith(quote * 3, j)):
+                      end = j + 1
+                      if multi:
+                          end = j + 3
+                          while end < min(len(text), j + 5) and text[end] == quote:
+                              end += 1
+                      out.append(text[j:end])
+                      return end
+                  if c == "\\" and quote == "\"":
+                      if text.startswith("e", j + 1):
+                          out.append("\\u001b")
+                          j += 2
+                      elif text.startswith("x", j + 1) and HEX2.fullmatch(text, j + 2, j + 4):
+                          out.append("\\u00" + text[j + 2 : j + 4])
+                          j += 4
+                      else:
+                          out.append(text[j : j + 2])
+                          j += 2
+                      continue
+                  if c == "\n" and not multi:
+                      return None
+                  out.append(c)
+                  j += 1
+              return None
+
+
+          def toml_1_0(text):
+              # text with each form TOML 1.1 adds to TOML 1.0 rewritten as TOML
+              # 1.0 spells it, or None where this pass finds the text breaking
+              # the TOML 1.1 grammar. The forms are the \xHH and \e escapes, a
+              # time without seconds, and the line ends, comments and trailing
+              # comma an inline table may hold. Each open bracket keeps its kind, where an inline table
+              # is in its current key-value pair, and the index in out of the
+              # comma that ended its last pair.
+              out = []
+              stack = []
+              i = 0
+              while i < len(text):
+                  c = text[i]
+                  top = stack[-1] if stack else None
+                  if top and top[0] == "{" and (c in "#\n" or text.startswith("\r\n", i)):
+                      while i < len(text):
+                          if text[i] in " \t\n":
+                              i += 1
+                          elif text.startswith("\r\n", i):
+                              i += 2
+                          elif text[i] == "#":
+                              end = text.find("\n", i)
+                              end = len(text) if end < 0 else end - (text[end - 1] == "\r")
+                              if COMMENT_CTRL.search(text, i + 1, end):
+                                  return None
+                              i = end
+                          else:
+                              break
+                      if not (top[1] == "start" or (top[1] == "value" and text[i : i + 1] in (",", "}"))):
+                          return None
+                      out.append(" ")
+                      continue
+                  if top and top[0] == "{":
+                      if top[1] == "start" and c not in " \t}":
+                          if c == ",":
+                              return None
+                          top[1], top[2] = "key", None
+                      elif top[1] == "key" and c == "=":
+                          top[1] = "wait"
+                      elif top[1] == "wait" and c not in " \t":
+                          top[1] = "value"
+                      elif top[1] == "value" and c == ",":
+                          top[1], top[2] = "start", len(out)
+                  if c in ("\"", chr(39)):
+                      i = toml_string(text, i, out)
+                      if i is None:
+                          return None
+                  elif c == "#":
+                      end = text.find("\n", i)
+                      end = len(text) if end < 0 else end
+                      out.append(text[i:end])
+                      i = end
+                  elif c in "[{":
+                      stack.append([c, "start", None])
+                      out.append(c)
+                      i += 1
+                  elif c in "]}":
+                      if not top or top[0] != ("[" if c == "]" else "{"):
+                          return None
+                      if c == "}" and top[1] == "start" and top[2] is not None:
+                          out[top[2]] = ""
+                      stack.pop()
+                      out.append(c)
+                      i += 1
+                  elif c in "0123456789" and (time := TIME.match(text, i)) is not None:
+                      out.append(time.group(0) + ":00")
+                      i = time.end()
+                  else:
+                      out.append(c)
+                      i += 1
+              return None if stack else "".join(out)
+
+
+          def node_under_toml_1_1(text):
+              # Whether text, which tomllib rejects, sets `tools.node` to a value
+              # that is set, in JavaScript truthiness, read as TOML 1.1.
+              converted = toml_1_0(text)
+              try:
+                  return converted is not None and truthy(get(get(tomllib.loads(converted), "tools"), "node"))
+              except Exception:
+                  return False
+
+
           def read(path):
               # getNodeVersionFromFile throws on a path that holds NUL or does not
               # exist, for which fs.existsSync is false, and on a directory, which
@@ -847,6 +980,8 @@ jobs:
               try:
                   manifest = tomllib.loads(contents)
               except Exception:
+                  if node_under_toml_1_1(contents):
+                      raise Skip(path)
                   manifest = None
               node = get(get(manifest, "tools"), "node")
               if truthy(node):
