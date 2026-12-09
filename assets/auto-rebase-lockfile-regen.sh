@@ -25,15 +25,18 @@
 #     lockfile-out-of-sync signature is regenerated:
 #       npm:  replay `npm ci --ignore-scripts`, regen
 #             `npm install --package-lock-only --ignore-scripts`.
-#       pnpm: replay `pnpm install --frozen-lockfile --ignore-scripts
-#             --ignore-pnpmfile`, regen `pnpm install --lockfile-only
-#             --ignore-scripts --ignore-pnpmfile`.
+#       pnpm: replay `pnpm install --frozen-lockfile --ignore-scripts`,
+#             regen `pnpm install --lockfile-only --ignore-scripts`.
 #     --ignore-scripts is the bundled-dep / lifecycle-script caveat: a
 #     fresh worktree has no node_modules, so a postinstall like
 #     `quasar prepare` would fail, and it matches the gate's own replay.
-#     --ignore-pnpmfile keeps a PR head's `.pnpmfile.cjs` from running
-#     with the registry configuration and the checkout's persisted token
-#     readable to it.
+#     It does not stop pnpm loading a PR head's `.pnpmfile.cjs`, whose
+#     hooks run in this process and can read the App token the checkout
+#     persisted in .git/config and the CodeArtifact token. Skipping the
+#     pnpmfile is no option: pnpm 9 and 10 then leave the lockfile's
+#     `pnpmfileChecksum` uncomputed, so the frozen replay of an in-sync
+#     lockfile in a repo with a pnpmfile fails with
+#     ERR_PNPM_LOCKFILE_CONFIG_MISMATCH.
 #   - If the regenerated lockfile then replays cleanly, the desync was
 #     lockfile-only and the regen fixed it: record CHANGED.
 #   - If the replay fails with something OTHER than the desync signature
@@ -139,8 +142,8 @@ is_pnpm_desync() {
 MODE_NPM_CI=(npm ci --ignore-scripts)
 MODE_NPM_REGEN=(npm install --package-lock-only --ignore-scripts)
 # The pnpm arguments; select_pnpm picks the pnpm that runs them.
-MODE_PNPM_CI=(install --frozen-lockfile --ignore-scripts --ignore-pnpmfile)
-MODE_PNPM_REGEN=(install --lockfile-only --ignore-scripts --ignore-pnpmfile)
+MODE_PNPM_CI=(install --frozen-lockfile --ignore-scripts)
+MODE_PNPM_REGEN=(install --lockfile-only --ignore-scripts)
 
 # The pnpm select_pnpm picked for the lockfile being checked.
 PNPM_CMD=pnpm
@@ -323,7 +326,7 @@ check_lockfile() {
     fi
     replay=("$PNPM_CMD" "${MODE_PNPM_CI[@]}")
     regen=("$PNPM_CMD" "${MODE_PNPM_REGEN[@]}")
-    regen_desc="pnpm install --lockfile-only --ignore-scripts --ignore-pnpmfile"
+    regen_desc="pnpm install --lockfile-only --ignore-scripts"
   fi
 
   ci_out="$( cd "$dir" && "${replay[@]}" 2>&1 )"
