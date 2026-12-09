@@ -401,7 +401,7 @@ jobs:
             # on this repo. Tighten the body match here: require a line
             # that is exactly `/rebase` (allowing surrounding whitespace)
             # so the command quoted inside prose does not fire.
-            if ! printf '%s' "$COMMENT_BODY" | grep -qE '^[[:space:]]*/rebase[[:space:]]*$'; then
+            if ! grep -qE '^[[:space:]]*/rebase[[:space:]]*$' <<< "$COMMENT_BODY"; then
               echo "Comment does not contain a standalone /rebase command; nothing to do."
               exit 0
             fi
@@ -629,7 +629,7 @@ jobs:
           # the ones that need this). The only skips are draft and the
           # `__DO_NOT_MERGE_LABEL__` human escape hatch.
           if [ "$EVENT_NAME" = "issue_comment" ]; then
-            if ! printf '%s' "$COMMENT_BODY" | grep -qE '^[[:space:]]*/rebase[[:space:]]*$'; then
+            if ! grep -qE '^[[:space:]]*/rebase[[:space:]]*$' <<< "$COMMENT_BODY"; then
               echo "No standalone /rebase command; skipping lockfile-regen pass."
               exit 0
             fi
@@ -754,11 +754,11 @@ jobs:
               # Name each package manager whose lockfile changed.
               REGEN_PMS=""
               REGEN_CMDS=""
-              if printf '%s\n' "${REGEN_FILES[@]}" | grep -qE '(^|/)package-lock\.json$'; then
+              if grep -qE '(^|/)package-lock\.json$' <<< "$(printf '%s\n' "${REGEN_FILES[@]}")"; then
                 REGEN_PMS="npm"
                 REGEN_CMDS="npm install --package-lock-only --ignore-scripts"
               fi
-              if printf '%s\n' "${REGEN_FILES[@]}" | grep -qE '(^|/)pnpm-lock\.yaml$'; then
+              if grep -qE '(^|/)pnpm-lock\.yaml$' <<< "$(printf '%s\n' "${REGEN_FILES[@]}")"; then
                 REGEN_PMS="${REGEN_PMS:+$REGEN_PMS and }pnpm"
                 REGEN_CMDS="${REGEN_CMDS:+$REGEN_CMDS and }pnpm install --lockfile-only --ignore-scripts"
               fi
@@ -1119,13 +1119,13 @@ jobs:
               [ -n "$req_ctx" ] || continue
               if [ -n "$req_int" ]; then
                 want="${req_ctx}"$'\t'"${req_int}"
-                if ! printf '%s\n' "$GREEN_CHECKS" | grep -qxF "$want"; then
+                if ! grep -qxF "$want" <<< "$GREEN_CHECKS"; then
                   MISSING="${MISSING}${req_ctx}@${req_int} "
                 fi
               else
                 # Unpinned required check: match the context regardless of
                 # the green check's integration_id.
-                if ! printf '%s\n' "$GREEN_CHECKS" | cut -f1 | grep -qxF "$req_ctx"; then
+                if ! grep -qxF "$req_ctx" <<< "$(cut -f1 <<< "$GREEN_CHECKS")"; then
                   MISSING="${MISSING}${req_ctx} "
                 fi
               fi
