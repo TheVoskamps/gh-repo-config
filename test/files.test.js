@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import {
@@ -530,7 +530,7 @@ test("the install gate and the lockfile regen take Node from the repo, falling b
       `- name: Set up Node\\n(?:\\s+if: .+\\n)?\\s+uses: actions/setup-node@[0-9a-f]{40} # v\\S+\\n\\s+with:\\n` +
         `\\s+node-version: \\$\\{\\{ ${output} \\}\\}\\n`,
     );
-  assert.match(gate, setupNode("steps\\.detect\\.outputs\\.node_version"));
+  assert.match(gate, setupNode("steps\\.node-version\\.outputs\\.version"));
   assert.match(rebase, setupNode("steps\\.node-version\\.outputs\\.version"));
   for (const wf of [gate, rebase]) {
     assert.doesNotMatch(wf, /node-version-file/);
@@ -766,6 +766,65 @@ test("the install gate and the lockfile regen take Node from the repo, falling b
   assert.ok(at("- name: Set up Node") < at("- name: Rebase eligible PRs"));
   assert.deepEqual(workflowJobIds(rebase), ["rebase"]);
   assert.deepEqual(workflowJobIds(gate), ["install-gate-required"]);
+});
+
+test("the install gate reads no Node version file unless a Node package manager is present", () => {
+  const files = buildDesiredFiles(CTX);
+  const gate = files.find(
+    (f) => f.path === ".github/workflows/dependency-install-gate.yml",
+  ).content;
+
+  // The gate's steps, each from its `- name:` line to the next.
+  const steps = gate.split(/\n(?=      - name: )/).slice(1);
+  const step = (name) => {
+    const found = steps.filter((s) => s.startsWith(`      - name: ${name}\n`));
+    assert.equal(found.length, 1, name);
+    return found[0];
+  };
+
+  // The detection text sits in one step only, and that step runs only
+  // where the detect step finds a Node package manager.
+  const reads = steps.filter((s) => s.includes("specifies Node in no accepted form"));
+  assert.deepEqual(reads, [step("Detect the Node version")]);
+  assert.match(
+    reads[0],
+    /^ {6}- name: Detect the Node version\n {8}id: node-version\n {8}if: \$\{\{ steps\.detect\.outputs\.node == 'true' \}\}\n {8}run: \|\n/,
+  );
+
+  // The detect step's script, run in a checkout whose `--present` reports
+  // `present` and whose .nvmrc is in no accepted form: it exits 0, and sets
+  // `node` true exactly when a Node package manager is present.
+  const script = step("Detect present package managers")
+    .split(/\n {8}run: \|\n/)[1]
+    .split("\n")
+    .map((line) => line.replace(/^ {10}/, ""))
+    .join("\n");
+  const detect = (present) => {
+    const dir = mkdtempSync(join(tmpdir(), "gh-repo-config-test-"));
+    try {
+      mkdirSync(join(dir, ".github/scripts"), { recursive: true });
+      writeFileSync(
+        join(dir, ".github/scripts/dependency-install-gate.sh"),
+        `printf '%s\\n' '${JSON.stringify(present)}'\n`,
+      );
+      writeFileSync(join(dir, ".nvmrc"), "system\n");
+      writeFileSync(join(dir, "output"), "");
+      const run = spawnSync("bash", ["-c", script], {
+        cwd: dir,
+        encoding: "utf8",
+        env: { ...process.env, GITHUB_OUTPUT: join(dir, "output") },
+      });
+      assert.equal(run.status, 0, run.stdout + run.stderr);
+      return /^node=(.*)$/m.exec(readFileSync(join(dir, "output"), "utf8"))[1];
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+  assert.equal(detect([]), "false");
+  assert.equal(detect(["pip"]), "false");
+  for (const pm of ["npm", "pnpm", "yarn"]) {
+    assert.equal(detect([pm, "pip"]), "true", pm);
+  }
 });
 
 test("the install gate and the lockfile regen install pnpm with a SHA-pinned pnpm/action-setup, guarded, with no version input", () => {
