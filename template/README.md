@@ -165,6 +165,23 @@ too. The hash is of the file's bytes, so an edit that changes no value,
 such as whitespace, re-converges every managed repo as well. A repo
 whose rendered files do not change gets no PR.
 
+A run that writes reads `gh-repo-config.json` at the default branch's
+current head, whatever started it. A dispatch on another branch and a
+re-run of an earlier run each apply the merged config, never the copy at
+their own commit: any difference in the file makes every managed repo
+due, so an unmerged or outdated copy would be converged across the org.
+A dry run writes nothing and reads the file at the commit it was
+dispatched on, so a dry run on a branch previews that branch's config
+before it merges:
+
+```bash
+gh workflow run sweep.yml --repo "$ORG/gh-repo-config-sweeper" --ref <branch> -f dry-run=true
+```
+
+The checkout that decides this is a step of `sweep.yml`, and a dispatch
+runs the dispatched branch's copy of that file. A copy without the step
+reads the config at its own commit on a run that writes too.
+
 ### `sweeper-update-policy`
 
 How this repo takes a converger change to its own
