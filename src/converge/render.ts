@@ -997,8 +997,8 @@ export function renderDependabotYml(
   const namedGroups = options.namedDependabotGroups ?? DEFAULT_NAMED_DEPENDABOT_GROUPS;
   // An index delimited by a NUL run longer than any in the text rendered
   // unheld — the templates and the group names, since a pattern renders
-  // JSON-quoted and so with its NULs escaped — so only a placeholder
-  // matches.
+  // JSON-quoted and so with its NULs escaped, and no org, repo or branch
+  // name GitHub admits holds a NUL — so only a placeholder matches.
   const longestNulRun = Math.max(
     0,
     ...[outerTemplate, blockTemplate, ...Object.keys(namedGroups)].flatMap((text) =>
