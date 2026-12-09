@@ -15,18 +15,22 @@
 #     (d) https:// prefixed endpoint       -- same parse result as (c)
 #     (e) endpoint with no trailing slash  -- path normalised to end in /
 #     (f) domain containing hyphens        -- split at the ACCOUNT, not the hyphen
-#     (g) two lines                        -- fail: more than one endpoint
-#     (h) two pairs on one line            -- fail: more than one endpoint
+#     (g) two lines                        -- fail: more than one line
+#     (h) two pairs on one line            -- fail: too many fields
 #     (i) non-CodeArtifact host            -- fail
 #     (j) endpoint with no path            -- fail
 #     (k) malformed role ARN               -- fail
+#                                             (every parse failure states the
+#                                             expected shape and quotes the
+#                                             value, with no count)
 #     (l) value containing a glob          -- fields are the operator's,
 #                                             not the working directory's
 #     (r) third field, a valid npm scope   -- emitted as `scope`
 #     (s) third field, not an npm scope    -- fail, naming the value
 #     (v) two scopes                       -- fail: too many fields, not
 #                                             called a second endpoint
-#     (w) second endpoint as third field   -- fail: not an npm scope
+#     (w) second endpoint as third field   -- fail: not an npm scope, not
+#                                             called a second endpoint
 #   configure
 #     (m) happy path                       -- writes $RUNNER_TEMP/.npmrc, exports
 #                                             NPM_CONFIG_USERCONFIG + yarn env,
@@ -223,6 +227,20 @@ $got"
   fi
 }
 
+# A parse failure states the expected shape, quotes the value, and
+# neither counts the fields or lines nor guesses that a surplus field
+# was a second endpoint.
+expect_shape_error() {
+  local case_name="$1" log="$2" value="$3"
+  expect_match "$case_name" "$log" "'<endpoint> <role-arn> [@<scope>]'"
+  expect_match "$case_name" "$log" "'$value'"
+  if [[ "$log" =~ [0-9]+\ (field|endpoint|line)s? ]] || [[ "$log" == *"second endpoint"* ]]; then
+    bad "$case_name" "states a count or a second endpoint: $log"
+  else
+    ok "$case_name: states no count and no second endpoint"
+  fi
+}
+
 VALID_HOST="my_domain-111122223333.d.codeartifact.us-west-2.amazonaws.com"
 VALID_ARN="arn:aws:iam::111122223333:role/gh-actions-ca-releases-read"
 
@@ -298,22 +316,23 @@ assert_parsed "f: hyphenated domain" domain_owner "111122223333"
 assert_parsed "f: hyphenated domain" region "eu-west-1"
 
 # ---------------------------------------------------------------
-# (g) Two lines -> more than one endpoint
+# (g) Two lines -> more than one line
 # ---------------------------------------------------------------
 run_parse "$VALID_HOST/npm/releases/ $VALID_ARN
 $VALID_HOST/npm/candidates/ $VALID_ARN"
 expect_status "g: two lines" 1 "$PARSE_STATUS"
-expect_match "g: two lines" "$PARSE_LOG" "names 2 endpoints"
+expect_match "g: two lines" "$PARSE_LOG" "more than one line"
+expect_shape_error "g: two lines" "$PARSE_LOG" "$VALID_HOST/npm/releases/ $VALID_ARN
+$VALID_HOST/npm/candidates/ $VALID_ARN"
 
 # ---------------------------------------------------------------
-# (h) Two pairs on one line -> more than one endpoint
+# (h) Two pairs on one line -> too many fields
 # ---------------------------------------------------------------
 run_parse "$VALID_HOST/npm/releases/ $VALID_ARN $VALID_HOST/npm/candidates/ $VALID_ARN"
 expect_status "h: two pairs on one line" 1 "$PARSE_STATUS"
 expect_match "h: two pairs on one line" "$PARSE_LOG" "too many fields"
-expect_match "h: two pairs on one line" "$PARSE_LOG" "<endpoint> <role-arn> [@<scope>]"
-expect_match "h: two pairs on one line" "$PARSE_LOG" \
-  "'$VALID_HOST/npm/releases/ $VALID_ARN $VALID_HOST/npm/candidates/ $VALID_ARN'"
+expect_shape_error "h: two pairs on one line" "$PARSE_LOG" \
+  "$VALID_HOST/npm/releases/ $VALID_ARN $VALID_HOST/npm/candidates/ $VALID_ARN"
 
 # ---------------------------------------------------------------
 # (v) Two scopes on one line -> too many fields, and not reported as a
@@ -323,19 +342,19 @@ run_parse "$VALID_HOST/npm/releases/ $VALID_ARN @a @b"
 expect_status "v: two scopes" 1 "$PARSE_STATUS"
 expect_match "v: two scopes" "$PARSE_LOG" "too many fields"
 expect_match "v: two scopes" "$PARSE_LOG" "at most one scope"
-case "$PARSE_LOG" in
-  *"endpoint/role pair"* | *"second endpoint"*) bad "v: two scopes" "reported as a second endpoint: $PARSE_LOG" ;;
-  *) ok "v: two scopes: not reported as a second endpoint" ;;
-esac
+expect_shape_error "v: two scopes" "$PARSE_LOG" "$VALID_HOST/npm/releases/ $VALID_ARN @a @b"
 
 # ---------------------------------------------------------------
 # (w) A second endpoint as the third field -> the third field may only
-#     be an npm scope
+#     be an npm scope, and the error does not call it a second endpoint
 # ---------------------------------------------------------------
 run_parse "$VALID_HOST/npm/releases/ $VALID_ARN $VALID_HOST/npm/candidates/"
 expect_status "w: endpoint as third field" 1 "$PARSE_STATUS"
-expect_match "w: endpoint as third field" "$PARSE_LOG" "is not an npm scope"
-expect_match "w: endpoint as third field" "$PARSE_LOG" "exactly one endpoint per repo"
+expect_match "w: endpoint as third field" "$PARSE_LOG" \
+  "'$VALID_HOST/npm/candidates/' is not an npm scope"
+expect_match "w: endpoint as third field" "$PARSE_LOG" '^@[a-z0-9][a-z0-9._-]*$'
+expect_shape_error "w: endpoint as third field" "$PARSE_LOG" \
+  "$VALID_HOST/npm/releases/ $VALID_ARN $VALID_HOST/npm/candidates/"
 
 # ---------------------------------------------------------------
 # (r) A third field that is a valid npm scope
@@ -354,6 +373,9 @@ for bad_scope in myorg @MyOrg @ @-org "@my/org"; do
   run_parse "$VALID_HOST/npm/releases/ $VALID_ARN $bad_scope"
   expect_status "s: bad scope '$bad_scope'" 1 "$PARSE_STATUS"
   expect_match "s: bad scope '$bad_scope'" "$PARSE_LOG" "'$bad_scope' is not an npm scope"
+  expect_match "s: bad scope '$bad_scope'" "$PARSE_LOG" '^@[a-z0-9][a-z0-9._-]*$'
+  expect_shape_error "s: bad scope '$bad_scope'" "$PARSE_LOG" \
+    "$VALID_HOST/npm/releases/ $VALID_ARN $bad_scope"
 done
 
 # ---------------------------------------------------------------
@@ -362,6 +384,7 @@ done
 run_parse "registry.npmjs.org/npm/releases/ $VALID_ARN"
 expect_status "i: non-codeartifact host" 1 "$PARSE_STATUS"
 expect_match "i: non-codeartifact host" "$PARSE_LOG" "is not of the form"
+expect_shape_error "i: non-codeartifact host" "$PARSE_LOG" "registry.npmjs.org/npm/releases/ $VALID_ARN"
 
 # ---------------------------------------------------------------
 # (j) Endpoint with no path
@@ -369,6 +392,7 @@ expect_match "i: non-codeartifact host" "$PARSE_LOG" "is not of the form"
 run_parse "$VALID_HOST $VALID_ARN"
 expect_status "j: no path" 1 "$PARSE_STATUS"
 expect_match "j: no path" "$PARSE_LOG" "has no path"
+expect_shape_error "j: no path" "$PARSE_LOG" "$VALID_HOST $VALID_ARN"
 
 # ---------------------------------------------------------------
 # (k) Malformed role ARN
@@ -376,6 +400,7 @@ expect_match "j: no path" "$PARSE_LOG" "has no path"
 run_parse "$VALID_HOST/npm/releases/ not-an-arn"
 expect_status "k: bad role arn" 1 "$PARSE_STATUS"
 expect_match "k: bad role arn" "$PARSE_LOG" "is not an IAM role ARN"
+expect_shape_error "k: bad role arn" "$PARSE_LOG" "$VALID_HOST/npm/releases/ not-an-arn"
 
 # ---------------------------------------------------------------
 # (l) A glob metacharacter is word-split, never pathname-expanded, so
@@ -394,7 +419,7 @@ GLOB_STATUS=$?
 GLOB_LOG="$(cat "$TMP/glob.log")"
 expect_status "l: glob value" 1 "$GLOB_STATUS"
 expect_match "l: glob value" "$GLOB_LOG" "too few fields"
-expect_match "l: glob value" "$GLOB_LOG" "'*'"
+expect_shape_error "l: glob value" "$GLOB_LOG" "*"
 
 # ---------------------------------------------------------------
 # (m) configure: happy path -- job-scoped file, exported env, and an

@@ -176,8 +176,13 @@ cmd_parse() {
     return 0
   fi
 
+  # Every error from here on states the expected shape and quotes the
+  # trimmed value, never a field or line count or a guess at what a
+  # surplus field was meant to be: it may be a second scope as easily as
+  # a second endpoint.
   if [ "$count" -gt 1 ]; then
-    fatal "CODEARTIFACT_ROLE names ${count} endpoints, but exactly one is supported.
+    fatal "CODEARTIFACT_ROLE has more than one line; expected one line,
+'<endpoint> <role-arn> [@<scope>]': '$trimmed'
 A repo resolves from one CodeArtifact repository at a time: npm, pnpm, and yarn
 each resolve a package to exactly one registry, with no fallback chain. Use
 CodeArtifact upstream relationships to reach a second repository, or set
@@ -186,9 +191,7 @@ CODEARTIFACT_ROLE at the repository level to override the organization value."
 
   # Exactly one line: split it on whitespace. Anything other than an
   # <endpoint> <role-arn> pair, optionally followed by an npm @<scope>, is
-  # malformed. The errors name the expected shape rather than a field
-  # count or a guess at what the extra fields were meant to be: a
-  # surplus field may be a second scope as easily as a second endpoint.
+  # malformed.
   #
   # `set -f` disables pathname expansion for the duration of the split:
   # word splitting is wanted, globbing is NOT. Without it a value
@@ -213,9 +216,8 @@ one endpoint and at most one scope: '$trimmed'"
   scope="${3:-}"
 
   if [ -n "$scope" ] && [[ ! "$scope" =~ ^@[a-z0-9][a-z0-9._-]*$ ]]; then
-    fatal "'$scope' is not an npm scope (expected @<scope>, matching ^@[a-z0-9][a-z0-9._-]*\$).
-The only field allowed after '<endpoint> <role-arn>' is one npm scope; a second
-endpoint is not supported -- exactly one endpoint per repo."
+    fatal "CODEARTIFACT_ROLE's third field '$scope' is not an npm scope: it must match
+^@[a-z0-9][a-z0-9._-]*\$. Expected '<endpoint> <role-arn> [@<scope>]': '$trimmed'"
   fi
 
   # The scheme is optional -- accept the form `aws codeartifact login`
@@ -227,7 +229,8 @@ endpoint is not supported -- exactly one endpoint per repo."
     */*) ;;
     *)
       fatal "CodeArtifact endpoint '$endpoint' has no path. It must include the repository
-path, e.g. my_domain-111122223333.d.codeartifact.us-west-2.amazonaws.com/npm/releases/"
+path, e.g. my_domain-111122223333.d.codeartifact.us-west-2.amazonaws.com/npm/releases/
+Expected '<endpoint> <role-arn> [@<scope>]': '$trimmed'"
       ;;
   esac
 
@@ -244,14 +247,16 @@ path, e.g. my_domain-111122223333.d.codeartifact.us-west-2.amazonaws.com/npm/rel
   # first hyphen.
   if [[ ! "$host" =~ ^(.+)-([0-9]{12})\.d\.codeartifact\.([a-z0-9-]+)\.amazonaws\.com$ ]]; then
     fatal "CodeArtifact endpoint host '$host' is not of the form
-<domain>-<owner-account>.d.codeartifact.<region>.amazonaws.com"
+<domain>-<owner-account>.d.codeartifact.<region>.amazonaws.com
+Expected '<endpoint> <role-arn> [@<scope>]': '$trimmed'"
   fi
   local domain="${BASH_REMATCH[1]}"
   local domain_owner="${BASH_REMATCH[2]}"
   local region="${BASH_REMATCH[3]}"
 
   if [[ ! "$role_arn" =~ ^arn:aws[a-zA-Z0-9-]*:iam::[0-9]{12}:role/.+$ ]]; then
-    fatal "'$role_arn' is not an IAM role ARN (expected arn:aws:iam::<account>:role/<name>)"
+    fatal "'$role_arn' is not an IAM role ARN (expected arn:aws:iam::<account>:role/<name>).
+Expected '<endpoint> <role-arn> [@<scope>]': '$trimmed'"
   fi
 
   echo "CodeArtifact endpoint: https://${host}${path}"
