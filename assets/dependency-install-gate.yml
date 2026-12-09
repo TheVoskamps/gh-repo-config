@@ -347,7 +347,23 @@ jobs:
 
 
           def quote(value):
-              text = json.dumps(value, ensure_ascii=False, default=str)
+              # value as JSON, cut to QUOTE_CAP characters. An integer too long
+              # for json to write in decimal is written in hex, and a value
+              # nested too deeply to write is named by its type.
+              def write(item):
+                  if isinstance(item, dict):
+                      return "{" + ", ".join(f"{write(key)}: {write(v)}" for key, v in item.items()) + "}"
+                  if isinstance(item, list):
+                      return "[" + ", ".join(write(v) for v in item) + "]"
+                  try:
+                      return json.dumps(item, ensure_ascii=False, default=str)
+                  except ValueError:
+                      return hex(item)
+
+              try:
+                  text = write(value)
+              except RecursionError:
+                  text = f"a {type(value).__name__} nested too deeply to quote"
               return text if len(text) <= QUOTE_CAP else text[:QUOTE_CAP] + "..."
 
 
