@@ -105,9 +105,10 @@ login.
      repo set to `enable` has Code Security turned on, and billed. It
      turns Code Security on in no private repo that has no value of its
      own, leaves each of those unstamped, and fails the tick. A changed
-     value, the default or a repo's own, lands at the next converger
-     release, or at once after the repo's `gh-repo-config-version` is
-     cleared.
+     value, the default or a repo's own, lands when the repo is next
+     converged: at the next converger release, after the next merged
+     change to `gh-repo-config.json`, or at once after the repo's
+     `gh-repo-config-version` is cleared.
 
 4. **Enable the sweep workflow**, which `consumer-init.sh` left
    disabled:
@@ -150,6 +151,19 @@ is narrowed three ways:
 
 `gh-repo-config.json` is one JSON object. The sweep fails the tick on a
 malformed value, naming the key, and warns on a key it does not know.
+
+A merged change to `gh-repo-config.json` starts a sweep run that
+re-converges every managed repo, with no converger release: a push to
+the default branch that changes the file triggers the sweep workflow,
+and the run queues behind one already in progress. Every managed repo
+is due in that run because its `gh-repo-config-version` stamp carries a
+hash of the file beside the converger version, and the sweep converges
+a repo whose stamp carries another hash, or none, whatever version it is
+stamped at. So moving `version-pin` back re-converges every managed
+repo with the older release, provided that release compares the hash
+too. The hash is of the file's bytes, so an edit that changes no value,
+such as whitespace, re-converges every managed repo as well. A repo
+whose rendered files do not change gets no PR.
 
 ### `sweeper-update-policy`
 
@@ -236,6 +250,37 @@ and lands in every managed repo's workflow.
   "auto-rebase-schedule": ["0 8-18 * * 1-5", "0 12 * * 0,6"]
 }
 ```
+
+### `sweep-schedule`
+
+When this repo's own sweep workflow runs, as a non-empty array of cron
+strings in UTC. It overrides the sweep workflow's schedule: each entry
+becomes one `schedule:` entry of `.github/workflows/sweep.yml`, in
+order, and the array replaces the default entirely. Absent means the
+default schedule, which "Schedule" below gives.
+
+The entry rule is the one `auto-rebase-schedule` has: five fields of
+printable ASCII characters joined by exactly one space, checked for
+shape only. Both keys accept and reject exactly the same entries, and an
+entry outside the rule fails the tick, under every
+`sweeper-update-policy`.
+
+It is a list because GitHub cron is UTC, and a local-time window that
+crosses the UTC date line takes more than one entry. The example runs
+the sweep hourly from 10:00 through 23:00 Pacific Standard Time, Monday
+to Friday:
+
+```json
+{
+  "sweep-schedule": ["0 18-23 * * 1-5", "0 0-7 * * 2-6"]
+}
+```
+
+The new schedule reaches this repo as a converger change to
+`.github/workflows/sweep.yml`, so `sweeper-update-policy` governs it:
+under `manual` it waits in a draft PR for a human to merge, under `auto`
+it merges unattended, and under `off` the key is checked and has no
+effect.
 
 ### `named-dependabot-groups`
 
@@ -325,28 +370,26 @@ updates for the ecosystems that registry reaches may fail.
 }
 ```
 
-A config change reaches a repo only on a tick that converges it, and the
-sweep skips every repo whose `gh-repo-config-version` stamp is already
-at or past the running converger version. Moving the pin to a newer
-release re-converges every managed repo; a change to any other key waits
-for the next converger release, or for the affected repos'
-`gh-repo-config-version` to be cleared.
-
 ## Schedule
 
-The sweep runs hourly on weekdays from 12:00 through 20:00 UTC. The
-schedule is org-wide and not locally editable: the sweep workflow is a
-converge-and-overwrite payload, so every sweeper repo runs the same
-`schedule:`. What happens to a local edit depends on
-`sweeper-update-policy`:
+The sweep runs hourly on weekdays from 12:00 through 20:00 UTC, the
+default schedule, unless `sweep-schedule` in `gh-repo-config.json` sets
+another. Set the schedule there, never in `.github/workflows/sweep.yml`:
+the sweep workflow is a converge-and-overwrite payload, so what happens
+to an edit of its `schedule:` depends on `sweeper-update-policy`:
 
 - `auto` — the sweep's converger PR reverts it.
 - `manual` — the sweep opens a held PR that reverts it, which a human
   in your org must merge.
-- `off` — the file is not converged, and the local edit stays.
+- `off` — the file is not converged, so the edit stays and
+  `sweep-schedule` has no effect.
 
-`gh workflow run sweep.yml` runs a tick outside the schedule under any
-policy.
+A merged change to `gh-repo-config.json` and `gh workflow run sweep.yml`
+each run a tick outside the schedule, under any policy. The first is a
+trigger `sweep.yml` itself carries, so a sweeper repo whose copy lacks
+it gets it when the converger's change to that file merges, and never
+under `off`. Without it a config change takes effect at the next
+scheduled tick.
 
 ## Taking template changes
 

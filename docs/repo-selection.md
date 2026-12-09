@@ -7,7 +7,8 @@ schema — the `default_value` every repo without a value of its own falls
 back to.
 
 No other property the sweep uses takes part in this decision:
-`gh-repo-config-version` is the per-repo applied-release stamp, and
+`gh-repo-config-version` is the per-repo stamp of the release and the
+org config file last applied, and
 `gh-repo-config-private-code-security` chooses Code Security on a
 private repo that is already managed.
 
@@ -66,10 +67,17 @@ with its decision and the reason:
 Sweep of <org>: version=<version>, default=opt-out (gh-repo-config-mode default_value="opt-out"), <n> repo(s)
   <repo>: skip-unmanaged — not managed (mode=unset, default=opt-out)
   <repo>: converge — managed, stamp (unset) behind <version>
+  <repo>: converge — managed, stamp <stamp> does not carry the current config hash <hash>
+  <repo>: skip-current — managed, stamp <stamp> is current (<version>+cfg.<hash>)
 ```
 
-A repo's decision is `skip-unmanaged`, `skip-current` for a managed repo
-already stamped at the running version, or `converge`.
+A repo's decision is `skip-unmanaged`, `skip-current`, or `converge`.
+A managed repo is `skip-current` when its stamp is at or past the
+running version and carries the hash of the org config file the sweep
+read, and `converge` otherwise: its stamp is behind the running version,
+or carries another hash or none. A sweep that runs with no config file
+compares the version alone, and its `skip-current` line names the bare
+version.
 
 What the header's parenthesis reports, and what the run exits with:
 

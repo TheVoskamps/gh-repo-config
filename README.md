@@ -51,12 +51,15 @@ for one.
 
 ### Each org sweeps itself from its own private repo
 
-The scheduled sweep runs in the org's own private sweeper repo, as a
-GitHub App the org registers and installs itself, with secrets the org
-holds. Every credential and all authority over the org stay in the
-org; what this repo ships is code, verified at the point of use. The
-sweep is the one trigger: a newly created repo is an unstamped repo the
-next tick picks up, so no on-create path exists beside it.
+The sweep runs in the org's own private sweeper repo, as a GitHub App
+the org registers and installs itself, with secrets the org holds.
+Every credential and all authority over the org stay in the org; what
+this repo ships is code, verified at the point of use. A run starts on
+a schedule, on a manual dispatch, and on a push to the sweeper repo's
+default branch that changes the org's `gh-repo-config.json`, so a
+merged config change is acted on without waiting for the schedule. The
+sweep is the one path to a repo: a newly created repo is an unstamped
+repo the next run picks up, so no on-create path exists beside it.
 
 ### Every change reaches a repo as a pull request
 
@@ -73,15 +76,29 @@ would add toil, not scrutiny. The required checks on each converger
 pull request are what still bind: a red check leaves the pull request
 open, which is the escalation to a human.
 
-### The applied version is an org custom property
+### The applied version and config are an org custom property
 
-Each converged repo is stamped with the converger version that was
-applied, in the org custom property `gh-repo-config-version`, and the
-sweep skips every repo stamped at or past the running version. A custom
-property is queryable across the org in one paginated call and
+Each converged repo is stamped, in the org custom property
+`gh-repo-config-version`, with the converger version that was applied
+and a hash of the org's `gh-repo-config.json` as that run read it:
+`<version>+cfg.<hash>`, the hash being the first 8 hex digits of the
+SHA-256 of the file's bytes. A sweep that runs with no config file
+stamps the bare version. The sweep skips a repo whose stamp is at or
+past the running version and, where there is a config file, carries its
+current hash, so a new release
+and a config edit each make every managed repo due, and an org's config
+change needs no converger release to take effect.
+
+The hash sits in semver build metadata, which the version comparison
+ignores, so a release that knows nothing of the hash still reads the
+stamp's version. A differing hash converges a repo stamped by a newer
+release too: the config edit that moves `version-pin` back to an older
+release has to reach every managed repo when that release runs.
+
+A custom property is queryable across the org in one paginated call and
 survives churn in the repo's own tree, which a per-repo file is not and
-does not. There is one stamp per release, not one per concern, since
-every concern ships from the same release.
+does not. There is one stamp per repo, not one per concern, since every
+concern ships from the same release and reads the same config file.
 
 ### A failed concern does not stop the others
 
@@ -95,7 +112,8 @@ The exception is a private repo whose
 422 on enabling Code Security, or a 403 on the default-setup read once
 Code Security is on, fails the repo rather than being skipped. The
 operator asked for a state the sweep could not reach, and a stamp would
-hide that until the next release. When the same pass turned Code
+hide that until the next release or config edit. When the same pass
+turned Code
 Security on, the sweep re-reads that 403 a few times, seconds apart,
 before failing the repo, so a single 403 on the read that follows its
 own enable does not cost the repo a tick.
