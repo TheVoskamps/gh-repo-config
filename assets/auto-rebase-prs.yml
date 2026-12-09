@@ -215,16 +215,18 @@ on:
 #   `.github/scripts/auto-rebase-lockfile-regen.sh`, which acts ONLY when
 #   the desync is lockfile-only: it regenerates each desynced lockfile
 #   (`npm install --package-lock-only --ignore-scripts`, or
-#   `pnpm install --lockfile-only --ignore-scripts` with the pnpm the
-#   `Set up pnpm` step installs) and verifies the result replays under
+#   `pnpm install --lockfile-only --ignore-scripts --ignore-pnpmfile`
+#   with the pnpm the lockfile's nearest `packageManager` pins, else the
+#   one this job installed) and verifies the result replays under
 #   `npm ci --ignore-scripts` or
-#   `pnpm install --frozen-lockfile --ignore-scripts`. If a regen
-#   succeeds, this workflow commits the lockfile(s) and force-pushes with
-#   --force-with-lease; the push re-runs the install gate (and any build
-#   gate) on the corrected commit, and THAT re-run is the verification --
-#   a bad regen stays red rather than merging. If the gate-red is
-#   anything other than a fixable lockfile-only desync (an unsatisfiable
-#   manifest, a pip pin conflict), the script leaves the PR for a human.
+#   `pnpm install --frozen-lockfile --ignore-scripts --ignore-pnpmfile`.
+#   If a regen succeeds, this workflow commits the lockfile(s) and
+#   force-pushes with --force-with-lease; the push re-runs the install
+#   gate (and any build gate) on the corrected commit, and THAT re-run is
+#   the verification -- a bad regen stays red rather than merging. If the
+#   gate-red is anything other than a fixable lockfile-only desync (an
+#   unsatisfiable manifest, a pip pin conflict), the script leaves the PR
+#   for a human.
 #
 #   This pass is EXEMPT from the Dependabot-author exclusion above: it
 #   acts on ANY author INCLUDING Dependabot, because Dependabot caused
@@ -266,9 +268,10 @@ on:
 #     CodeArtifact while their environment holds no other credential.
 #   - The CHECKOUT CREDENTIAL. The App token actions/checkout persists in
 #     .git/config stays readable to the regen process. That exposure
-#     predates the CodeArtifact step and is unchanged by it, and every
-#     regen and replay runs with --ignore-scripts, so no package script
-#     runs to read it.
+#     predates the CodeArtifact step and is unchanged by it. Every regen
+#     and replay runs with --ignore-scripts, and every pnpm install with
+#     --ignore-pnpmfile, so neither a package script nor a PR head's
+#     .pnpmfile.cjs runs to read it or the CodeArtifact token.
 #
 # Auth: this workflow MUST run as the GitHub App "__APP_NAME__", not as
 # the default GITHUB_TOKEN. A push made with GITHUB_TOKEN does NOT
@@ -404,12 +407,28 @@ jobs:
           git config user.name "__BOT_SLUG__"
           git config user.email "__BOT_SLUG__@users.noreply.github.com"
 
+      # Arms the Node version read, `Set up Node` and the CodeArtifact
+      # step. Reads the default-branch checkout, before any pass checks
+      # out a PR head.
+      - name: Detect a tracked Node lockfile
+        id: node-lockfile
+        run: |
+          set -euo pipefail
+          if [ -n "$(git ls-files '*package-lock.json' '*pnpm-lock.yaml' '*yarn.lock')" ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=false" >> "$GITHUB_OUTPUT"
+          fi
+
       # The Node version `Set up Node` installs, read with the install
       # gate's detection text. Read here, from the default-branch
       # checkout, before any pass checks out a PR head, so no PR chooses
-      # the Node this App-token job runs.
+      # the Node this App-token job runs. Guarded as `Set up Node` is, so
+      # a Node version file never fails or changes the job of a repo whose
+      # default branch tracks no Node lockfile.
       - name: Detect the Node version
         id: node-version
+        if: ${{ steps.node-lockfile.outputs.present == 'true' }}
         run: |
           set -euo pipefail
           node_version=""
@@ -580,8 +599,10 @@ jobs:
       # job's own `Set up Node` does, so the regen replays the lockfile
       # under the Node the gate will use after the force-push, unless the
       # PR itself changes the repo's Node version: the gate reads the PR
-      # head, this job the default branch.
+      # head, this job the default branch. Skipped where the default
+      # branch tracks no Node lockfile.
       - name: Set up Node
+        if: ${{ steps.node-lockfile.outputs.present == 'true' }}
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ steps.node-version.outputs.version }}
@@ -590,15 +611,15 @@ jobs:
           # finds no lockfile, and adds a cache restore to this App-token job.
           package-manager-cache: false
 
-      # `Set up pnpm` takes no `version` input and fails where the root
-      # package.json's `packageManager` names no pnpm version, which would
-      # end every pass of this job. It therefore runs only where the
-      # default-branch checkout tracks a pnpm lockfile, discovered with
-      # the regen script's exclusions, AND that field pins pnpm. Without
-      # the pin the regen script leaves each pnpm lockfile for a human,
-      # naming it. A missing or unparsable root package.json pins nothing,
-      # and so does a packageManager value that is not ASCII text, as
-      # every pnpm@<version> pin is.
+      # Where the default-branch checkout tracks a pnpm lockfile,
+      # discovered with the regen script's exclusions, `pnpm` arms
+      # `Set up pnpm` when the root package.json's `packageManager` pins
+      # pnpm, and `pnpm_latest` arms `Set up the latest pnpm` when it pins
+      # none. `Set up pnpm` takes no `version` input and fails where that
+      # field names no pnpm version, which would end every pass of this
+      # job. A missing or unparsable root package.json pins nothing, and
+      # so does a packageManager value that is not ASCII text, as every
+      # pnpm@<version> pin is.
       - name: Detect a pinned pnpm
         id: pnpm-present
         run: |
@@ -616,37 +637,40 @@ jobs:
           print(pm)
           ')"
           pnpm=false
+          pnpm_latest=false
           if [ -n "${tracked}" ]; then
             case "${root_pm}" in
               pnpm@*) pnpm=true ;;
-              *) echo "A pnpm lockfile is tracked, but the root package.json's packageManager pins no pnpm version; not installing pnpm." ;;
+              *)
+                pnpm_latest=true
+                echo "A pnpm lockfile is tracked, but the root package.json's packageManager pins no pnpm version; installing the latest pnpm."
+                ;;
             esac
           fi
-          echo "pnpm=${pnpm}" >> "$GITHUB_OUTPUT"
+          {
+            echo "pnpm=${pnpm}"
+            echo "pnpm_latest=${pnpm_latest}"
+          } >> "$GITHUB_OUTPUT"
 
       # The pnpm the lockfile-regen pass replays and regenerates with, at
       # the version the root package.json's `packageManager` pins. The
-      # regen script leaves any lockfile whose nearest `packageManager`
-      # pins a different version for a human.
+      # regen script installs the pinned pnpm for any lockfile whose
+      # nearest `packageManager` pins a different version.
       - name: Set up pnpm
         if: ${{ steps.pnpm-present.outputs.pnpm == 'true' }}
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
-      # Arms the CodeArtifact step below. Reads the default-branch
-      # checkout, before any pass checks out a PR head.
-      - name: Detect a tracked Node lockfile
-        id: node-lockfile
-        run: |
-          set -euo pipefail
-          if [ -n "$(git ls-files '*package-lock.json' '*pnpm-lock.yaml' '*yarn.lock')" ]; then
-            echo "present=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "present=false" >> "$GITHUB_OUTPUT"
-          fi
+      # Where a pnpm lockfile is tracked and the root pins no pnpm, the
+      # regen still has a pnpm to run.
+      - name: Set up the latest pnpm
+        if: ${{ steps.pnpm-present.outputs.pnpm_latest == 'true' }}
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: latest
 
       # The lockfile-regen pass's credential for a CodeArtifact-backed
       # registry; no-ops where `CODEARTIFACT_ROLE` is unset. Runs after
-      # `Set up pnpm`, so that action's bootstrap install never resolves
+      # both pnpm setups, so their bootstrap installs never resolve
       # through the registry this step configures, and with the
       # default-branch checkout in place, so the action is the default
       # branch's copy and never a PR head's. The regen step starts its
@@ -1020,7 +1044,7 @@ jobs:
             #        the desync signature, its regen failed or left the
             #        replay red, no pnpm is installed, its nearest
             #        `packageManager` cannot be read or pins a pnpm version
-            #        that is not the installed one, or its directory tracks
+            #        the script cannot install, or its directory tracks
             #        both package-lock.json and pnpm-lock.yaml; leave for
             #        a human.
             #   3 -- nothing to do (no desync); leave alone.
@@ -1064,7 +1088,7 @@ jobs:
               fi
               if grep -qE '(^|/)pnpm-lock\.yaml$' <<< "$(printf '%s\n' "${REGEN_FILES[@]}")"; then
                 REGEN_PMS="${REGEN_PMS:+$REGEN_PMS and }pnpm"
-                REGEN_CMDS="${REGEN_CMDS:+$REGEN_CMDS and }pnpm install --lockfile-only --ignore-scripts"
+                REGEN_CMDS="${REGEN_CMDS:+$REGEN_CMDS and }pnpm install --lockfile-only --ignore-scripts --ignore-pnpmfile"
               fi
               REGEN_NOUN="lockfile"
               if [ "$REGEN_PMS" = "npm and pnpm" ]; then

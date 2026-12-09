@@ -89,9 +89,10 @@
 # `if: matrix.pm != 'pip'`. There is no `matrix.pm` in a single job, so
 # those guards are now STEP-LEVEL conditions computed by the detect
 # step: `node` is true when any of npm/pnpm/yarn is present, `pnpm` when
-# pnpm is and the root package.json's `packageManager` pins it, `pip`
-# when pip is. This is load-bearing, not tidiness — see the CodeArtifact
-# note below.
+# pnpm is and the root package.json's `packageManager` pins it,
+# `pnpm_latest` when pnpm is and that field pins none, `yarn` when yarn
+# is, `pip` when pip is. This is load-bearing, not tidiness — see the
+# CodeArtifact note below.
 #
 # It is also the whole reason detection is its own STEP here while the
 # sibling dependency-pinned-gate keeps its `--present` call inline at the
@@ -133,6 +134,8 @@
 #     lockfile entry): npm `--ignore-scripts`, pnpm `--ignore-scripts`,
 #     yarn `--ignore-scripts` (v1) / `--mode=skip-build` (Berry). The
 #     integrity check never needs scripts to run, so none are allowed.
+#     pnpm also runs with `--ignore-pnpmfile`, so a PR head's
+#     `.pnpmfile.cjs` never runs.
 #
 # Placeholders:
 #   __DEFAULT_BRANCH__   Default branch of the target repo. The gate
@@ -217,12 +220,15 @@ jobs:
           echo "Present package managers: ${present}"
 
           # `node` arms `Detect the Node version`, `Set up Node` AND the
-          # CodeArtifact auth step;
-          # `pnpm` arms `Set up pnpm`; `pip` arms `Set up Python`.
+          # CodeArtifact auth step; `pnpm` arms `Set up pnpm`;
+          # `pnpm_latest` arms `Set up the latest pnpm`; `yarn` arms
+          # `Set up Corepack`; `pip` arms `Set up Python`.
           # Computed here rather than in the steps' own `if:` expressions
           # because only a shell can split the array.
           node=false
           pnpm=false
+          pnpm_latest=false
+          yarn=false
           pip=false
           if [ -n "${csv}" ]; then
             IFS=',' read -r -a pms <<< "${csv}"
@@ -235,13 +241,16 @@ jobs:
               if [ "${pm}" = "pnpm" ]; then
                 pnpm=true
               fi
+              if [ "${pm}" = "yarn" ]; then
+                yarn=true
+              fi
             done
           fi
 
           # `Set up pnpm` fails where the root package.json's
           # `packageManager` pins no pnpm version, which would redden this
           # required check on every PR. Without a root pin it is skipped,
-          # and the gate script fails each pnpm manifest by name instead.
+          # and `Set up the latest pnpm` installs the latest pnpm instead.
           # A root package.json that cannot be read or parsed pins
           # nothing, and so does a packageManager value that is not ASCII
           # text, as every pnpm@<version> pin is.
@@ -260,7 +269,8 @@ jobs:
               pnpm@*) ;;
               *)
                 pnpm=false
-                echo "pnpm is present, but the root package.json's packageManager pins no pnpm version; not installing pnpm."
+                pnpm_latest=true
+                echo "pnpm is present, but the root package.json's packageManager pins no pnpm version; installing the latest pnpm."
                 ;;
             esac
           fi
@@ -269,6 +279,8 @@ jobs:
             echo "pm_csv=${csv}"
             echo "node=${node}"
             echo "pnpm=${pnpm}"
+            echo "pnpm_latest=${pnpm_latest}"
+            echo "yarn=${yarn}"
             echo "pip=${pip}"
           } >> "${GITHUB_OUTPUT}"
 
@@ -457,12 +469,36 @@ jobs:
       # package.json's `packageManager` pins, so the detect step arms it
       # only where that field pins pnpm. The gate script then fails any
       # pnpm manifest whose nearest `packageManager` pins a different
-      # version, or that has no pnpm to run at all. Runs BEFORE the
-      # CodeArtifact auth step, so the action's own bootstrap install
-      # resolves pnpm from the public registry rather than the repo's.
+      # version, or that has no pnpm to run at all. Both pnpm setups run
+      # BEFORE the CodeArtifact auth step, so the action's own bootstrap
+      # install resolves pnpm from the public registry rather than the
+      # repo's.
       - name: Set up pnpm
         if: ${{ steps.detect.outputs.pnpm == 'true' }}
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      # Where pnpm is present and the root package.json pins none, the
+      # gate still has a pnpm to run.
+      - name: Set up the latest pnpm
+        if: ${{ steps.detect.outputs.pnpm_latest == 'true' }}
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: latest
+
+      # The gate script's yarn mode runs `corepack enable` before every
+      # yarn install, and Node 25 and later ship without Corepack. Where
+      # the Node `Set up Node` installed has none, this installs it with
+      # that Node's npm, before the CodeArtifact auth step configures
+      # npm's registry.
+      - name: Set up Corepack
+        if: ${{ steps.detect.outputs.yarn == 'true' }}
+        run: |
+          set -euo pipefail
+          if ! command -v corepack > /dev/null; then
+            echo "Node $(node --version) ships no Corepack; installing it."
+            npm install --global corepack --ignore-scripts
+          fi
+          echo "Corepack $(corepack --version)"
 
       - name: Set up Python
         if: ${{ steps.detect.outputs.pip == 'true' }}
