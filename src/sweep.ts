@@ -3,10 +3,11 @@
  * merge pass that makes fan-out runs unattended end to end (issue #24).
  *
  * Reads the org custom properties that drive the sweep, applies the
- * precedence table + version-skip to every repo, converges each due
- * repo, and re-stamps the converged repos with the current release
- * version and the org config file's hash, so a change to either makes
- * every managed repo due again. `runSweep`'s `converge` step is an injectable callback — the
+ * precedence table + version and config-hash skip to every repo,
+ * converges each due repo, and re-stamps the converged repos with the
+ * current release version and the org config file's hash, so a newer
+ * release or a changed config file makes every managed repo due again.
+ * `runSweep`'s `converge` step is an injectable callback — the
  * function itself stays convergence-agnostic and tests supply their own
  * stub. `runSweepFromEnv` wires in the real converge step (issue #14,
  * `convergeRepoFiles` in `./converge/writer.js`), which renders this
@@ -14,7 +15,7 @@
  * (issue #15), CodeQL default-setup, and the `protect-main` ruleset
  * (issue #16) all wire in the same way.
  *
- * Independent of the version-skip decision, every *managed* repo also
+ * Independent of the skip decision, every *managed* repo also
  * gets a merge pass: list the converger App's own open PRs on that
  * repo and merge whichever are green. A repo can have an unmerged
  * converger PR sitting open regardless of whether it's due for a new
@@ -39,7 +40,7 @@
  * The GHAS / merge-button settings convergence step (issue #15) is
  * pure API mutations (no files, no PR) and runs alongside the file
  * converge step, in the same `converge`-decision branch: both are
- * gated on the same version-skip decision, since both are things this
+ * gated on the same skip decision, since both are things this
  * release's convergence is responsible for landing. The CodeQL
  * default-setup convergence step (issue #16) is a third such
  * pure-API concern in that same branch. Its stale `/language:*`
@@ -283,7 +284,7 @@ export interface SweepReport {
    * Converger-authored PRs merged this tick (all required checks green,
    * mergeable, merge-commit issued — or, under `dryRun`, would have
    * been). Runs over every repo the properties API returned, independent
-   * of that repo's version-skip decision.
+   * of that repo's skip decision.
    */
   readonly merged: readonly MergeAttemptResult[];
   /**
@@ -924,7 +925,7 @@ export async function runSweep(
       throw new Error("appSlug is required when mergeClient is supplied");
     }
     // The merge pass runs over every *managed* repo, independent of
-    // that repo's version-skip decision — a stamped repo can still
+    // that repo's skip decision — a stamped repo can still
     // have an unmerged converger PR sitting open. Unmanaged repos are
     // excluded from the iteration itself (not just filtered out by
     // author match), so an unmanaged repo is never probed at all.
@@ -1153,8 +1154,9 @@ export async function runSweep(
  *   `./config/org-config.js`), the source of every per-org value. Its
  *   hash is part of each converged repo's stamp. Unset or empty — the
  *   shape an unset Actions expression renders as — means every value
- *   takes its baked default and the stamp is the bare version. Set but missing, unreadable, or malformed
- *   is a hard error before the first API call.
+ *   takes its baked default and the stamp is the bare version. Set but
+ *   missing, unreadable, or malformed is a hard error before the first
+ *   API call.
  * - `GH_REPO_CONFIG_SWEEPER_REPO` — the sweeper repo (`owner/repo`) this
  *   sweep runs from, as the invoking workflow states it. Absent or empty
  *   means no repo is the sweeper this tick; malformed is a hard error.

@@ -20,7 +20,7 @@ import { isBehind } from "../version-compare.js";
  * ended up doing after an attempted convergence didn't succeed.
  *
  * {@link decideRepo} only ever returns the first three — `failed` is not
- * a selection/version-skip verdict, it is a post-hoc outcome the sweep
+ * a selection or skip verdict, it is a post-hoc outcome the sweep
  * itself assigns in {@link SweepRepoResult} when a `converge` decision's
  * convergence step throws. It is part of this shared union (rather than
  * a separate sweep-only type) so callers that switch over
@@ -35,7 +35,10 @@ export type RepoAction =
    * the current config hash, when there is one — no work.
    */
   | "skip-current"
-  /** Managed, and behind or stamped with another config — converge and re-stamp. */
+  /**
+   * Managed, and either behind or not stamped with the current config
+   * hash, when there is one — converge and re-stamp.
+   */
   | "converge"
   /**
    * Managed and due, convergence was attempted, and it threw. Distinct
@@ -49,7 +52,7 @@ export type RepoAction =
 export interface RepoProperties {
   /** `gh-repo-config-mode` — per-repo `opt-in`/`opt-out`/unset. */
   readonly mode: string | undefined | null;
-  /** `gh-repo-config-version` — the applied-release stamp. */
+  /** `gh-repo-config-version` — the stamp, as {@link formatStamp} writes it. */
   readonly version: string | undefined | null;
 }
 
@@ -66,6 +69,10 @@ export interface RepoDecision {
  * with no org config file. The hash sits in semver build metadata, which
  * the version comparison ignores, so a converger that knows nothing of
  * it still reads the stamp's version.
+ *
+ * @param configHash 8 lowercase hex digits, as `OrgConfig.configHash`
+ *   holds. {@link decideRepo} reads no other shape back out of a stamp, so
+ *   a repo stamped with one would be converged on every sweep.
  */
 export function formatStamp(version: string, configHash?: string): string {
   return configHash === undefined ? version : `${version}+cfg.${configHash}`;
