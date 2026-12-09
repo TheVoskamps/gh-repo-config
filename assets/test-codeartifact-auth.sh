@@ -379,8 +379,9 @@ expect_match "k: bad role arn" "$PARSE_LOG" "is not an IAM role ARN"
 
 # ---------------------------------------------------------------
 # (l) A glob metacharacter is word-split, never pathname-expanded, so
-#     the reported field count describes the operator's value and not
-#     the contents of whatever directory the step happened to run in.
+#     the fields checked and the value the error quotes are the
+#     operator's and not the contents of whatever directory the step
+#     happened to run in.
 # ---------------------------------------------------------------
 GLOB_DIR="$TMP/glob-dir"
 mkdir -p "$GLOB_DIR"
