@@ -20,10 +20,13 @@
 #     (i) non-CodeArtifact host            -- fail
 #     (j) endpoint with no path            -- fail
 #     (k) malformed role ARN               -- fail
-#     (l) value containing a glob          -- field count is the operator's,
+#     (l) value containing a glob          -- fields are the operator's,
 #                                             not the working directory's
 #     (r) third field, a valid npm scope   -- emitted as `scope`
 #     (s) third field, not an npm scope    -- fail, naming the value
+#     (v) two scopes                       -- fail: too many fields, not
+#                                             called a second endpoint
+#     (w) second endpoint as third field   -- fail: not an npm scope
 #   configure
 #     (m) happy path                       -- writes $RUNNER_TEMP/.npmrc, exports
 #                                             NPM_CONFIG_USERCONFIG + yarn env,
@@ -36,7 +39,8 @@
 #     (q) run twice                        -- idempotent, unrelated lines kept,
 #                                             ANOTHER registry's credential kept
 #     (t) with a scope                     -- @<scope>:registry= + auth line, no
-#                                             bare registry=, no yarn Berry
+#                                             bare registry=, no yarn Berry,
+#                                             and a warning annotation saying so
 #     (u) with a scope, run twice          -- same-scope and endpoint lines
 #                                             replaced, bare registry= and
 #                                             another scope's lines kept
@@ -306,10 +310,32 @@ expect_match "g: two lines" "$PARSE_LOG" "names 2 endpoints"
 # ---------------------------------------------------------------
 run_parse "$VALID_HOST/npm/releases/ $VALID_ARN $VALID_HOST/npm/candidates/ $VALID_ARN"
 expect_status "h: two pairs on one line" 1 "$PARSE_STATUS"
-expect_match "h: two pairs on one line" "$PARSE_LOG" "exactly one endpoint per repo"
+expect_match "h: two pairs on one line" "$PARSE_LOG" "too many fields"
 expect_match "h: two pairs on one line" "$PARSE_LOG" "<endpoint> <role-arn> [@<scope>]"
 expect_match "h: two pairs on one line" "$PARSE_LOG" \
   "'$VALID_HOST/npm/releases/ $VALID_ARN $VALID_HOST/npm/candidates/ $VALID_ARN'"
+
+# ---------------------------------------------------------------
+# (v) Two scopes on one line -> too many fields, and not reported as a
+#     second endpoint
+# ---------------------------------------------------------------
+run_parse "$VALID_HOST/npm/releases/ $VALID_ARN @a @b"
+expect_status "v: two scopes" 1 "$PARSE_STATUS"
+expect_match "v: two scopes" "$PARSE_LOG" "too many fields"
+expect_match "v: two scopes" "$PARSE_LOG" "at most one scope"
+case "$PARSE_LOG" in
+  *"endpoint/role pair"* | *"second endpoint"*) bad "v: two scopes" "reported as a second endpoint: $PARSE_LOG" ;;
+  *) ok "v: two scopes: not reported as a second endpoint" ;;
+esac
+
+# ---------------------------------------------------------------
+# (w) A second endpoint as the third field -> the third field may only
+#     be an npm scope
+# ---------------------------------------------------------------
+run_parse "$VALID_HOST/npm/releases/ $VALID_ARN $VALID_HOST/npm/candidates/"
+expect_status "w: endpoint as third field" 1 "$PARSE_STATUS"
+expect_match "w: endpoint as third field" "$PARSE_LOG" "is not an npm scope"
+expect_match "w: endpoint as third field" "$PARSE_LOG" "exactly one endpoint per repo"
 
 # ---------------------------------------------------------------
 # (r) A third field that is a valid npm scope
@@ -366,7 +392,8 @@ touch "$GLOB_DIR/one" "$GLOB_DIR/two" "$GLOB_DIR/three"
 GLOB_STATUS=$?
 GLOB_LOG="$(cat "$TMP/glob.log")"
 expect_status "l: glob value" 1 "$GLOB_STATUS"
-expect_match "l: glob value" "$GLOB_LOG" "has 1 field(s)"
+expect_match "l: glob value" "$GLOB_LOG" "too few fields"
+expect_match "l: glob value" "$GLOB_LOG" "'*'"
 
 # ---------------------------------------------------------------
 # (m) configure: happy path -- job-scoped file, exported env, and an
@@ -540,7 +567,7 @@ if grep -q '^YARN_NPM_' "$CONF_ENV_FILE"; then
 else
   ok "t: scoped: no YARN_NPM_* variable exported"
 fi
-expect_match "t: scoped" "$CONF_LOG" "Did not configure yarn Berry"
+expect_match "t: scoped" "$CONF_LOG" "::warning title=codeartifact-auth::Did not configure yarn Berry"
 expect_match "t: scoped" "$CONF_LOG" "npmScopes setting, an object that YARN_* environment variables cannot express"
 expect_clean_tree "t: scoped" "$REPO_T"
 

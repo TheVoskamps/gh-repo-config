@@ -186,26 +186,26 @@ CODEARTIFACT_ROLE at the repository level to override the organization value."
 
   # Exactly one line: split it on whitespace. Anything other than an
   # <endpoint> <role-arn> pair, optionally followed by an npm @<scope>, is
-  # malformed -- in particular, a second pair crammed onto the same line
-  # is the same "more than one endpoint" error as a second line.
+  # malformed. The errors name the expected shape rather than a field
+  # count or a guess at what the extra fields were meant to be: a
+  # surplus field may be a second scope as easily as a second endpoint.
   #
   # `set -f` disables pathname expansion for the duration of the split:
   # word splitting is wanted, globbing is NOT. Without it a value
   # containing a glob metacharacter (a bare `*` is the degenerate case)
-  # would be expanded against the current directory, so the reported
-  # field count and error message would describe the runner's filesystem
+  # would be expanded against the current directory, so the fields
+  # checked and the error message would describe the runner's filesystem
   # rather than what the operator typed.
   set -f
   # shellcheck disable=SC2086
   set -- $trimmed
   set +f
   if [ "$#" -gt 3 ]; then
-    fatal "CODEARTIFACT_ROLE line has $# whitespace-separated fields; expected
-<endpoint> <role-arn> [@<scope>]: '$trimmed'. A second endpoint/role pair is not a
-supported configuration -- exactly one endpoint per repo."
+    fatal "CODEARTIFACT_ROLE has too many fields; expected '<endpoint> <role-arn> [@<scope>]',
+one endpoint and at most one scope: '$trimmed'"
   fi
   if [ "$#" -lt 2 ]; then
-    fatal "CODEARTIFACT_ROLE must be '<endpoint> <role-arn> [@<scope>]' but has $# field(s): '$trimmed'"
+    fatal "CODEARTIFACT_ROLE has too few fields; expected '<endpoint> <role-arn> [@<scope>]': '$trimmed'"
   fi
 
   endpoint="$1"
@@ -213,7 +213,9 @@ supported configuration -- exactly one endpoint per repo."
   scope="${3:-}"
 
   if [ -n "$scope" ] && [[ ! "$scope" =~ ^@[a-z0-9][a-z0-9._-]*$ ]]; then
-    fatal "'$scope' is not an npm scope (expected @<scope>, matching ^@[a-z0-9][a-z0-9._-]*\$)"
+    fatal "'$scope' is not an npm scope (expected @<scope>, matching ^@[a-z0-9][a-z0-9._-]*\$).
+The only field allowed after '<endpoint> <role-arn>' is one npm scope; a second
+endpoint is not supported -- exactly one endpoint per repo."
   fi
 
   # The scheme is optional -- accept the form `aws codeartifact login`
@@ -388,8 +390,8 @@ npm credential into. This script must run as a GitHub Actions step."
     fatal "RUNNER_TEMP ('$RUNNER_TEMP') is not a directory."
   fi
   if [ -z "${GITHUB_ENV:-}" ]; then
-    fatal "GITHUB_ENV is not set; cannot export the npm, pnpm, and yarn Berry
-configuration to the steps that install."
+    fatal "GITHUB_ENV is not set; cannot export NPM_CONFIG_USERCONFIG, or without
+a scope the yarn Berry variables, to the steps that install."
   fi
 
   # The token is DOMAIN-scoped -- it takes no --repository argument -- so
@@ -413,9 +415,13 @@ configuration to the steps that install."
   echo "::add-mask::$token"
 
   write_npmrc "$host" "$path" "$registry" "$token" "$scope"
+  # A warning annotation rather than a failure: the action cannot tell
+  # whether the repo uses yarn Berry at all, but where it does, a yarn
+  # Berry install of a $scope package gets no CodeArtifact credential, and
+  # the annotation puts the cause beside the install's failure. A
+  # workflow command is one line.
   if [ -n "$scope" ]; then
-    echo "Did not configure yarn Berry: routing only $scope to CodeArtifact needs its"
-    echo "npmScopes setting, an object that YARN_* environment variables cannot express."
+    echo "::warning title=codeartifact-auth::Did not configure yarn Berry: routing only $scope to CodeArtifact needs its npmScopes setting, an object that YARN_* environment variables cannot express, so a yarn Berry install of a $scope package gets no CodeArtifact credential."
   else
     write_yarn_env "$registry" "$token"
   fi

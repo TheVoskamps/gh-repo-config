@@ -260,9 +260,8 @@ jobs:
       # action configures npm, pnpm, and, when `CODEARTIFACT_ROLE` names
       # no scope, yarn Berry, none of which pip reads, and an unguarded
       # run would perform a real `AssumeRoleWithWebIdentity` on a repo
-      # with no role for it. Must
-      # run BEFORE the install loop below, which is what consumes the
-      # credential it writes.
+      # with no role for it. Must run BEFORE the install loop below,
+      # which is what consumes the credential it writes.
       - name: Authenticate against CodeArtifact
         if: ${{ steps.detect.outputs.node == 'true' }}
         uses: ./.github/actions/codeartifact-auth
