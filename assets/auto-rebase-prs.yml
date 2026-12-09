@@ -751,7 +751,10 @@ jobs:
               # npm-only or pnpm-only repo lacks one lockfile name.
               mapfile -t REGEN_FILES < <(git diff --name-only \
                 | grep -E '(^|/)(package-lock\.json|pnpm-lock\.yaml|package\.json)$' || true)
-              # Name each package manager whose lockfile changed.
+              # Name each package manager whose lockfile changed. `grep -q`
+              # reads a here-string, not a pipe: it exits on its match, a
+              # `printf` still writing into a pipe then dies of SIGPIPE, and
+              # `pipefail` turns the match into a miss.
               REGEN_PMS=""
               REGEN_CMDS=""
               if grep -qE '(^|/)package-lock\.json$' <<< "$(printf '%s\n' "${REGEN_FILES[@]}")"; then
@@ -1114,6 +1117,9 @@ jobs:
             # integration_id must equal the required integration_id, unless
             # the required check left it unpinned (empty), in which case any
             # integration -- including a StatusContext -- may satisfy it.
+            # `grep -q` reads a here-string, not a pipe: under `pipefail`, a
+            # writer killed by SIGPIPE when `grep` exits on its match would
+            # report a green check as missing.
             MISSING=""
             while IFS=$'\t' read -r req_ctx req_int; do
               [ -n "$req_ctx" ] || continue
