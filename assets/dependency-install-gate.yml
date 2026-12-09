@@ -304,7 +304,10 @@ jobs:
           # - .tool-versions only when setup-node reads its value from a line,
           #   and that line is a `node` or `nodejs` line.
           # - .nvmrc and .node-version unless the line setup-node reads the
-          #   value from, or the whole text it falls back to, starts with `#`.
+          #   value from, or the whole text it falls back to, starts with `#`
+          #   once trimmed, in whichever file `volta.extends` takes the read
+          #   to. That line is the one the value itself is on, since the
+          #   whitespace after a `node` or `nodejs` prefix can span line ends.
           #
           # setup-node reads every file the same way, whatever its name, from its
           # text decoded as UTF-8 with U+FFFD for each invalid byte sequence:
@@ -793,9 +796,12 @@ jobs:
 
 
           def from_manifest(path, manifest, hops):
+              # value_of for a file read as a package.json. Only a read that
+              # goes on through `volta.extends` reads a line, and its `node`
+              # or `nodejs` prefix is not taken as one this file carries.
               volta = get(manifest, "volta")
               if truthy(get(volta, "node")):
-                  return volta["node"]
+                  return volta["node"], None, False
               runtime = get(get(manifest, "devEngines"), "runtime")
               if truthy(runtime):
                   for entry in runtime if isinstance(runtime, list) else [runtime]:
@@ -803,23 +809,26 @@ jobs:
                       if entry is None or not (name is None or isinstance(name, str)):
                           raise Throws(path)
                       if name is not None and name.lower() == "node" and truthy(get(entry, "version")):
-                          return entry["version"]
+                          return entry["version"], None, False
               engines = get(manifest, "engines")
               if truthy(get(engines, "node")):
-                  return engines["node"]
+                  return engines["node"], None, False
               if truthy(get(volta, "extends")):
                   if not isinstance(volta["extends"], str):
                       raise Throws(path)
                   if hops == HOPS:
                       raise Skip(path)
-                  return value_of(extended(path, volta["extends"]), hops + 1)[0]
-              return None
+                  value, line, _ = value_of(extended(path, volta["extends"]), hops + 1)
+                  return value, line, False
+              return None, None, False
 
 
           def value_of(path, hops=0):
               # The value getNodeVersionFromFile returns for path, the text of
-              # the line it read that value from or None when it read no line,
-              # and whether that line is a `node` or `nodejs` line.
+              # the line it read that value from, in the file it read it from,
+              # or None when it read no line, and whether it read the value
+              # after a `node` or `nodejs` prefix. A match whose prefix spans
+              # line ends is cut to the line the value is on.
               contents = read(path)
               try:
                   manifest = parse_json(contents)
@@ -827,7 +836,7 @@ jobs:
                   manifest = None
               if isinstance(manifest, (dict, list)):
                   try:
-                      return from_manifest(path, manifest, hops), None, False
+                      return from_manifest(path, manifest, hops)
                   except Throws:
                       pass
               try:
@@ -841,7 +850,8 @@ jobs:
                   return (node if isinstance(node, str) else None), None, False
               first = NODE_VERSION.search(contents)
               if first:
-                  return first.group(2), first.group(0), first.group(1) is not None
+                  line = re.split(f"[{EOL}]", first.group(0))[-1]
+                  return first.group(2), line, first.group(1) is not None
               return js_trim(contents), js_trim(contents), False
 
 
@@ -856,7 +866,7 @@ jobs:
               value, line, named = value_of(candidate)
               if candidate == ".tool-versions" and not named:
                   return None
-              if candidate in (".nvmrc", ".node-version") and line is not None and line.startswith("#"):
+              if candidate in (".nvmrc", ".node-version") and line is not None and js_trim(line).startswith("#"):
                   return None
               return value
 
