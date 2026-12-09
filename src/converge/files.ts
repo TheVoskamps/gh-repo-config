@@ -394,8 +394,7 @@ export function sweeperHumanApprovalPaths(
  * whether a fresh commit reset it there or it already held it, so
  * marking a PR ready before then would offer an unattended merge exactly
  * the anchor the org just switched off. A tick with no diff against the
- * default branch builds no such tree, and therefore leaves the draft
- * standing.
+ * default branch builds no such tree, and closes the PR instead.
  *
  * The consequence a human must know: on the sweeper repo under `auto`
  * or `off`, hand-drafting a converger PR does not hold it — the next

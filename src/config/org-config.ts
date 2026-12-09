@@ -100,8 +100,9 @@ export interface OrgConfig {
   readonly prAutomationIdentity?: PrAutomationIdentity;
   /**
    * The cron entries `auto-rebase-prs.yml`'s `schedule:` renders, in
-   * order, replacing the template's default entries. Each is checked for
-   * the five-field shape only, never for valid field values.
+   * order, replacing the template's default entries. Each is a cron
+   * expression GitHub Actions accepts, since one it rejects would disable
+   * the rendered workflow.
    */
   readonly autoRebaseSchedule?: readonly string[];
   /**
@@ -177,11 +178,32 @@ const IDENTITY_KEYS = [
 const VERSION_PIN_PATTERN = /^v\d+\.\d+\.\d+$/;
 
 /**
- * A cron entry's shape: five fields of printable ASCII characters
- * (`!`–`~`) joined by single spaces, with no leading or trailing
- * whitespace, no tab, and no control or non-ASCII character.
+ * The values one cron field takes: the numbers `min` through `max`, and
+ * the lowercase short names GitHub accepts in their place, the first of
+ * which stands for `min`.
  */
-const CRON_ENTRY_PATTERN = /^[!-~]+( [!-~]+){4}$/;
+interface CronField {
+  readonly min: number;
+  readonly max: number;
+  readonly names?: readonly string[];
+}
+
+/**
+ * The five fields of a cron entry, in order, as GitHub documents them for
+ * the `schedule` event. Day of the week stops at 6: GitHub rejects the 7
+ * that other crons read as Sunday.
+ */
+const CRON_FIELDS: readonly CronField[] = [
+  { min: 0, max: 59 },
+  { min: 0, max: 23 },
+  { min: 1, max: 31 },
+  {
+    min: 1,
+    max: 12,
+    names: ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"],
+  },
+  { min: 0, max: 6, names: ["sun", "mon", "tue", "wed", "thu", "fri", "sat"] },
+];
 
 /** `owner/repo`: exactly one slash, non-empty halves, no whitespace. */
 const SWEEPER_REPO_PATTERN = /^[^/\s]+\/[^/\s]+$/;
@@ -326,6 +348,49 @@ function requireIdentityString(raw: Record<string, unknown>, key: string): strin
   return value;
 }
 
+/** The number a cron value or short name stands for, or `NaN` when the field has no such value. */
+function cronValue(text: string, { min, max, names = [] }: CronField): number {
+  const named = names.indexOf(text.toLowerCase());
+  if (named !== -1) {
+    return min + named;
+  }
+  const value = /^\d+$/.test(text) ? Number(text) : NaN;
+  return value >= min && value <= max ? value : NaN;
+}
+
+/**
+ * Whether `item`, one member of a field's comma-separated list, is `*`, a
+ * value, or an ascending range, each with an optional `/step`. A step is
+ * any positive integer, even one past the field's maximum: GitHub runs a
+ * workflow whose minute field steps by 60 once an hour.
+ */
+function isCronItem(item: string, field: CronField): boolean {
+  const [, range, step] = /^([^/]+)(?:\/(\d+))?$/.exec(item) ?? [];
+  if (range === undefined || (step !== undefined && Number(step) === 0)) {
+    return false;
+  }
+  if (range === "*") {
+    return true;
+  }
+  const [first, last = first, ...rest] = range.split("-").map((text) => cronValue(text, field));
+  return rest.length === 0 && first <= last;
+}
+
+/**
+ * Whether GitHub Actions accepts `entry` as a `schedule` cron. One it
+ * rejects makes the whole workflow file invalid, its other triggers
+ * included, so a sweeper workflow carrying one could not run to converge
+ * the correction. A date that never occurs, such as February 31st, is
+ * accepted, as GitHub accepts it.
+ */
+function isGitHubCron(entry: string): boolean {
+  const fields = entry.split(" ");
+  return (
+    fields.length === CRON_FIELDS.length &&
+    CRON_FIELDS.every((field, i) => fields[i].split(",").every((item) => isCronItem(item, field)))
+  );
+}
+
 /**
  * Validate the cron list under `key`. Every schedule key parses through
  * here, so all of them accept and reject exactly the same entries.
@@ -337,9 +402,9 @@ function parseSchedule(key: "auto-rebase-schedule" | "sweep-schedule", raw: unkn
     );
   }
   for (const entry of raw) {
-    if (typeof entry !== "string" || !CRON_ENTRY_PATTERN.test(entry)) {
+    if (typeof entry !== "string" || !isGitHubCron(entry)) {
       throw new Error(
-        `org config "${key}": every entry must be five cron fields of printable ASCII separated by single spaces, got ${JSON.stringify(entry)}`,
+        `org config "${key}": every entry must be five cron fields GitHub Actions accepts, separated by single spaces, got ${JSON.stringify(entry)}`,
       );
     }
   }

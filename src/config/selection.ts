@@ -3,10 +3,11 @@
  * converger, purely from the org custom properties.
  *
  * Slice 2 of the org-wide repo-configuration fan-out (issue #13). This
- * module answers the managed-or-not question only; the separate
- * version-skip question ("is this managed repo already at the current
- * release?") lives in `../version-compare.ts` and is combined with this
- * in `../stamp/decide.ts`.
+ * module answers the managed-or-not question only; the separate skip
+ * question ("is this managed repo already at the current release and org
+ * config?") is answered in `../stamp/decide.ts`, which compares the
+ * stamp's config hash itself and its version through
+ * `../version-compare.ts`, and combines the answer with this one.
  *
  * Selection reads exactly one property, `gh-repo-config-mode` (issue
  * #68). Its per-repo value and its schema `default_value` speak the same

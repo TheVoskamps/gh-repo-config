@@ -16,6 +16,7 @@ function fakeClient({ repos }) {
     readDefaultMode: async () => ({ provenance: "set", raw: "opt-in" }),
     readPrivateCodeSecurityDefault: async () => ({ provenance: "set", raw: "leave-as-is" }),
     readAllRepoValues: async () => repos,
+    clearVersion: async () => {},
     stampVersion: async (names, version) => {
       stamped.push({ names: [...names], version });
     },

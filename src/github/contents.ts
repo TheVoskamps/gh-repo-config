@@ -29,6 +29,7 @@
  * - Create / update the work-branch ref:
  *   `POST /repos/{o}/{r}/git/refs`, `PATCH /repos/{o}/{r}/git/refs/{ref}`.
  * - List / create PRs: `GET|POST /repos/{o}/{r}/pulls`.
+ * - Close a PR: `PATCH /repos/{o}/{r}/pulls/{n}`.
  * - Single-file read by path, absent-tolerant (the community-file seed
  *   source in the org's `.github` repo, issue #90):
  *   `GET /repos/{o}/{r}/contents/{path}`.
@@ -119,6 +120,8 @@ interface RawPull {
   readonly node_id: string;
   readonly html_url: string;
   readonly draft?: boolean;
+  /** Present on a single-PR response only, never on a list entry. */
+  readonly merged?: boolean;
   readonly head: { readonly ref: string };
 }
 
@@ -140,6 +143,13 @@ export interface ContentsClientOptions {
 export interface PullRequestResult {
   readonly number: number;
   readonly url: string;
+  /**
+   * The commit holding this tick's files at the head of the PR's branch.
+   * The merge pass merges the PR at no other head, since the repo is
+   * stamped on that merge and another head can hold an earlier config's
+   * files.
+   */
+  readonly headSha: string;
   /** `true` when an existing open PR's branch was updated in place. */
   readonly updated: boolean;
   /**
@@ -396,8 +406,12 @@ export class ContentsClient {
    * Point the work branch at `commitSha`. Creates the ref when it does
    * not exist; otherwise force-updates it (the converger owns the
    * branch, and updating a stale prior-run branch is the intended
-   * "reset onto the current default head" behavior). The `exists` flag
-   * lets the caller skip a create-then-409 round-trip.
+   * "reset onto the current default head" behavior).
+   *
+   * @param exists `true` when the caller knows the branch exists, which
+   *   saves the create attempt. `false` claims nothing: a branch can
+   *   outlive its PR, and the create GitHub then refuses with a 422 falls
+   *   back to the force-update.
    */
   async setBranchRef(
     owner: string,
@@ -406,24 +420,26 @@ export class ContentsClient {
     commitSha: string,
     exists: boolean,
   ): Promise<void> {
-    if (exists) {
-      const res = await this.doFetch(
-        `${this.apiBase}/repos/${owner}/${repo}/git/refs/heads/${branch}`,
-        {
-          method: "PATCH",
-          headers: { ...this.headers(), "content-type": "application/json" },
-          body: JSON.stringify({ sha: commitSha, force: true }),
-        },
-      );
-      await this.json<unknown>(res, `Failed to update ref heads/${branch} for ${owner}/${repo}`);
-      return;
+    if (!exists) {
+      const res = await this.doFetch(`${this.apiBase}/repos/${owner}/${repo}/git/refs`, {
+        method: "POST",
+        headers: { ...this.headers(), "content-type": "application/json" },
+        body: JSON.stringify({ ref: `refs/heads/${branch}`, sha: commitSha }),
+      });
+      if (res.status !== 422) {
+        await this.json<unknown>(res, `Failed to create ref heads/${branch} for ${owner}/${repo}`);
+        return;
+      }
     }
-    const res = await this.doFetch(`${this.apiBase}/repos/${owner}/${repo}/git/refs`, {
-      method: "POST",
-      headers: { ...this.headers(), "content-type": "application/json" },
-      body: JSON.stringify({ ref: `refs/heads/${branch}`, sha: commitSha }),
-    });
-    await this.json<unknown>(res, `Failed to create ref heads/${branch} for ${owner}/${repo}`);
+    const res = await this.doFetch(
+      `${this.apiBase}/repos/${owner}/${repo}/git/refs/heads/${branch}`,
+      {
+        method: "PATCH",
+        headers: { ...this.headers(), "content-type": "application/json" },
+        body: JSON.stringify({ sha: commitSha, force: true }),
+      },
+    );
+    await this.json<unknown>(res, `Failed to update ref heads/${branch} for ${owner}/${repo}`);
   }
 
   /**
@@ -478,6 +494,26 @@ export class ContentsClient {
     });
     const created = await this.json<RawPull>(res, `Failed to create PR for ${owner}/${repo}`);
     return { number: created.number, url: created.html_url };
+  }
+
+  /**
+   * Close an open PR without merging it, leaving its branch in place.
+   *
+   * @throws when the PR turns out to be merged already, as GitHub's native
+   *   auto-merge can do at any moment: its files are then on the default
+   *   branch, so whatever the caller read there before is out of date.
+   */
+  async closePullRequest(owner: string, repo: string, number: number): Promise<void> {
+    const res = await this.doFetch(`${this.apiBase}/repos/${owner}/${repo}/pulls/${number}`, {
+      method: "PATCH",
+      headers: { ...this.headers(), "content-type": "application/json" },
+      body: JSON.stringify({ state: "closed" }),
+    });
+    const what = `Failed to close ${owner}/${repo}#${number}`;
+    const closed = await this.json<RawPull>(res, what);
+    if (closed.merged === true) {
+      throw new Error(`${what}: it merged first`);
+    }
   }
 
   /**

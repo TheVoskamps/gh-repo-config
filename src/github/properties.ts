@@ -26,7 +26,11 @@ export const PROPERTY_NAMES = {
    * unset repo falls back to.
    */
   mode: "gh-repo-config-mode",
-  /** Per-repo applied-release stamp. */
+  /**
+   * Per-repo stamp of the release and the org config hash last applied in
+   * full. Unset on a repo never converged, and while a converge of it is
+   * unfinished.
+   */
   version: "gh-repo-config-version",
   /**
    * Whether the sweep enables Code Security on a private repo, at both
@@ -280,15 +284,7 @@ export class OrgPropertiesClient {
     const stamped: string[] = [];
     for (let i = 0; i < repoNames.length; i += MAX_REPOS_PER_BATCH) {
       const chunk = repoNames.slice(i, i + MAX_REPOS_PER_BATCH);
-      const url = `${this.apiBase}/orgs/${this.org}/properties/values`;
-      const res = await this.doFetch(url, {
-        method: "PATCH",
-        headers: { ...this.headers(), "content-type": "application/json" },
-        body: JSON.stringify({
-          repository_names: chunk,
-          properties: [{ property_name: PROPERTY_NAMES.version, value: version }],
-        }),
-      });
+      const res = await this.patchVersion(chunk, version);
       if (!res.ok) {
         const notAttempted = repoNames.slice(i + chunk.length);
         throw new PartialStampError(
@@ -300,5 +296,34 @@ export class OrgPropertiesClient {
       }
       stamped.push(...chunk);
     }
+  }
+
+  /**
+   * Unset one repo's `gh-repo-config-version`, which makes the repo due on
+   * every sweep until {@link stampVersion} stamps it again. The sweep calls
+   * it before the first write of a converge, so a converge that does not
+   * finish cannot leave the repo holding an earlier config's stamp.
+   *
+   * @throws when the write fails; the old stamp may then still stand.
+   */
+  async clearVersion(repoName: string): Promise<void> {
+    const res = await this.patchVersion([repoName], null);
+    if (!res.ok) {
+      throw new Error(
+        `Failed to clear ${PROPERTY_NAMES.version} on ${repoName}: ${res.status} ${res.statusText}`,
+      );
+    }
+  }
+
+  /** Write one batch's `gh-repo-config-version`; the API reads `null` as unset. */
+  private patchVersion(repoNames: readonly string[], value: string | null): Promise<Response> {
+    return this.doFetch(`${this.apiBase}/orgs/${this.org}/properties/values`, {
+      method: "PATCH",
+      headers: { ...this.headers(), "content-type": "application/json" },
+      body: JSON.stringify({
+        repository_names: repoNames,
+        properties: [{ property_name: PROPERTY_NAMES.version, value }],
+      }),
+    });
   }
 }

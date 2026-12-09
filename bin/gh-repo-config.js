@@ -27,6 +27,7 @@
 //              sweep.
 import {
   CURRENT_VERSION,
+  describeConvergeResult,
   describeDefaultModeProvenanceFailure,
   describePrivateCodeSecurityProvenanceFailure,
   describeStaleConfigurations,
@@ -62,23 +63,7 @@ switch (command) {
           (report.dryRun ? " (dry-run, no stamps or merges written)" : ""),
       );
       for (const { repo, result } of report.convergeResults) {
-        if (result.noop) {
-          console.log(`  ${repo}: no diff, no PR`);
-        } else if (result.pullRequest) {
-          console.log(
-            `  ${repo}: PR #${result.pullRequest.number} ` +
-              `${
-                result.pullRequest.unchanged
-                  ? "unchanged"
-                  : result.pullRequest.updated
-                    ? "updated"
-                    : "opened"
-              } ` +
-              `(${result.pullRequest.url})`,
-          );
-        } else {
-          console.log(`  ${repo}: ${result.changed.length} file(s) would change (dry-run, no PR)`);
-        }
+        console.log(`  ${repo}: ${describeConvergeResult(result, report.dryRun)}`);
       }
       // GHAS / merge-button settings-convergence outcome (issue #15) —
       // changed vs. already-converged vs. skipped-or-failed-and-why, per

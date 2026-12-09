@@ -613,13 +613,14 @@ test("the sweeper workflow runs on a default-branch push of gh-repo-config.json,
   ]);
   assert.match(on, /^ {4}branches: \["\*\*"\]\n {4}paths: \[gh-repo-config\.json\]$/m);
 
-  // The job and the shared concurrency group admit the same runs.
+  // The shared concurrency group admits the runs the job does, less dry
+  // runs: one entering it would cancel a pending run that writes.
   const sweeps =
     "github.event_name != 'push' || github.ref_name == github.event.repository.default_branch";
   assert.ok(asset.includes(`\n  sweep:\n    if: ${sweeps}\n`));
   assert.ok(
     asset.includes(
-      `\n  group: \${{ (${sweeps}) && 'sweep' || format('sweep-skipped-{0}', github.run_id) }}\n`,
+      `\n  group: \${{ (${sweeps}) && !inputs.dry-run && 'sweep' || format('sweep-no-write-{0}', github.run_id) }}\n`,
     ),
   );
 });

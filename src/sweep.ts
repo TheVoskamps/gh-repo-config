@@ -7,6 +7,8 @@
  * converges each due repo, and re-stamps the converged repos with the
  * current release version and the org config file's hash, so a newer
  * release or a changed config file makes every managed repo due again.
+ * A due repo's old stamp is cleared before its first write, so a repo
+ * carries a stamp only while the converge that stamp names is complete.
  * `runSweep`'s `converge` step is an injectable callback — the
  * function itself stays convergence-agnostic and tests supply their own
  * stub. `runSweepFromEnv` wires in the real converge step (issue #14,
@@ -260,7 +262,8 @@ export interface SweepReport {
    */
   readonly stamped: readonly string[];
   /**
-   * Repos that did not end the sweep successfully: a converge step
+   * Repos that did not end the sweep successfully: the old stamp could
+   * not be cleared, so nothing was converged, a converge step
    * (file, GHAS, default-setup or ruleset) threw or returned a `failed`
    * outcome, the post-merge stale-configuration deletion threw,
    * convergence succeeded but the subsequent `stampVersion` batch write
@@ -293,7 +296,9 @@ export interface SweepReport {
    * (the escalation-to-human path), a required check is still pending
    * (not yet, retried next tick), the merge call itself was rejected
    * with a 405/409 between the read and the merge attempt (head moved /
-   * no-longer-mergeable — also retried next tick), or the PR is held for
+   * no-longer-mergeable — also retried next tick), the PR was listed at a
+   * head other than the commit this tick's converge left on its branch
+   * (also retried next tick), or the PR is held for
    * a person (issue #92's `awaiting-human` — it changes a reserved path
    * or it is a draft; a human resolves that one, except where the
    * reservation is withdrawn and the converge pass releases its own
@@ -346,12 +351,17 @@ function markFailed(results: SweepRepoResult[], repo: string, reason: string): v
 
 /**
  * One-line human-readable summary of a repo's {@link ConvergeResult}, for
- * the sweep's per-repo log line — e.g. "PR #12 opened", "PR #12 updated",
- * "PR #12 unchanged", or "no diff, no PR".
+ * the sweep's per-repo log line and the CLI's closing summary, so the two
+ * never word one outcome differently — e.g. "PR #12 opened", "PR #12
+ * updated", "PR #12 unchanged", "no diff, no PR", or "no diff, obsolete
+ * PR #12 closed".
  */
-function describeConvergeResult(result: ConvergeResult): string {
+export function describeConvergeResult(result: ConvergeResult, dryRun: boolean): string {
   if (result.noop) {
-    return "no diff, no PR";
+    const closed = result.closedPullRequest;
+    return closed === undefined
+      ? "no diff, no PR"
+      : `no diff, obsolete PR #${closed.number} ${dryRun ? "would be closed" : "closed"} (${closed.url})`;
   }
   const pr = result.pullRequest;
   if (!pr) {
@@ -560,9 +570,9 @@ export function describePrivateCodeSecurityProvenanceFailure(
 /** How to run the sweep. */
 export interface SweepOptions {
   /**
-   * When `true`, decide and log but do not stamp — used by
-   * `workflow_dispatch` runs that want to preview selection before
-   * giving the sweep teeth. Defaults to `false`.
+   * When `true`, decide and log but neither clear a stamp nor write one
+   * — used by `workflow_dispatch` runs that want to preview selection
+   * before giving the sweep teeth. Defaults to `false`.
    */
   readonly dryRun?: boolean;
   /**
@@ -801,6 +811,23 @@ export async function runSweep(
     }
 
     if (decision.action === "converge") {
+      // The old stamp goes before the first converge write, so a converge
+      // that stops short of stamping leaves the repo due whatever config
+      // the next sweep reads. Left in place, it would match again once a
+      // config edit is reverted, and the sweep would skip a repo holding
+      // some of the reverted config's files. A repo whose stamp cannot be
+      // cleared is therefore not converged at all.
+      if (repo.version !== undefined && !dryRun) {
+        try {
+          await client.clearVersion(repo.repo);
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          log(`  ${repo.repo}: stamp not cleared, not converging — ${msg}`);
+          markFailed(results, repo.repo, `stamp clear failed: ${msg}`);
+          continue;
+        }
+      }
+
       // File convergence and GHAS/merge-button settings convergence are
       // independent concerns, each in its own try/catch: a failure in
       // one must not swallow or skip the other, so both are always
@@ -818,7 +845,7 @@ export async function runSweep(
         if (convergeResult) {
           convergeResults.push({ repo: repo.repo, result: convergeResult });
           repoFileNoop = convergeResult.noop;
-          log(`  ${repo.repo}: ${describeConvergeResult(convergeResult)}`);
+          log(`  ${repo.repo}: ${describeConvergeResult(convergeResult, dryRun)}`);
         }
       } catch (err) {
         fileConvergeOk = false;
@@ -949,10 +976,28 @@ export async function runSweep(
         // usual. Empty on every repo but the sweeper, which is what
         // keeps the extra file-listing request off the common path.
         const humanApprovalPaths = sweeperHumanApprovalPaths(org, repo.repo, options);
+        const written = convergeResults.find((c) => c.repo === repo.repo)?.result;
         for (const pr of prs) {
-          const attempt = await mergeClient.evaluateAndMerge(org, repo.repo, pr, dryRun, {
-            humanApprovalPaths,
-          });
+          // Still listed when a dry run left it open, or when the list lags
+          // behind the close.
+          if (pr.number === written?.closedPullRequest?.number) continue;
+          // The list can also lag behind this tick's push to the branch and
+          // show the head it replaced, whose checks may be green. Merging
+          // that head would land an earlier config's files and stamp the
+          // repo with this one.
+          const headSha =
+            pr.number === written?.pullRequest?.number ? written.pullRequest.headSha : undefined;
+          const attempt: MergeAttemptResult =
+            headSha !== undefined && pr.headSha !== headSha
+              ? {
+                  pr,
+                  outcome: "awaiting-retry",
+                  checks: [],
+                  reason: `PR head is ${pr.headSha}, not this sweep's commit ${headSha} — retrying next tick`,
+                }
+              : await mergeClient.evaluateAndMerge(org, repo.repo, pr, dryRun, {
+                  humanApprovalPaths,
+                });
           log(`  ${repo.repo}#${pr.number}: ${attempt.outcome} — ${attempt.reason}`);
           if (attempt.outcome === "merged") {
             merged.push(attempt);

@@ -17,8 +17,8 @@ import {
 } from "../dist/index.js";
 
 // A minimal fake of OrgPropertiesClient — runSweep only calls
-// readDefaultMode, readPrivateCodeSecurityDefault, readAllRepoValues, and
-// stampVersion. `defaultMode` is the raw property value the org carries;
+// readDefaultMode, readPrivateCodeSecurityDefault, readAllRepoValues,
+// clearVersion, and stampVersion. `defaultMode` is the raw property value the org carries;
 // tests that care about provenance pass `defaultModeRead` instead, which
 // is the full discriminated union readDefaultMode returns.
 // `codeSecurityRead` is readPrivateCodeSecurityDefault's result.
@@ -30,6 +30,7 @@ function fakeClient({ defaultMode, defaultModeRead, codeSecurityRead, repos, sta
     readPrivateCodeSecurityDefault: async () =>
       codeSecurityRead ?? { provenance: "set", raw: "leave-as-is" },
     readAllRepoValues: async () => repos,
+    clearVersion: async () => {},
     stampVersion:
       stampVersionImpl ??
       (async (names, version) => {
@@ -452,7 +453,7 @@ test("runSweepFromEnv drives runSweep against the real CURRENT_VERSION", async (
           {
             number: 1,
             user: { login: "test-converger[bot]", type: "Bot" },
-            head: { sha: "prheadsha", ref: "gh-repo-config/converge" },
+            head: { sha: "newcommit", ref: "gh-repo-config/converge" },
             base: { ref: "main" },
           },
         ],
@@ -851,7 +852,7 @@ test("the PR-automation preflight runs and fails under dry run", async () => {
   assert.equal(calls.length, 1);
 });
 
-test("the merge pass runs over every managed repo independent of the version-skip decision", async () => {
+test("the merge pass runs over every managed repo independent of the skip decision", async () => {
   const client = fakeClient({
     defaultMode: "opt-out",
     repos: [

@@ -19,8 +19,10 @@
  *   checks and holds off the merge pass for nothing.
  * - **Whole-file compare.** A file differs when its content differs OR
  *   (for a script) its content matches but its mode is not `100755`.
- * - **No diff → no branch, no PR.** An already-converged repo is a
- *   complete no-op.
+ * - **No diff → no branch, no PR.** An already-converged repo gets no
+ *   commit, and an open PR left on the work branch is closed: it was
+ *   rendered from an earlier config or release, and merging it would undo
+ *   the state this tick found converged.
  * - **Seed-if-absent, never overwrite (issue #18).** A community/
  *   governance {@link DesiredFile} (one carrying `honoredLocations`) is
  *   written only when the target has no copy at its own path nor at any
@@ -72,8 +74,13 @@ export interface ConvergeResult {
    * differed (no branch, no PR) or under `dryRun`.
    */
   readonly pullRequest?: PullRequestResult;
-  /** `true` when nothing differed — a complete no-op. */
+  /** `true` when nothing differed, so there is no PR to wait on. */
   readonly noop: boolean;
+  /**
+   * The open PR a no-op closed as obsolete, or under `dryRun` would
+   * close. Absent when none was open, or when something differed.
+   */
+  readonly closedPullRequest?: { readonly number: number; readonly url: string };
 }
 
 /**
@@ -124,7 +131,9 @@ function hasOwnCopy(desired: DesiredFile, existingPaths: ReadonlySet<string>): b
  * Converge one repo's files. Reads the target's default branch and
  * current tree, compares against the desired file set, and (when
  * anything differs and not `dryRun`) commits the changed files onto
- * {@link CONVERGE_BRANCH} and opens/updates the PR.
+ * {@link CONVERGE_BRANCH} and opens/updates the PR. When nothing differs,
+ * it closes the PR an earlier tick left open on that branch, if any, and
+ * throws when that PR merged first.
  *
  * The commit's base is always the **current default-branch head**, so a
  * stale prior-run branch is reset onto the latest default head rather
@@ -154,6 +163,11 @@ export async function convergeRepoFiles(
   const communityFiles = options.communityFiles ?? (await readOrgCommunityFiles(client, owner));
   const desired = buildDesiredFiles(ctx, { ...options, communityFiles });
 
+  // The open PR is read before the default branch. GitHub's native
+  // auto-merge can merge it at any moment, and in the other order a merge
+  // between the two reads would leave no open PR to find and a tree read
+  // that predates the merge, so a no-op decided on files no longer there.
+  const existingPr = await client.findOpenPullRequest(owner, repo, CONVERGE_BRANCH);
   const baseSha = await client.getBranchHeadSha(owner, repo, defaultBranch);
   const existingTree = await client.readTree(owner, repo, baseSha);
   const existingPaths = new Set(existingTree.keys());
@@ -177,7 +191,17 @@ export async function convergeRepoFiles(
   }
 
   if (changed.length === 0) {
-    return { changed: [], noop: true };
+    if (existingPr === undefined) {
+      return { changed: [], noop: true };
+    }
+    if (!dryRun) {
+      await client.closePullRequest(owner, repo, existingPr.number);
+    }
+    return {
+      changed: [],
+      noop: true,
+      closedPullRequest: { number: existingPr.number, url: existingPr.url },
+    };
   }
 
   const changedPaths = changed.map((f) => f.path);
@@ -217,18 +241,16 @@ export async function convergeRepoFiles(
   // already open for that branch (in which case the branch update
   // already carries the new files into the existing PR). An open PR's
   // branch that already holds this tree on this base is left untouched.
-  const existingPr = await client.findOpenPullRequest(owner, repo, CONVERGE_BRANCH);
-  const unchanged =
-    existingPr !== undefined && (await branchHoldsTree(client, owner, repo, treeSha, baseSha));
+  const heldSha =
+    existingPr !== undefined
+      ? await branchHeadHoldingTree(client, owner, repo, treeSha, baseSha)
+      : undefined;
+  const unchanged = heldSha !== undefined;
+  const headSha =
+    heldSha ??
+    (await client.createCommit(owner, repo, commitMessage(changedPaths), treeSha, baseSha));
   if (!unchanged) {
-    const commitSha = await client.createCommit(
-      owner,
-      repo,
-      commitMessage(changedPaths),
-      treeSha,
-      baseSha,
-    );
-    await client.setBranchRef(owner, repo, CONVERGE_BRANCH, commitSha, existingPr !== undefined);
+    await client.setBranchRef(owner, repo, CONVERGE_BRANCH, headSha, existingPr !== undefined);
   }
 
   if (existingPr) {
@@ -251,6 +273,7 @@ export async function convergeRepoFiles(
       pullRequest: {
         number: existingPr.number,
         url: existingPr.url,
+        headSha,
         updated: !unchanged,
         unchanged,
         draft: (existingPr.draft || holdForHuman) && !releaseHold,
@@ -272,6 +295,7 @@ export async function convergeRepoFiles(
     changed: changedPaths,
     pullRequest: {
       ...created,
+      headSha,
       updated: false,
       unchanged: false,
       draft: holdForHuman,
@@ -281,21 +305,23 @@ export async function convergeRepoFiles(
 }
 
 /**
- * Decide whether {@link CONVERGE_BRANCH}'s head is already the commit
- * this tick would write: its tree is `treeSha` and its only parent is
- * `baseSha`. A default branch that moved since that commit fails the
- * parent test, so the branch is still reset onto the new head.
+ * {@link CONVERGE_BRANCH}'s head SHA when that head is already the commit
+ * this tick would write, else `undefined`: its tree is `treeSha` and its
+ * only parent is `baseSha`. A default branch that moved since that commit
+ * fails the parent test, so the branch is still reset onto the new head.
  */
-async function branchHoldsTree(
+async function branchHeadHoldingTree(
   client: ContentsClient,
   owner: string,
   repo: string,
   treeSha: string,
   baseSha: string,
-): Promise<boolean> {
+): Promise<string | undefined> {
   const headSha = await client.getBranchHeadSha(owner, repo, CONVERGE_BRANCH);
   const head = await client.getCommit(owner, repo, headSha);
-  return head.treeSha === treeSha && head.parentShas.length === 1 && head.parentShas[0] === baseSha;
+  const holds =
+    head.treeSha === treeSha && head.parentShas.length === 1 && head.parentShas[0] === baseSha;
+  return holds ? headSha : undefined;
 }
 
 /** The commit message for a converge commit, listing the changed paths. */

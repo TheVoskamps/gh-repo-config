@@ -121,8 +121,10 @@ export type MergeOutcome =
   /**
    * Checks were green and mergeable at read time, but the merge call
    * itself got a 405/409 (head moved past the evaluated SHA, or
-   * no-longer-mergeable) between the read and the merge attempt. Retry
-   * next tick, not a failure.
+   * no-longer-mergeable) between the read and the merge attempt, or the
+   * sweep found the PR listed at a head other than the commit its converge
+   * step left on the branch and did not evaluate it. Retry next tick, not
+   * a failure.
    */
   | "awaiting-retry";
 

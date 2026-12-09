@@ -194,6 +194,33 @@ test("stampVersion reports partial progress on a mid-batch failure", async () =>
   assert.equal(patchCount, 2); // third batch never attempted
 });
 
+test("clearVersion unsets one repo's stamp, and throws when the write fails", async () => {
+  const fetch = fakeFetch([{ match: "/properties/values", method: "PATCH", body: {} }]);
+  const client = new OrgPropertiesClient({ org: "Org", token: "t", fetch });
+  await client.clearVersion("r1");
+  assert.deepEqual(
+    fetch.calls.map((c) => JSON.parse(c.body)),
+    [
+      {
+        repository_names: ["r1"],
+        properties: [{ property_name: PROPERTY_NAMES.version, value: null }],
+      },
+    ],
+  );
+
+  const failing = new OrgPropertiesClient({
+    org: "Org",
+    token: "t",
+    fetch: fakeFetch([
+      { match: "/properties/values", method: "PATCH", status: 403, statusText: "Forbidden" },
+    ]),
+  });
+  await assert.rejects(
+    () => failing.clearVersion("r1"),
+    /Failed to clear gh-repo-config-version on r1: 403 Forbidden/,
+  );
+});
+
 test("readAllRepoValues throws on a non-ok values response", async () => {
   const fetch = fakeFetch([
     {

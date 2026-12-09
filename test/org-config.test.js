@@ -286,8 +286,26 @@ for (const [key, field] of [
   ["auto-rebase-schedule", "autoRebaseSchedule"],
   ["sweep-schedule", "sweepSchedule"],
 ]) {
-  test(`${key} resolves to its entries, in order, checked for shape only`, () => {
-    const entries = ["0 9 * * 1-5", "30 17 * * 1-5", "60 * * * *"];
+  test(`${key} resolves to its entries, in order, taking every form GitHub accepts`, () => {
+    const entries = [
+      "0 9 * * 1-5",
+      "* * * * *",
+      "59 23 31 12 6",
+      "0 0 1 1 0",
+      "2,10 4,5 * * *",
+      "20/15 * * * *",
+      "28 5,*/4,6-8 * * *",
+      "0 2-4/5 * * *",
+      "0 4-4 * * *",
+      "00 09 * * *",
+      "0 0 * JAN,jun-Dec SUN-2",
+      "0 0 * * MON/2",
+      // Steps past the field's maximum, which GitHub runs.
+      "*/60 * * * *",
+      "0 */24 * * *",
+      // A date that never occurs, which GitHub accepts.
+      "0 0 31 2 *",
+    ];
     const warnings = [];
     const config = parseOrgConfig(JSON.stringify({ [key]: entries }), (w) => warnings.push(w));
     assert.deepEqual(config[field], entries);
@@ -325,10 +343,43 @@ for (const [key, field] of [
       "0 9 * * \u00851-5",
       "0 9 * * 1–5",
       "0 9 * * \ud8001-5",
+      // Out of the field's range.
+      "60 * * * *",
+      "0 24 * * *",
+      "0 0 0 * *",
+      "0 0 32 * *",
+      "0 0 * 0 *",
+      "0 0 * 13 *",
+      "0 0 * * 7",
+      "0 9-24 * * *",
+      "0 1,24 * * *",
+      // Not a list, range or step GitHub reads.
+      "0 22-4 * * *",
+      "0 0 * * FRI-TUE",
+      "0 1-2-3 * * *",
+      "0 -1 * * *",
+      "0 1- * * *",
+      "0 *-4 * * *",
+      "0 1, * * *",
+      "0 /2 * * *",
+      "0 1/ * * *",
+      "0 */0 * * *",
+      "0 */* * * *",
+      "0 2/4/6 * * *",
+      "0 2/4-5 * * *",
+      "0 ** * * *",
+      "0 1.5 * * *",
+      "0 0x1 * * *",
+      // Names GitHub does not read, or not in that field.
+      "0 0 * * MONDAY",
+      "0 0 * SUN JAN",
+      "0 0 ? * *",
+      "0 0 L * *",
+      "@daily",
     ]) {
       rejects(
         ["0 15 * * *", entry],
-        `org config "${key}": every entry must be five cron fields of printable ASCII separated by single spaces, got ${JSON.stringify(entry)}`,
+        `org config "${key}": every entry must be five cron fields GitHub Actions accepts, separated by single spaces, got ${JSON.stringify(entry)}`,
       );
     }
   });
@@ -644,7 +695,7 @@ function fakeApi() {
         {
           number: 1,
           user: { login: "test-converger[bot]", type: "Bot" },
-          head: { sha: "prheadsha", ref: "gh-repo-config/converge" },
+          head: { sha: "newcommit", ref: "gh-repo-config/converge" },
           base: { ref: "main" },
         },
       ]);
@@ -775,7 +826,9 @@ test("no config file and no sweeper repo: the sweep behaves exactly as before", 
     ).content,
     "no schedule option reaches the render",
   );
+  // The old stamp is cleared before the converge, and the new one written after.
   assert.deepEqual(api.stamps, [
+    { property_name: "gh-repo-config-version", value: null },
     { property_name: "gh-repo-config-version", value: CURRENT_VERSION },
   ]);
 });
@@ -804,7 +857,9 @@ test("a config file's sweep-schedule reaches the sweeper repo's sweep.yml, and i
     ['    - cron: "0 18-23 * * 1-5"', '    - cron: "0 0-7 * * 2-6"'],
   );
   const hash = createHash("sha256").update(text).digest("hex").slice(0, 8);
+  // The old stamp is cleared before the converge, and the new one written after.
   assert.deepEqual(api.stamps, [
+    { property_name: "gh-repo-config-version", value: null },
     { property_name: "gh-repo-config-version", value: `${CURRENT_VERSION}+cfg.${hash}` },
   ]);
 });

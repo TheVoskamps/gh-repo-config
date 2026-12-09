@@ -124,6 +124,7 @@ function writeRoutes({ openPr = [], branchHead = { tree: "oldtree", parents: ["o
     { match: "/git/refs/heads/" + CONVERGE_BRANCH, method: "PATCH", body: {} },
     { match: "/git/refs", method: "POST", body: {} },
     { match: "/pulls?state=open", method: "GET", body: openPr },
+    { match: "/pulls/7", method: "PATCH", body: { number: 7, state: "closed", merged: false } },
     {
       match: "/pulls",
       method: "POST",
@@ -156,7 +157,7 @@ test("no diff → no branch, no PR (complete no-op)", async () => {
     };
     blobs[sha] = f.content;
   }
-  const fetch = fakeFetch([...readRoutes({ treeEntries, blobs })]);
+  const fetch = fakeFetch([...readRoutes({ treeEntries, blobs }), ...writeRoutes()]);
   const client = new ContentsClient({ token: "t", fetch });
   const result = await convergeRepoFiles(client, OWNER, REPO, false);
 
@@ -186,6 +187,7 @@ test("empty target → all files changed, blobs+tree+commit+ref+PR created", asy
   assert.deepEqual(result.pullRequest, {
     number: 42,
     url: "https://example/pr/42",
+    headSha: "newcommit",
     updated: false,
     unchanged: false,
     draft: false,
@@ -202,6 +204,86 @@ test("empty target → all files changed, blobs+tree+commit+ref+PR created", asy
   assert.equal(
     fetch.calls.some((c) => c.method === "PATCH"),
     false,
+  );
+});
+
+// Every call that is not a read, as [method, path under the repo, body].
+function writes(fetch) {
+  return fetch.calls
+    .filter((c) => c.method !== "GET")
+    .map((c) => [c.method, c.url.slice(c.url.indexOf(`/${REPO}/`) + REPO.length + 2), c.body]);
+}
+
+const CLOSE_PR_7 = ["PATCH", "pulls/7", { state: "closed" }];
+
+// Read routes for a target whose default branch already holds every
+// desired file.
+function convergedRoutes() {
+  const treeEntries = {};
+  const blobs = {};
+  for (const f of buildDesiredFiles(CTX, { communityFiles: ORG_COMMUNITY })) {
+    const sha = "sha-" + f.path;
+    treeEntries[f.path] = { sha, mode: f.executable ? FILE_MODE.executable : FILE_MODE.regular };
+    blobs[sha] = f.content;
+  }
+  return readRoutes({ treeEntries, blobs });
+}
+
+test("no diff closes the PR an earlier tick left open, and a dry run only reports it", async () => {
+  for (const dryRun of [false, true]) {
+    const fetch = fakeFetch([...convergedRoutes(), ...writeRoutes({ openPr: [OPEN_PR_7] })]);
+    const client = new ContentsClient({ token: "t", fetch });
+    assert.deepEqual(await convergeRepoFiles(client, OWNER, REPO, dryRun), {
+      changed: [],
+      noop: true,
+      closedPullRequest: { number: 7, url: "https://example/pr/7" },
+    });
+    assert.deepEqual(writes(fetch), dryRun ? [] : [CLOSE_PR_7]);
+  }
+});
+
+test("no diff throws when the obsolete PR cannot be closed, or merged before the close", async () => {
+  for (const [route, message] of [
+    [{ status: 500, statusText: "Internal Server Error" }, /Failed to close .*#7: 500/],
+    [
+      { body: { number: 7, state: "closed", merged: true } },
+      /Failed to close .*#7: it merged first/,
+    ],
+  ]) {
+    const fetch = fakeFetch([
+      ...convergedRoutes(),
+      { match: "/pulls/7", method: "PATCH", ...route },
+      ...writeRoutes({ openPr: [OPEN_PR_7] }),
+    ]);
+    const client = new ContentsClient({ token: "t", fetch });
+    await assert.rejects(() => convergeRepoFiles(client, OWNER, REPO, false), message);
+  }
+});
+
+test("the open PR is read before the default branch, so a merge between the two reads is seen", async () => {
+  const fetch = fakeFetch([...convergedRoutes(), ...writeRoutes()]);
+  const client = new ContentsClient({ token: "t", fetch });
+  await convergeRepoFiles(client, OWNER, REPO, false);
+  const at = (part) => fetch.calls.findIndex((c) => c.url.includes(part));
+  assert.ok(at("/pulls?state=open") !== -1);
+  assert.ok(at("/pulls?state=open") < at("/git/ref/heads/main"));
+});
+
+test("a work branch left without an open PR is force-updated, and a new PR opened from it", async () => {
+  const fetch = fakeFetch([
+    ...readRoutes({ treeEntries: {}, blobs: {} }),
+    { match: "/git/refs", method: "POST", status: 422, statusText: "Unprocessable Entity" },
+    ...writeRoutes({ openPr: [] }),
+  ]);
+  const client = new ContentsClient({ token: "t", fetch });
+  const result = await convergeRepoFiles(client, OWNER, REPO, false);
+  assert.equal(result.pullRequest.number, 42);
+  assert.deepEqual(
+    refWrites(fetch).map((c) => [c.method, c.body]),
+    [
+      ["POST", { ref: `refs/heads/${CONVERGE_BRANCH}`, sha: "newcommit" }],
+      ["PATCH", { sha: "newcommit", force: true }],
+    ],
   );
 });
 
@@ -260,6 +342,7 @@ test("existing open converger PR → branch is force-updated, no second PR", asy
   assert.deepEqual(result.pullRequest, {
     number: 7,
     url: "https://example/pr/7",
+    headSha: "newcommit",
     updated: true,
     unchanged: false,
     draft: false,
@@ -310,6 +393,7 @@ test("an open converger PR whose branch already holds this tree on this base is 
   assert.deepEqual(result.pullRequest, {
     number: 7,
     url: "https://example/pr/7",
+    headSha: "branchhead",
     updated: false,
     unchanged: true,
     draft: false,
@@ -355,7 +439,7 @@ test("an open converger PR is still reset when the default branch moved or the t
 });
 
 test("dryRun → diffs computed, nothing written", async () => {
-  const fetch = fakeFetch([...readRoutes({ treeEntries: {}, blobs: {} })]);
+  const fetch = fakeFetch([...readRoutes({ treeEntries: {}, blobs: {} }), ...writeRoutes()]);
   const client = new ContentsClient({ token: "t", fetch });
   const result = await convergeRepoFiles(client, OWNER, REPO, true);
 
@@ -444,7 +528,7 @@ test("idempotent re-run: a target already seeded with the converger's own commun
     };
     blobs[sha] = f.content;
   }
-  const fetch = fakeFetch([...readRoutes({ treeEntries, blobs })]);
+  const fetch = fakeFetch([...readRoutes({ treeEntries, blobs }), ...writeRoutes()]);
   const client = new ContentsClient({ token: "t", fetch });
   const result = await convergeRepoFiles(client, OWNER, REPO, false);
 
@@ -464,6 +548,7 @@ test("readTree throws on a truncated tree rather than converging blind", async (
     },
     { match: "/git/ref/heads/main", body: { object: { sha: "basecommit" } } },
     { match: "/git/trees/basecommit", body: { tree: [], truncated: true } },
+    { match: "/pulls?state=open", body: [] },
   ]);
   const client = new ContentsClient({ token: "t", fetch });
   await assert.rejects(() => convergeRepoFiles(client, OWNER, REPO, false), /truncated/);
@@ -535,6 +620,7 @@ test("an org with no .github repo at all seeds no community file, and the conver
   assert.deepEqual(result.pullRequest, {
     number: 42,
     url: "https://example/pr/42",
+    headSha: "newcommit",
     updated: false,
     unchanged: false,
     draft: false,
@@ -807,12 +893,13 @@ test("under off, a draft converger PR left by manual is marked ready for review 
   assert.deepEqual(mutations[0].body.variables, { id: "PR_7" });
 });
 
-test("under off, a tick with no diff against the default branch leaves the draft standing (issue #92)", async () => {
+test("under off, a tick with no diff against the default branch closes the held draft, never marking it ready (issue #92)", async () => {
   // The release rides on the tree the tick converges the work branch to,
   // and under `off` that tree is what drops the anchor from the branch.
   // With no diff against the default branch no such tree is built and
   // the branch still carries the anchor, so marking the PR ready would
   // offer exactly the file the org switched off to an unattended merge.
+  // The PR carries nothing the org still wants, so it is closed.
   const options = { ...SWEEPER_OPTIONS, sweeperUpdatePolicy: "off" };
   const desired = buildDesiredFiles(CTX, {
     ...options,
@@ -847,10 +934,7 @@ test("under off, a tick with no diff against the default branch leaves the draft
 
   assert.equal(result.noop, true);
   assert.deepEqual(graphqlCalls(fetch), []);
-  assert.equal(
-    fetch.calls.some((c) => c.method !== "GET"),
-    false,
-  );
+  assert.deepEqual(writes(fetch), [CLOSE_PR_7]);
 });
 
 test("a draft converger PR is left alone on a repo the release does not cover (issue #92)", async () => {
