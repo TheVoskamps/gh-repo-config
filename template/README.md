@@ -178,9 +178,10 @@ before it merges:
 gh workflow run sweep.yml --repo "$ORG/gh-repo-config-sweeper" --ref <branch> -f dry-run=true
 ```
 
-The checkout that decides this is a step of `sweep.yml`, and a dispatch
-runs the dispatched branch's copy of that file. A copy without the step
-reads the config at its own commit on a run that writes too.
+What decides the commit is the `ref:` input of the `Checkout` step in
+`sweep.yml`, and a dispatch runs the dispatched branch's copy of that
+file. A copy whose `Checkout` step has no `ref:` reads the config at its
+own commit on a run that writes too.
 
 ### `sweeper-update-policy`
 
