@@ -434,10 +434,15 @@ jobs:
 
 
           def clean(value):
+              # The version the node-semver clean reads value as, trimmed and
+              # stripped of leading `=` and `v`, or None where it reads none.
               return semver(re.sub("^[=v]+", "", js_trim(value)))
 
 
           def coerce(raw):
+              # The version the node-semver coerce builds from the first one to
+              # three dot-separated numbers in raw, a missing part read as 0, or
+              # None where raw holds none or they make no version.
               found = COERCE.search(raw)
               if found is None:
                   return None
@@ -630,6 +635,8 @@ jobs:
 
 
           def official(value):
+              # Whether setup-node resolves value as an official release: a
+              # version once cleaned, or a node-semver range.
               return clean(value) is not None or node_range(value, False) is not None
 
 
@@ -760,6 +767,8 @@ jobs:
 
 
           def parse_json(text):
+              # The value JSON.parse reads text as, every number a float as in
+              # JavaScript, or ValueError where JSON.parse throws.
               try:
                   return json.loads(text, parse_constant=not_json, parse_int=float)
               except RecursionError:
@@ -807,9 +816,10 @@ jobs:
               # 1.0 spells it, or None where this pass finds the text breaking
               # the TOML 1.1 grammar. The forms are the \xHH and \e escapes, a
               # time without seconds, and the line ends, comments and trailing
-              # comma an inline table may hold. Each open bracket keeps its kind, where an inline table
-              # is in its current key-value pair, and the index in out of the
-              # comma that ended its last pair.
+              # comma an inline table may hold. Each stack entry is an open
+              # bracket: its kind, where an inline table is in its current
+              # key-value pair, and the index in out of the comma that ended
+              # its last pair.
               out = []
               stack = []
               i = 0
