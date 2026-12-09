@@ -61,8 +61,8 @@
  * NOT stamped this tick; the next tick retries. This ordering gate
  * applies only when a ruleset step is injected — without one, every repo
  * whose file/GHAS/default-setup converge steps succeeded is stamped,
- * less a repo whose post-merge stale-configuration deletion threw, a
- * private repo left unstamped because its
+ * less a repo whose merge pass or post-merge stale-configuration deletion
+ * threw, a private repo left unstamped because its
  * `gh-repo-config-private-code-security` value did not resolve, and a
  * repo whose stale-configuration deletion is unfinished.
  */
@@ -651,8 +651,9 @@ export interface SweepOptions {
   /**
    * Injectable stale `/language:*` configuration deletion, run after the
    * merge pass and before the ruleset pass and stamping, for each repo
-   * whose converge steps all succeeded, whose converger PR merged this
-   * tick, and whose {@link convergeDefaultSetup} outcome was `changed` or
+   * whose converge steps all succeeded, whose merge pass did not throw,
+   * whose converger PR merged this tick, and whose
+   * {@link convergeDefaultSetup} outcome was `changed` or
    * `already-converged`. The default-setup step's deletion read the
    * default branch before that merge, so a `codeql.yml` the merge put
    * there is seen only by this run. Its deleted categories are added to
@@ -670,9 +671,9 @@ export interface SweepOptions {
   /**
    * Injectable `protect-main` ruleset convergence step (issue #16). Runs
    * in a **separate pass after the merge pass**, gated by the ordering
-   * rule: for each due repo, the ruleset step runs only once the repo's
-   * file convergence has reached the default branch this tick — i.e. its
-   * file convergence was a no-op (nothing to merge) OR its converger PR
+   * rule: for each due repo not already failed this tick, the ruleset
+   * step runs only once the repo's file convergence has reached the
+   * default branch this tick — i.e. its file convergence was a no-op (nothing to merge) OR its converger PR
    * merged in the merge pass this tick. When the file PR is still open
    * (opened this tick, checks pending), the ruleset is **deferred** and
    * the repo is not stamped (see {@link SweepReport.rulesetDeferred}); the
@@ -681,9 +682,10 @@ export interface SweepOptions {
    *
    * When this option is **omitted**, there is no ruleset pass and no
    * ordering gate: stamping is gated on the file/GHAS/default-setup
-   * converge steps, on the post-merge stale-configuration deletion not
-   * throwing, on the repo's stale-configuration deletion not being
-   * unfinished, and on a private repo's
+   * converge steps, on neither the merge pass nor the post-merge
+   * stale-configuration deletion throwing, on the repo's
+   * stale-configuration deletion not being unfinished, and on a private
+   * repo's
    * `gh-repo-config-private-code-security` value resolving. A thrown error
    * marks the repo `failed` and skips stamping.
    */
@@ -783,10 +785,10 @@ export async function runSweep(
   // Repos whose per-repo converge steps (file + GHAS + default-setup) all
   // succeeded this tick — the ones the stale-configuration rerun and the
   // ruleset pass below run on, and the stamp candidates, pending the
-  // ruleset ordering gate and less a repo the rerun throws on (which the
-  // rerun removes from this list), `codeSecurityUnresolvedRepos` and the
-  // repos whose stale-configuration deletion is unfinished. Kept as an
-  // ordered list plus a per-repo record of whether the file convergence
+  // ruleset ordering gate and less a repo the merge pass or the rerun
+  // throws on (which that pass removes from this list),
+  // `codeSecurityUnresolvedRepos` and the repos whose stale-configuration
+  // deletion is unfinished. Kept as an ordered list plus a per-repo record of whether the file convergence
   // was a no-op (no PR to merge), which the ordering gate reads.
   const convergedOk: string[] = [];
   const fileConvergeNoop = new Map<string, boolean>();
@@ -1018,6 +1020,11 @@ export async function runSweep(
         // recorded for this repo (e.g. `converge` threw earlier this
         // tick) — that's already `failed` and already the right reason.
         markFailed(results, repo.repo, `merge pass failed: ${msg}`);
+        // Out of `convergedOk`, the repo is not stamped, so the next sweep
+        // converges it again. A repo that was not due, or whose converge
+        // already failed, was never in it.
+        const convergedAt = convergedOk.indexOf(repo.repo);
+        if (convergedAt !== -1) convergedOk.splice(convergedAt, 1);
       }
     }
   }
@@ -1052,8 +1059,8 @@ export async function runSweep(
 
   // The `protect-main` ruleset pass (issue #16) runs AFTER the merge pass
   // so the ordering gate can observe which repos' file
-  // convergence reached the default branch this tick. For each repo whose
-  // per-repo converge steps all succeeded:
+  // convergence reached the default branch this tick. For each repo still
+  // in `convergedOk`:
   //   - file convergence was a no-op (nothing to merge) OR its converger
   //     PR merged this tick  -> assert the ruleset now (stamp-eligible),
   //   - file PR opened this tick but not yet merged                 -> DEFER

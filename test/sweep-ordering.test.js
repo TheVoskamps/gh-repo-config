@@ -165,6 +165,63 @@ test("ordering gate: a ruleset step failure marks the repo failed and skips stam
   assert.deepEqual(report.converged, []);
 });
 
+for (const withRuleset of [true, false]) {
+  test(`a due repo whose merge pass throws is failed and not stamped, ${withRuleset ? "with" : "without"} a ruleset step`, async () => {
+    const client = fakeClient({
+      repos: [
+        { repo: "list-throws", mode: "opt-in", version: "0.1.0" },
+        { repo: "evaluate-throws", mode: "opt-in", version: "0.1.0" },
+        { repo: "current-throws", mode: "opt-in", version: V },
+        { repo: "healthy", mode: "opt-in", version: "0.1.0" },
+      ],
+    });
+    const rulesetCalls = [];
+    const staleCalls = [];
+    const report = await runSweep(client, "O", V, {
+      log: () => {},
+      converge: () => ({ changed: [], noop: true }),
+      convergeDefaultSetup: () => ({
+        outcome: "already-converged",
+        staleConfigurationsDeleted: [],
+      }),
+      deleteStaleConfigurations: (repo) => {
+        staleCalls.push(repo);
+      },
+      ...(withRuleset
+        ? {
+            convergeRuleset: (repo) => {
+              rulesetCalls.push(repo);
+              return { outcome: "unchanged" };
+            },
+          }
+        : {}),
+      mergeClient: {
+        listOwnOpenPullRequests: async (o, repo) => {
+          if (repo === "list-throws" || repo === "current-throws") {
+            throw new Error("HTTP 502 listing PRs");
+          }
+          return [openPr(3, repo), openPr(4, repo)];
+        },
+        // evaluate-throws merges its first PR before the second one throws.
+        evaluateAndMerge: async (o, repo, pr) => {
+          if (repo === "evaluate-throws" && pr.number === 4) {
+            throw new Error("HTTP 502 reading checks");
+          }
+          return { pr, outcome: "merged", checks: [], reason: "merged" };
+        },
+      },
+      appSlug: "conv",
+    });
+
+    assert.deepEqual(report.failed, ["list-throws", "evaluate-throws", "current-throws"]);
+    assert.deepEqual(report.converged, ["healthy"]);
+    assert.deepEqual(report.stamped, ["healthy"]);
+    assert.deepEqual(client.stamped, [{ names: ["healthy"], version: V }]);
+    assert.deepEqual(staleCalls, ["healthy"]);
+    assert.deepEqual(rulesetCalls, withRuleset ? ["healthy"] : []);
+  });
+}
+
 test("without a ruleset step injected, stamping keeps pre-#16 behavior (no ordering gate)", async () => {
   const client = fakeClient({ repos: [{ repo: "legacy", mode: "opt-in", version: "0.1.0" }] });
   const report = await runSweep(client, "O", V, {
