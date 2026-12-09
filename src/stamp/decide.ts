@@ -1,7 +1,7 @@
 /**
  * The per-repo sweep verdict: combine the selection precedence
  * (managed-or-not) with the version and config-hash skip check into a
- * single decision the sweep acts on (issue #13, slice 2).
+ * single decision the sweep acts on.
  *
  * This is the whole control plane of the walking skeleton, expressed as a
  * pure function so the sweep's I/O (reading properties, stub-converging,

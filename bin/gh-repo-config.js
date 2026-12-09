@@ -6,8 +6,8 @@
 //   sweep    — run the selection-loop sweep over an org, reading the
 //              org custom properties that drive it, applying the
 //              precedence table + version and config-hash skip,
-//              converging each due repo's files (#14) and
-//              GHAS/merge-button settings (#15),
+//              converging each due repo's files and
+//              GHAS/merge-button settings,
 //              stamping processed repos (slice 2, #13), and merging the
 //              converger's own green open PRs (#24). Reads config from
 //              the environment (GH_REPO_CONFIG_ORG, GH_REPO_CONFIG_TOKEN,
