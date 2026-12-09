@@ -646,6 +646,13 @@ test("the install gate and the lockfile regen take Node from the repo's version 
     assert.equal(pick("#lts\r20\r"), "");
     assert.equal(pick("#1-nightly\n"), "");
     assert.equal(pick("#1-v8-canary\n20\n"), "");
+    // The whitespace after a `node` prefix can span line ends, and the line
+    // tested is the one setup-node reads the value from.
+    assert.equal(pick("node\n#1-nightly\n"), "");
+    assert.equal(pick("node\r\n#1-nightly\r\n"), "");
+    assert.equal(pick("nodejs\n\n  #1-nightly\n"), "");
+    assert.equal(pick("node\n22-nightly\n"), file);
+    assert.equal(pick("node 22-nightly\n"), file);
     assert.equal(pick("  20.11.0  \n"), file);
     assert.equal(pick(">=18 <22\n"), file);
     assert.equal(pick("^18 || ^20\r\n"), file);
@@ -813,6 +820,24 @@ test("the install gate and the lockfile regen take Node from the repo's version 
   assert.equal(extendsTo("./sub/../package.json", { tree: { "package.json": pinned } }), ".nvmrc");
   assert.equal(extendsTo("sub/.node-version", { tree: { "sub/.node-version": "20\n" } }), ".nvmrc");
   assert.equal(extendsTo("sub/.node-version", { tree: { "sub/.node-version": "# 20\n" } }), "");
+  // The `#` skip tests the line read in the file the chain ends at.
+  for (const body of ["#1-nightly\n", "node\n#1-nightly\n"]) {
+    assert.equal(extendsTo("sub/.node-version", { tree: { "sub/.node-version": body } }), "", body);
+    assert.equal(
+      extendsTo("sub/a.json", {
+        tree: {
+          "sub/a.json": JSON.stringify({ volta: { extends: "../b" } }),
+          b: body,
+        },
+      }),
+      "",
+      body,
+    );
+  }
+  assert.equal(
+    extendsTo("sub/.node-version", { tree: { "sub/.node-version": "node\n22-nightly\n" } }),
+    ".nvmrc",
+  );
   assert.equal(extendsTo("sub/.node-version", { tree: { "sub/.node-version": "system\n" } }), "");
   assert.equal(
     extendsTo("package.json", {
