@@ -11,10 +11,16 @@ managed repo:
 
 The action authenticates npm and pnpm, and yarn Berry when
 `CODEARTIFACT_ROLE` names no npm scope (§4), against an AWS
-CodeArtifact repository using GitHub OIDC, so that real installs — the
-converger's own `dependency-install-gate` first among them — can resolve
-against a CodeArtifact-backed registry. It is **inert, with zero
+CodeArtifact repository using GitHub OIDC, so that real installs can
+resolve against a CodeArtifact-backed registry. It is **inert, with zero
 configuration, on every managed repo that does not use CodeArtifact**.
+
+The workflows the converger renders call it from these jobs:
+
+| Workflow | Job | What resolves packages there |
+| --- | --- | --- |
+| `dependency-install-gate.yml` | `install-gate-required` | the strict install of every present package manager |
+| `auto-rebase-prs.yml` | `rebase` | the lockfile-regen pass, which regenerates and replays a gate-red PR's npm or pnpm lockfile |
 
 **Node package managers only.** A CodeArtifact-backed PyPI registry
 is out of scope: the endpoint is validated by host, so a `/pypi/<repo>/`
@@ -122,11 +128,12 @@ condition must name concrete repositories. A wildcard such as
 role.
 
 That matters because the rendered `dependency-install-gate.yml` grants
-`id-token: write` on its single `install-gate-required` job for
+`id-token: write` on its single `install-gate-required` job, and the
+rendered `auto-rebase-prs.yml` grants it on its `rebase` job, for
 **every** managed repo, including repos that do not use CodeArtifact.
-`permissions:` is static YAML and cannot be made conditional, so the
-grant is latent everywhere, and the trust policy is the control that
-keeps it inert.
+`permissions:` is static YAML and cannot be made conditional, so both
+grants are latent everywhere, and the trust policy is the control that
+keeps them inert.
 
 Adding a consuming repo is an edit to this list **and** an edit to the
 `CODEARTIFACT_ROLE` variable's repository-access list (§4) — two edits
@@ -196,8 +203,8 @@ What happens when they drift:
 
 | Drift | Consequence |
 | --- | --- |
-| Repo has the **variable** but is **not** in the trust policy | The action arms, `AssumeRoleWithWebIdentity` is denied, the role-assumption step fails (there is no `continue-on-error`), and since the auth step runs inside `install-gate-required` itself — a **required check** — that check fails. **Every PR on that repo is blocked, with no mechanism by which it could go green.** |
-| Repo is in the **trust policy** but does **not** have the variable | The action no-ops. Installs resolve from the public registry and fail on any private package. Nothing is blocked spuriously, and nothing is granted that was not already grantable. |
+| Repo has the **variable** but is **not** in the trust policy | The action arms, `AssumeRoleWithWebIdentity` is denied, the role-assumption step fails (there is no `continue-on-error`), and since the auth step runs inside `install-gate-required` itself — a **required check** — that check fails. **Every PR on that repo is blocked, with no mechanism by which it could go green.** Where the default branch tracks a Node lockfile, the `rebase` job of `auto-rebase-prs.yml` fails at the same step, before any of its passes, so that run rebases no PR, regenerates no lockfile and REST-merges nothing. |
+| Repo is in the **trust policy** but does **not** have the variable | The action no-ops. Installs and lockfile regens resolve from the public registry and fail on any private package. Nothing is blocked spuriously, and nothing is granted that was not already grantable. |
 
 The first row is the failure this whole payload exists to eliminate,
 reproduced in mirror image, so it is the one to guard against. If your
@@ -293,6 +300,55 @@ The path is the same one `actions/setup-node` uses for its own
 pointing `NPM_CONFIG_USERCONFIG` somewhere different and winning by
 step order.
 
+## The lockfile-regen pass
+
+A lockfile regen resolves packages as the install gate's replay does, so
+in a repo whose packages come from CodeArtifact it needs the same
+credential. Without it the gate goes red on a stale lockfile, the regen
+cannot resolve the private packages, and the PR is left for a human,
+which is the case the regen exists to handle.
+
+The `rebase` job of `auto-rebase-prs.yml` calls the action once, before
+its first pass, and differs from the install gate in where it reads
+from:
+
+| | Install gate | `rebase` job |
+| --- | --- | --- |
+| Checkout when the action runs | the PR head | the default branch |
+| Armed when | a Node package manager is present on the PR head | the default branch tracks a `package-lock.json`, `pnpm-lock.yaml` or `yarn.lock` |
+| On a failed role assumption | the required check fails | the job fails and none of its passes run |
+
+The job holds an App token that can push, so it runs the default
+branch's copy of the action and its script, never a PR head's.
+
+### What the regen process starts without
+
+The regen script runs npm and pnpm over a PR head's manifests, and
+needs only the package-manager configuration the action exports:
+`NPM_CONFIG_USERCONFIG` and the `YARN_NPM_*` variables. By the time it
+runs, the job's environment holds more than that, so the regen step
+starts the script without these variables:
+
+| Variable | How it reached the job |
+| --- | --- |
+| `AWS_ACCESS_KEY_ID` | the action's role assumption exports the AWS session to every later step |
+| `AWS_SECRET_ACCESS_KEY` | as above |
+| `AWS_SESSION_TOKEN` | as above |
+| `AWS_REGION` | as above |
+| `AWS_DEFAULT_REGION` | as above |
+| `ACTIONS_ID_TOKEN_REQUEST_TOKEN` | `id-token: write` puts the OIDC request variables in the job's environment |
+| `ACTIONS_ID_TOKEN_REQUEST_URL` | as above |
+| `GH_TOKEN` | the regen step's own `env:` holds the App token |
+
+The npm and pnpm the script runs therefore resolve from CodeArtifact
+while their environment holds no other credential: neither the AWS
+session, nor the means to mint a fresh OIDC token, nor the App token.
+
+One credential stays readable to the process: the App token
+`actions/checkout` persists in `.git/config`. That exposure predates the
+CodeArtifact step and is unchanged by it. Every regen and replay runs
+with `--ignore-scripts`, so no package script runs to read it.
+
 ## Using the action from a repo-owned workflow
 
 Any workflow in a managed repo can call the same action. It must grant
@@ -313,6 +369,11 @@ jobs:
           role: ${{ vars.CODEARTIFACT_ROLE }}
       - run: pnpm install --frozen-lockfile
 ```
+
+The role assumption exports the AWS session to every step after the
+action, not only to the install. A later step that runs code the
+workflow does not trust can be started without it, as the lockfile-regen
+pass starts its script.
 
 The action's outputs are:
 
