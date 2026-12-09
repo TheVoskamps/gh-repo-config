@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -517,523 +517,252 @@ test("the install gate grants id-token: write on its single job only", () => {
   assert.match(gate.content, /no IAM role's trust policy/);
 });
 
-test("the install gate and the lockfile regen take Node from the repo's version file, falling back to 22", () => {
+test("the install gate and the lockfile regen take Node from the repo, falling back to 22", () => {
   const files = buildDesiredFiles(CTX);
   const content = (path) => files.find((f) => f.path === path).content;
   const gate = content(".github/workflows/dependency-install-gate.yml");
   const rebase = content(".github/workflows/auto-rebase-prs.yml");
 
-  // setup-node takes node-version over node-version-file when both are
-  // set, so exactly one of the two may be non-empty.
+  // The detection passes the version itself, so setup-node never parses a
+  // repo file.
   const setupNode = (output) =>
     new RegExp(
       `- name: Set up Node\\n(?:\\s+if: .+\\n)?\\s+uses: actions/setup-node@[0-9a-f]{40} # v\\S+\\n\\s+with:\\n` +
-        `\\s+node-version-file: \\$\\{\\{ ${output} \\}\\}\\n` +
-        `\\s+node-version: \\$\\{\\{ ${output} == '' && '22' \\|\\| '' \\}\\}\\n`,
+        `\\s+node-version: \\$\\{\\{ ${output} \\}\\}\\n`,
     );
-  assert.match(gate, setupNode("steps\\.detect\\.outputs\\.node_version_file"));
-  assert.match(rebase, setupNode("steps\\.node-version\\.outputs\\.file"));
+  assert.match(gate, setupNode("steps\\.detect\\.outputs\\.node_version"));
+  assert.match(rebase, setupNode("steps\\.node-version\\.outputs\\.version"));
+  for (const wf of [gate, rebase]) {
+    assert.doesNotMatch(wf, /node-version-file/);
+    assert.doesNotMatch(wf, /^\s+node-version: 22$/m);
+  }
 
-  // Both choose the file with the same text, so they can never disagree
-  // about which file pins Node: the candidate loop, from its reset to
-  // the line that reports the choice.
+  // Both read the version with the same text, so they can never disagree
+  // about it: from its reset to the line that reports it.
   const detection = (wf) => {
-    const m = /\n( +)node_version_file=""\n[\s\S]+?\n\1echo "Node version file: /.exec(wf);
-    assert.ok(m, "a node_version_file detection block");
+    const m = /\n( +)node_version=""\n[\s\S]+?\n\1echo "Node version: /.exec(wf);
+    assert.ok(m, "a node_version detection block");
     return m[0];
   };
   assert.equal(detection(rebase), detection(gate));
   const block = detection(gate);
-  assert.match(
-    block,
-    /for f in \.nvmrc \.node-version \.mise\.toml mise\.toml mise\/config\.toml \.mise\/config\.toml \\\n\s+\.config\/mise\.toml \.config\/mise\/mise\.toml \.config\/mise\/config\.toml \.tool-versions; do/,
-  );
-  assert.match(block, /git ls-files --stage -- "\$\{f\}"/);
-  assert.match(block, /tomllib\.loads\(contents\)/);
-  for (const wf of [gate, rebase]) {
-    assert.doesNotMatch(wf, /node-version: 22$/m);
-  }
-
-  // A candidate is chosen only when it pins Node, and the step exits 0
-  // whatever the candidates hold; with none chosen, Node 22 is used.
   const indent = /^\n( +)/.exec(block)[1];
   const script = block
-    .replace(/\n +echo "Node version file: $/, "\n")
+    .replace(/\n +echo "Node version: $/, "\n")
     .split("\n")
     .map((line) => (line.startsWith(indent) ? line.slice(indent.length) : line))
     .join("\n");
-  // `tree` and `links` (path to symlink target) are tracked, `untracked`
-  // is written and never staged, and `outside` is written beside the
-  // checkout, at `${OUTSIDE}/<name>`.
-  const OUTSIDE = "<outside>";
-  const chosenFrom = (tree, { links = {}, untracked = {}, outside = {} } = {}) => {
-    const root = mkdtempSync(join(tmpdir(), "gh-repo-config-test-"));
-    const dir = join(root, "checkout");
-    const write = (path, body) => {
-      mkdirSync(dirname(path), { recursive: true });
-      writeFileSync(path, typeof body === "string" ? body.replaceAll(OUTSIDE, root) : body);
-    };
+
+  // Runs the detection in a checkout holding `tree`, with `links` (path to
+  // symlink target) and `dirs` created beside it, and returns its exit
+  // status and stdout: the version on 0, the workflow error command on 1.
+  const detect = (tree, { links = {}, dirs = [] } = {}) => {
+    const dir = mkdtempSync(join(tmpdir(), "gh-repo-config-test-"));
     try {
-      mkdirSync(dir);
-      execFileSync("git", ["init", "--quiet"], { cwd: dir });
-      for (const [name, body] of Object.entries(outside)) write(join(root, name), body);
-      for (const [path, body] of Object.entries(untracked)) write(join(dir, path), body);
       for (const [path, body] of Object.entries(tree)) {
-        write(join(dir, path), body);
-        // Stage the bytes as written, CRLF included, with no warning.
-        execFileSync("git", ["-c", "core.autocrlf=false", "add", path], { cwd: dir });
+        mkdirSync(dirname(join(dir, path)), { recursive: true });
+        writeFileSync(join(dir, path), body);
       }
+      for (const path of dirs) mkdirSync(join(dir, path), { recursive: true });
       for (const [path, target] of Object.entries(links)) {
         mkdirSync(dirname(join(dir, path)), { recursive: true });
         symlinkSync(target, join(dir, path));
-        execFileSync("git", ["add", path], { cwd: dir });
       }
-      return execFileSync(
+      const run = spawnSync(
         "bash",
-        ["-c", `set -euo pipefail\n${script}\nprintf '%s' "\${node_version_file}"`],
+        ["-c", `set -euo pipefail\n${script}\nprintf '%s' "\${node_version}"`],
         { cwd: dir, encoding: "utf8" },
       );
+      return { status: run.status, stdout: run.stdout };
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      rmSync(dir, { recursive: true, force: true });
     }
   };
-  const chosen = (toolVersions) => chosenFrom({ ".tool-versions": toolVersions });
-  // Whether the python3 the detection runs on has a tomllib that reads
-  // TOML 1.1, as Python 3.15 and later do.
-  let toml11 = true;
-  try {
-    execFileSync("python3", ["-c", "import tomllib; tomllib.loads('a = {b = 1,}')"], {
-      stdio: "ignore",
-    });
-  } catch {
-    toml11 = false;
-  }
+  const installs = (tree, opts) => {
+    const run = detect(tree, opts);
+    assert.equal(run.status, 0, run.stdout);
+    return run.stdout;
+  };
+  const FORMS = {
+    plain: "one non-blank line holding a version",
+    mise: "TOML whose [tools] node is a version",
+    "tool-versions": "exactly one node or nodejs line",
+  };
+  // The step fails naming the file, quoting what it found, and listing the
+  // accepted forms for its kind.
+  const fails = (file, kind, tree, found, opts) => {
+    const run = detect(tree, opts);
+    assert.equal(run.status, 1, JSON.stringify(tree));
+    const head = `::error::${file} specifies Node in no accepted form. Found: `;
+    assert.ok(run.stdout.startsWith(head), run.stdout);
+    if (found !== undefined) assert.ok(run.stdout.startsWith(head + found), run.stdout);
+    assert.ok(run.stdout.includes(`. Accepted for ${file}: ${FORMS[kind]}`), run.stdout);
+    assert.ok(run.stdout.includes("MAJOR.MINOR.PATCH"), run.stdout);
+  };
 
-  // .tool-versions pins Node only when the first line actions/setup-node's
-  // pattern matches, with CR, LF and CRLF each ending a line, is a `node`
-  // or `nodejs` line.
-  assert.equal(chosen("node 20.11.0\n"), ".tool-versions");
-  assert.equal(chosen("nodejs v20.11.0\n"), ".tool-versions");
-  assert.equal(chosen("python 3.12.1\nnode 20.11.0\n"), ".tool-versions");
-  assert.equal(chosen("nodejs 20.11.0\r\n"), ".tool-versions");
-  assert.equal(chosen("python 3.12.1\r\nnode 20.11.0\r\n"), ".tool-versions");
-  assert.equal(chosen("python 3.12.1\rnode 20.11.0\r"), ".tool-versions");
-  assert.equal(chosen("python 3.12.1\n"), "");
-  assert.equal(chosen("# node 20.11.0\n"), "");
-  assert.equal(chosen("node\n"), "");
-  assert.equal(chosen("node # 20.11.0\n"), "");
-  assert.equal(chosen("nodenv 1.0\n"), "");
-  assert.equal(chosen("golang\nnode 20.11.0\n"), "");
-  assert.equal(chosen("golang\r\nnode 20.11.0\r\n"), "");
-  assert.equal(chosen("20.11.0\n"), "");
-  assert.equal(chosen("v20.11.0\n"), "");
-  assert.equal(chosen('[tools]\nnode = "20"\n'), "");
-  assert.equal(chosen(JSON.stringify({ volta: { node: "20" } })), "");
-  assert.equal(chosen(""), "");
-  // A `node` line pins nothing in text that sets tools.node as TOML 1.1,
-  // and does in text that sets none.
-  assert.equal(chosen('x = """\nnode 20\n"""\ntools = { node = "18", }\n'), "");
-  assert.equal(chosen('x = """\nnode 20\n"""\ny = { a = "18", }\n'), ".tool-versions");
+  // No candidate specifies Node: Node 22.
+  assert.equal(installs({}), "22");
+  assert.equal(installs({ "package.json": JSON.stringify({ engines: { node: "20" } }) }), "22");
 
-  // A value actions/setup-node cannot resolve pins nothing, on every kind of
-  // candidate.
-  assert.equal(chosen("nodejs system\n"), "");
-  assert.equal(chosen("nodejs lts\n"), "");
-  assert.equal(chosen("nodejs ref:v1.0.2\n"), "");
-  assert.equal(chosen("node lts-hydrogen\n"), "");
-  assert.equal(chosen("node lts/*\n"), ".tool-versions");
-  assert.equal(chosen("nodejs 20.x\n"), ".tool-versions");
-
-  // .nvmrc and .node-version are read from the first line
-  // actions/setup-node's pattern matches, or, with no such line, from the
-  // whole text trimmed; a `#` line the pattern matches pins nothing, even
-  // one setup-node would resolve.
+  // .nvmrc and .node-version: one version line, nothing else but
+  // surrounding whitespace.
   for (const file of [".nvmrc", ".node-version"]) {
-    const pick = (body) => chosenFrom({ [file]: body });
-    assert.equal(pick("20.11.0\n"), file);
-    assert.equal(pick("v20.11.0\r\n"), file);
-    assert.equal(pick("lts/iron"), file);
-    assert.equal(pick("# the LTS line\n20\n"), file);
-    assert.equal(pick("# the LTS line\r20\r"), file);
-    assert.equal(pick("#lts\n20\n"), "");
-    assert.equal(pick("#lts\r\n20\r\n"), "");
-    assert.equal(pick("#lts\r20\r"), "");
-    assert.equal(pick("#1-nightly\n"), "");
-    assert.equal(pick("#1-v8-canary\n20\n"), "");
-    // The whitespace after a `node` prefix can span line ends, and the line
-    // tested is the one setup-node reads the value from.
-    assert.equal(pick("node\n#1-nightly\n"), "");
-    assert.equal(pick("node\r\n#1-nightly\r\n"), "");
-    assert.equal(pick("nodejs\n\n  #1-nightly\n"), "");
-    assert.equal(pick("node\n22-nightly\n"), file);
-    assert.equal(pick("node 22-nightly\n"), file);
-    assert.equal(pick("  20.11.0  \n"), file);
-    assert.equal(pick(">=18 <22\n"), file);
-    assert.equal(pick("^18 || ^20\r\n"), file);
-    assert.equal(pick("# 20\n"), "");
-    assert.equal(pick("# the LTS line\n"), "");
-    assert.equal(pick("\n \r\n"), "");
-    assert.equal(pick(""), "");
-    assert.equal(pick(Buffer.from([0xff, 0x32, 0x30])), "");
-    assert.equal(pick(`${"2".repeat(1 << 20)}\n`), "");
-    assert.equal(pick("system\n"), "");
-    assert.equal(pick("lts\n"), "");
-    assert.equal(pick("ref:v1.0.2\n"), "");
-    assert.equal(pick("node system\n"), "");
-    assert.equal(pick(`${"2".repeat(257)}\n`), "");
-    assert.equal(pick("node\n"), file);
-    assert.equal(pick("lts/*\n"), file);
-    assert.equal(pick(">=20\n"), file);
-    assert.equal(pick("^20.11\n"), file);
-    assert.equal(pick("22-nightly\n"), file);
-
-    // TOML is tried on every candidate, between the JSON and line reads.
-    assert.equal(pick('[tools]\nnode = "20"\n'), file);
-    assert.equal(pick('[tools]\nnode = "system"\n'), "");
-
-    // Text that sets tools.node only as TOML 1.1, which setup-node reads,
-    // pins nothing where tomllib reads TOML 1.0 alone; where it reads TOML
-    // 1.1, the file pins Node with that tools.node. Every other text that
-    // tomllib rejects goes on to the line read, here of the line `20`.
-    const lead = 'x = """\n20\n"""\n';
-    for (const rest of [
-      'tools = { node = "18", }\n',
-      'tools = {\n  node = "18", # the LTS line\n}\n',
-      '"\\x74ools" = { node = "18" }\n',
-      'e = "\\e"\n[tools]\nnode = "18"\n',
-      't = 07:32\n[tools]\nnode = "18"\n',
+    for (const [body, version] of [
+      ["20\n", "20"],
+      ["20", "20"],
+      ["20.11\n", "20.11"],
+      ["v20.11.0\r\n", "v20.11.0"],
+      ["\n  22.1.0  \n\n", "22.1.0"],
+      ["lts/*\n", "lts/*"],
+      ["lts/iron\n", "lts/iron"],
     ]) {
-      assert.equal(pick(lead + rest), toml11 ? file : "", rest);
+      assert.equal(installs({ [file]: body }), version, body);
     }
-    for (const rest of [
-      'y = { a = "18", }\n',
-      'tools = { node = "", }\n',
-      'tools = { node = "18",, }\n',
-      'tools = {\n  node\n  = "18"\n}\n',
-      't = 07:32.5\n[tools]\nnode = "18"\n',
-      '"\\x7" = 1\n[tools]\nnode = "18"\n',
-    ]) {
-      assert.equal(pick(lead + rest), file, rest);
-    }
-
-    // Ranges are read by node-semver 7.8.5, which setup-node bundles: an
-    // x-range takes no number after an x, and a range has no length cap.
-    for (const range of ["20.x.3", "1.x.3", ">=x.0", "x.1", "=20.11.0 - 22", "^9007199254740991"]) {
-      assert.equal(pick(`${range}\n`), "", range);
-    }
-    for (const range of [
-      "20.x",
-      ">=20.x",
-      "v20 - v22",
-      "=20 - 22",
-      "^9007199254740990",
-      "20.0.0-rc.1",
-    ]) {
-      assert.equal(pick(`${range}\n`), file, range);
-    }
-    assert.equal(pick(`${">=20 ".repeat(60)}\n`), file);
-
-    // A value holding `nightly` or `v8-canary` is read as that
-    // distribution whatever else it holds, an `lts/` prefix included,
-    // taking the version node-semver coerces out of its first part.
-    assert.equal(pick("lts/5-nightly\n"), file);
-    assert.equal(pick("lts/iron-nightly\n"), "");
-    assert.equal(pick("20-v8-canary\n"), file);
-    assert.equal(pick("01-nightly\n"), "");
-    assert.equal(pick("9007199254740991-nightly\n"), "");
-    assert.equal(pick("lts/iron-rc\n"), "");
-
-    // An `lts/` alias is the text up to the next `lts/`, lowercased, and
-    // pins Node only as `*`, a codename or what JavaScript's Number reads
-    // as a negative integer.
-    for (const alias of [
-      "-1",
-      "-1.0",
-      "-1e0",
-      "-1.",
-      "-.1e1",
-      "-10e-1",
-      "Iron",
-      "ironlts/x",
-      "*lts/",
-    ]) {
-      assert.equal(pick(`lts/${alias}\n`), file, alias);
-    }
-    for (const alias of [
+    fails(file, "plain", { [file]: "system\n" }, JSON.stringify("system\n"));
+    for (const body of [
+      "# 20\n",
+      "# the LTS line\n20\n",
+      "20\n21\n",
+      "20 # LTS\n",
+      "lts\n",
+      "node\n",
+      "node 20\n",
       "",
-      "-0",
-      "-1.5",
-      "-1e400",
-      "-Infinity",
-      "-0x1",
-      "-1_0",
-      "-٣",
-      "1",
-      "constructor",
+      "\n \n",
+      ">=20\n",
+      "^20\n",
+      "20.x\n",
+      "1.2.3.4\n",
+      "v\n",
+      "V20\n",
+      "lts/Iron\n",
+      "lts/iron-nightly\n",
+      "lts/-1\n",
+      "22-nightly\n",
+      "٢٠\n",
+      JSON.stringify({ volta: { node: "20" } }),
+      '[tools]\nnode = "20"\n',
     ]) {
-      assert.equal(pick(`lts/${alias}\n`), "", alias);
+      fails(file, "plain", { [file]: body }, JSON.stringify(body));
     }
-
-    // A JSON object or array is read as setup-node reads a package.json:
-    // it pins Node through the first of volta.node, a node
-    // devEngines.runtime entry, engines.node and volta.extends that is set,
-    // and through nothing else. A JSON scalar and text that is not JSON,
-    // however deeply nested, fall back to the TOML and line reads.
-    const json = (manifest) => pick(JSON.stringify(manifest));
-    assert.equal(pick("{}"), "");
-    assert.equal(pick("{}\n"), "");
-    assert.equal(pick("[]\n"), "");
-    assert.equal(pick('["20"]\n'), "");
-    assert.equal(pick("20\n"), file);
-    assert.equal(pick("NaN\n"), "");
-    assert.equal(pick('{"x": [\n20\n]}\n'), "");
-    // Deep enough to overflow the stack of json.loads under CAP.
-    assert.equal(pick(`${"[".repeat(900000)} x\n20\n`), file);
-    assert.equal(pick(`${"[".repeat(900000)} x\nsystem\n`), "");
-    assert.equal(pick(`{"x": ${"[".repeat(5000)}${"]".repeat(5000)}, "y": [\n20\n]}\n`), "");
-    assert.equal(pick(`{"x": ${"1".repeat(5000)}, "engines": {"node": "20"}}\n`), file);
-    // Where the package.json read throws, setup-node goes on to the TOML
-    // and line reads: on a devEngines.runtime entry before the node entry
-    // that is null or whose name is neither null nor a string, and on a
-    // volta.extends that is not a string.
-    for (const head of [
-      '"devEngines": {"runtime": [null, {"name": "node", "version": "20"}]}',
-      '"devEngines": {"runtime": [{"name": 1}]}',
-      '"volta": {"extends": 1}',
-    ]) {
-      assert.equal(pick(`{${head}, "x": [\n20\n]}\n`), file, head);
-      assert.equal(pick(`{${head}, "x": [\nsystem\n]}\n`), "", head);
-    }
-    assert.equal(json({ volta: { node: "20.11.0" } }), file);
-    // setup-node resolves `#0-nightly`, so the `#` line test alone keeps a
-    // line holding it from pinning Node.
-    assert.equal(json({ volta: { node: "#0-nightly" } }), file);
-    assert.equal(pick("#0-nightly\n"), "");
-    assert.equal(json({ volta: { node: 20 } }), "");
-    assert.equal(json({ volta: { node: "" } }), "");
-    assert.equal(json({ volta: { node: 20 }, engines: { node: "20" } }), "");
-    assert.equal(json({ volta: { node: "" }, engines: { node: ">=20" } }), file);
-    assert.equal(json({ engines: { node: "" } }), "");
-    assert.equal(json({ devEngines: { runtime: { name: "node", version: "20" } } }), file);
-    assert.equal(
-      json({ devEngines: { runtime: [{ name: "bun" }, { name: "Node", version: "^20" }] } }),
-      file,
-    );
-    assert.equal(json({ devEngines: { runtime: { name: "node" } } }), "");
-    assert.equal(json({ devEngines: { runtime: [null, { name: "node", version: "20" }] } }), "");
-    assert.equal(
-      json({ devEngines: { runtime: [{ name: 1 }, { name: "node", version: "20" }] } }),
-      "",
-    );
-    assert.equal(json({ devEngines: { runtime: [{ name: "node", version: "20" }, null] } }), file);
-    assert.equal(json({ name: "app", version: "1.0.0" }), "");
-    assert.equal(json({ volta: { node: "system" } }), "");
-    assert.equal(json({ volta: { node: "system" }, engines: { node: "20" } }), "");
-    assert.equal(json({ devEngines: { runtime: { name: "node", version: "lts" } } }), "");
-    assert.equal(json({ engines: { node: "ref:v20" } }), "");
-    assert.equal(json({ engines: { node: "^18.17 || >=20" } }), file);
-    assert.equal(json({ engines: { node: "18 - 20" } }), file);
-    // Number trims whitespace around the alias; the `*` and codename
-    // lookups do not.
-    assert.equal(json({ volta: { node: "lts/ -1 " } }), file);
-    assert.equal(json({ volta: { node: "lts/ *" } }), "");
-    assert.equal(json({ volta: { node: "lts/ iron" } }), "");
   }
 
-  // Every read finishes in bounded time on a candidate up to the read cap:
-  // an `lts/-` alias of digits ending in a character no number takes is
-  // the input an ambiguous number pattern backtracks quadratically on.
-  for (const body of [`lts/-${"1".repeat(1 << 19)}x\n`, `lts/-.${"1".repeat(1 << 19)}x\n`]) {
-    const started = Date.now();
-    assert.equal(chosenFrom({ ".nvmrc": body }), "");
-    const took = Date.now() - started;
-    assert.ok(took < 10000, `${body.length} bytes took ${took} ms`);
-  }
-
-  // volta.extends continues the read in a file relative to the one naming
-  // it, which must be a regular file git tracks inside the checkout with no
-  // symlink in its path. A path that does not exist or is a directory makes
-  // setup-node go on to the TOML and line reads of the file naming it; any
-  // other target, and a chain past eight hops, pins nothing, and the step
-  // still exits 0.
-  const extendsTo = (target, opts = {}) =>
-    chosenFrom({ ".nvmrc": JSON.stringify({ volta: { extends: target } }), ...opts.tree }, opts);
-  const pinned = JSON.stringify({ volta: { node: "20" } });
-  assert.equal(extendsTo("package.json", { tree: { "package.json": pinned } }), ".nvmrc");
-  assert.equal(extendsTo("./sub/../package.json", { tree: { "package.json": pinned } }), ".nvmrc");
-  assert.equal(extendsTo("sub/.node-version", { tree: { "sub/.node-version": "20\n" } }), ".nvmrc");
-  assert.equal(extendsTo("sub/.node-version", { tree: { "sub/.node-version": "# 20\n" } }), "");
-  // The `#` skip tests the line read in the file the chain ends at.
-  for (const body of ["#1-nightly\n", "node\n#1-nightly\n"]) {
-    assert.equal(extendsTo("sub/.node-version", { tree: { "sub/.node-version": body } }), "", body);
-    assert.equal(
-      extendsTo("sub/a.json", {
-        tree: {
-          "sub/a.json": JSON.stringify({ volta: { extends: "../b" } }),
-          b: body,
-        },
-      }),
-      "",
-      body,
-    );
-  }
+  // mise: parses as TOML, and `[tools] node` is a version string or a
+  // table whose `version` is one.
+  const mise = (body) => ({ "mise.toml": body });
+  assert.equal(installs(mise('[tools]\nnode = "20"\n')), "20");
+  assert.equal(installs(mise('[tools]\r\nnode = "v20.11.0"\r\n')), "v20.11.0");
+  assert.equal(installs(mise('[tools]\nnode = { version = "lts/*" }\n')), "lts/*");
+  assert.equal(installs(mise('[tools.node]\nversion = "22"\n')), "22");
+  // A mise file that parses with no `[tools] node` does not specify Node.
+  assert.equal(installs(mise('[tools]\npython = "3.12"\n')), "22");
+  assert.equal(installs(mise("tools = 5\n")), "22");
+  assert.equal(installs(mise("")), "22");
   assert.equal(
-    extendsTo("sub/.node-version", { tree: { "sub/.node-version": "node\n22-nightly\n" } }),
-    ".nvmrc",
+    installs({ "mise.toml": '[tools]\npython = "3.12"\n', ".tool-versions": "nodejs 20\n" }),
+    "20",
   );
-  assert.equal(extendsTo("sub/.node-version", { tree: { "sub/.node-version": "system\n" } }), "");
-  // The TOML 1.1 skip tests the file the chain ends at.
-  assert.equal(
-    extendsTo("sub/.node-version", {
-      tree: { "sub/.node-version": 'x = """\n20\n"""\ntools = { node = "18", }\n' },
-    }),
-    toml11 ? ".nvmrc" : "",
-  );
-  assert.equal(
-    extendsTo("package.json", {
-      tree: { "package.json": JSON.stringify({ volta: { node: "lts" } }) },
-    }),
-    "",
-  );
-  assert.equal(extendsTo("mise.toml", { tree: { "mise.toml": '[tools]\nnode = "lts"\n' } }), "");
-  assert.equal(
-    extendsTo("sub/a.json", {
-      tree: {
-        "sub/a.json": JSON.stringify({ volta: { extends: "../package.json" } }),
-        "package.json": pinned,
-      },
-    }),
-    ".nvmrc",
-  );
-  assert.equal(
-    extendsTo("mise.toml", { tree: { "mise.toml": '[tools]\nnode = "20"\n' } }),
-    ".nvmrc",
-  );
-  assert.equal(extendsTo("package.json", { tree: { "package.json": "{}" } }), "");
-  assert.equal(extendsTo("package.json", { untracked: { "package.json": pinned } }), "");
-  assert.equal(extendsTo("missing.json"), "");
-  assert.equal(extendsTo("../outside.json", { outside: { "outside.json": pinned } }), "");
-  assert.equal(extendsTo(`${OUTSIDE}/outside.json`, { outside: { "outside.json": pinned } }), "");
-  assert.equal(extendsTo("/dev/zero"), "");
-  assert.equal(
-    extendsTo("link.json", {
-      tree: { "package.json": pinned },
-      links: { "link.json": "package.json" },
-    }),
-    "",
-  );
-  assert.equal(
-    extendsTo("linked/package.json", {
-      tree: { "real/package.json": pinned },
-      links: { linked: "real" },
-    }),
-    "",
-  );
-  assert.equal(extendsTo("sub", { tree: { "sub/package.json": pinned } }), "");
-  assert.equal(extendsTo(".nvmrc"), "");
-  const fallsThrough = (target, opts = {}) =>
-    chosenFrom(
-      {
-        ".nvmrc": `{"volta": {"extends": ${JSON.stringify(target)}}, "x": [\n20\n]}\n`,
-        ...opts.tree,
-      },
-      opts,
-    );
-  assert.equal(fallsThrough("missing.json"), ".nvmrc");
-  assert.equal(fallsThrough("missing/package.json"), ".nvmrc");
-  assert.equal(fallsThrough("sub", { tree: { "sub/package.json": "{}" } }), ".nvmrc");
-  assert.equal(fallsThrough("."), ".nvmrc");
-  assert.equal(fallsThrough("package.json", { untracked: { "package.json": "{}" } }), "");
-  assert.equal(fallsThrough("../outside.json"), "");
-  const chain = (hops) => {
-    const tree = { [`h${hops}.json`]: pinned };
-    for (let i = 1; i < hops; i++)
-      tree[`h${i}.json`] = JSON.stringify({ volta: { extends: `h${i + 1}.json` } });
-    return extendsTo("h1.json", { tree });
-  };
-  assert.equal(chain(8), ".nvmrc");
-  assert.equal(chain(9), "");
-
-  // mise: `[tools] node` must be a non-empty string or a table whose
-  // `version` is one, holding a value actions/setup-node resolves; a file
-  // that tomllib does not parse, or that sets no such `tools.node`, is
-  // skipped, whatever line setup-node would read from it.
-  const mise = (body) => chosenFrom({ "mise.toml": body });
-  assert.equal(mise('[tools]\nnode = "20"\n'), "mise.toml");
-  assert.equal(mise('[tools]\r\nnode = "20"\r\n'), "mise.toml");
-  assert.equal(mise('[tools]\nnode = { version = "20" }\n'), "mise.toml");
-  assert.equal(mise('[tools]\nnode = ""\n'), "");
-  assert.equal(mise('[tools]\nnode = { version = "" }\n'), "");
-  assert.equal(mise("[tools]\nnode = {}\n"), "");
-  assert.equal(mise("[tools]\nnode = 20\n"), "");
-  assert.equal(mise('[tools]\nnode = ["20"]\n'), "");
-  assert.equal(mise('[tools]\npython = "3.12"\n'), "");
-  assert.equal(mise("[tools\nnode = 20\n"), "");
-  assert.equal(mise("20\n"), "");
-  assert.equal(mise("[tools\n20\n"), "");
-  assert.equal(mise('a = """\n20\n"""\n'), "");
-  assert.equal(mise('[tools]\nnode = ""\nx = """\n20\n"""\n'), "");
-  assert.equal(mise('[tools]\nnode = ["20"]\nx = """\n20\n"""\n'), "");
-  assert.equal(mise(`a = ${"[".repeat(20000)}${"]".repeat(20000)}\n`), "");
-  assert.equal(mise(Buffer.from([0xff, 0xfe, 0x00, 0x5b])), "");
-  assert.equal(mise('[tools]\nnode = "system"\n'), "");
-  assert.equal(mise('[tools]\nnode = "lts"\n'), "");
-  assert.equal(mise('[tools]\nnode = "ref:v20.11.0"\n'), "");
-  assert.equal(mise('[tools]\nnode = "prefix:20"\n'), "");
-  assert.equal(mise('[tools]\nnode = { version = "system" }\n'), "");
-  assert.equal(mise('[tools]\nnode = "latest"\n'), "mise.toml");
-  assert.equal(mise('[tools]\nnode = "~20.11"\n'), "mise.toml");
-
-  // Candidates are taken in order, and a skipped one passes to the next.
-  assert.equal(
-    chosenFrom({
-      ".nvmrc": "# none\n",
-      "mise.toml": '[tools]\nnode = ""\n',
-      ".tool-versions": "nodejs 20\r\n",
-    }),
-    ".tool-versions",
-  );
-  assert.equal(chosenFrom({ ".nvmrc": "22\n", ".tool-versions": "nodejs 20\n" }), ".nvmrc");
-  assert.equal(
-    chosenFrom({
-      ".nvmrc": "system\n",
-      "mise.toml": '[tools]\nnode = "lts"\n',
-      ".tool-versions": "nodejs 20\n",
-    }),
-    ".tool-versions",
-  );
-  assert.equal(
-    chosenFrom({ ".config/mise/config.toml": '[tools]\nnode = "20"\n' }),
-    ".config/mise/config.toml",
-  );
-
-  // A candidate's answer turns on its own content alone, whatever was
-  // skipped before it.
-  assert.equal(
-    chosenFrom({ ".nvmrc": "system\n", "mise.toml": '[tools]\nnode = "20"\n' }),
+  fails("mise.toml", "mise", mise('[tools]\nnode = "system"\n'), '[tools] node = "system"');
+  fails(
     "mise.toml",
+    "mise",
+    mise("[tools]\nnode = { version = 20 }\n"),
+    '[tools] node = {"version": 20}',
   );
-  assert.equal(
-    chosenFrom({
-      ".nvmrc": "system\n",
-      ".node-version": JSON.stringify({ volta: { node: "20" } }),
-    }),
-    ".node-version",
-  );
-  assert.equal(
-    chosenFrom({
-      ".nvmrc": "system\n",
-      ".node-version": JSON.stringify({ volta: { extends: "package.json" } }),
-      "package.json": pinned,
-    }),
-    ".node-version",
+  for (const body of [
+    "[tools]\nnode = 20\n",
+    '[tools]\nnode = ""\n',
+    '[tools]\nnode = "lts"\n',
+    '[tools]\nnode = "latest"\n',
+    '[tools]\nnode = "~20.11"\n',
+    '[tools]\nnode = "ref:v20.11.0"\n',
+    '[tools]\nnode = " 20"\n',
+    '[tools]\nnode = ["20"]\n',
+    "[tools]\nnode = {}\n",
+    '[tools]\nnode = { version = "system" }\n',
+  ]) {
+    fails("mise.toml", "mise", mise(body));
+  }
+  // A mise file that does not parse as TOML specifies Node, and fails.
+  for (const body of ["[tools\nnode = 20\n", "20\n", '[tools]\nnode = "18"\nnode = "20"\n']) {
+    fails("mise.toml", "mise", mise(body), "text that does not parse as TOML");
+  }
+  fails(
+    "mise.toml",
+    "mise",
+    mise(Buffer.from([0x5b, 0xff, 0x5d])),
+    "text that does not parse as TOML",
   );
 
-  // The regen job reads the file from the default-branch checkout:
+  // .tool-versions: a node or nodejs line specifies Node, and exactly one
+  // such line, holding the word and one version, is accepted.
+  const tv = (body) => ({ ".tool-versions": body });
+  assert.equal(installs(tv("node 20.11.0\n")), "20.11.0");
+  assert.equal(installs(tv("nodejs v20\n")), "v20");
+  assert.equal(installs(tv("python 3.12.1\nnode 20 # the LTS line\n")), "20");
+  assert.equal(installs(tv("python 3.12.1\r\nnodejs 20\r\n")), "20");
+  assert.equal(installs(tv("  node\tlts/iron  \n")), "lts/iron");
+  for (const body of ["python 3.12.1\n", "# node 20\n", "nodenv 1.0\n", "Node 20\n", ""]) {
+    assert.equal(installs(tv(body)), "22", body);
+  }
+  fails(".tool-versions", "tool-versions", tv("node 20\nnodejs 22\n"), '"node 20", "nodejs 22"');
+  for (const body of [
+    "node 20 18\n",
+    "node\n",
+    "node system\n",
+    "nodejs 20.x\n",
+    "node # 20\n",
+    "node lts\n",
+  ]) {
+    fails(".tool-versions", "tool-versions", tv(body));
+  }
+
+  // A symlink, a candidate reached through one, and a candidate that is
+  // not a regular file each fail.
+  fails(".nvmrc", "plain", { real: "20\n" }, "a symlink", { links: { ".nvmrc": "real" } });
+  fails(".tool-versions", "tool-versions", { real: "node 20\n" }, "a symlink", {
+    links: { ".tool-versions": "real" },
+  });
+  fails(".config/mise.toml", "mise", { "real/mise.toml": '[tools]\nnode = "20"\n' }, "a symlink", {
+    links: { ".config": "real" },
+  });
+  fails(".node-version", "plain", {}, "a symlink", { links: { ".node-version": "missing" } });
+  fails(".nvmrc", "plain", {}, "no regular file", { dirs: [".nvmrc"] });
+
+  // Candidates are taken in order, and the first that specifies Node
+  // decides: a later one is never read, and Node 22 is never used, when it
+  // is in no accepted form.
+  assert.equal(installs({ ".nvmrc": "22\n", ".tool-versions": "nodejs 20\n" }), "22");
+  assert.equal(installs({ ".node-version": "18\n", "mise.toml": '[tools]\nnode = "20"\n' }), "18");
+  assert.equal(
+    installs({ ".mise.toml": '[tools]\nnode = "18"\n', "mise.toml": '[tools]\nnode = "20"\n' }),
+    "18",
+  );
+  assert.equal(installs({ ".config/mise/config.toml": '[tools]\nnode = "20"\n' }), "20");
+  fails(".nvmrc", "plain", { ".nvmrc": "system\n", ".tool-versions": "nodejs 20\n" });
+  fails("mise.toml", "mise", {
+    "mise.toml": '[tools]\nnode = "lts"\n',
+    ".tool-versions": "nodejs 20\n",
+  });
+
+  // mise.local.toml, environment files and conf.d fragments are never read.
+  for (const path of ["mise.local.toml", "mise.production.toml", ".config/mise/conf.d/node.toml"]) {
+    assert.equal(installs({ [path]: '[tools]\nnode = "20"\n' }), "22", path);
+    assert.equal(installs({ [path]: "[tools\n" }), "22", path);
+  }
+
+  // An error message is one workflow command line, its % and line ends
+  // encoded.
+  const encoded = detect(mise('[tools]\nnode = "50%\\nx"\n'));
+  assert.equal(encoded.status, 1);
+  assert.ok(encoded.stdout.includes('"50%25\\nx"'), encoded.stdout);
+  assert.equal(encoded.stdout.trimEnd().split("\n").length, 1);
+
+  // The regen job reads the version from the default-branch checkout:
   // after Checkout and before any pass checks out a PR head.
   const at = (needle) => rebase.indexOf(needle);
-  assert.ok(at("- name: Checkout") < at("- name: Detect the Node version file"));
-  assert.ok(at("- name: Detect the Node version file") < at("- name: Set up Node"));
+  assert.ok(at("- name: Checkout") < at("- name: Detect the Node version"));
+  assert.ok(at("- name: Detect the Node version") < at("- name: Set up Node"));
   assert.ok(at("- name: Set up Node") < at("- name: Rebase eligible PRs"));
   assert.deepEqual(workflowJobIds(rebase), ["rebase"]);
   assert.deepEqual(workflowJobIds(gate), ["install-gate-required"]);
