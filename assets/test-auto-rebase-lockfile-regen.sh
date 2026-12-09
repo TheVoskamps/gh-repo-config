@@ -118,8 +118,11 @@ make_manifest() {
   git -C "$repo" commit -q -m "add $subdir manifest"
 }
 
-# Write a fake `npm` into $1/bin. The fake reads the sentinel in
-# ./package-lock.json:
+# Write a fake `npm` into $1/bin. The fake appends `<cwd> npm <args>` to
+# $FAKE_CALL_LOG. Its `install --global --prefix <dir> pnpm@<version>`
+# writes into <dir>/bin a pnpm that runs the fake pnpm as <version>, or
+# fails when $FAKE_NPM_INSTALL_FAILS is set. Any other call reads the
+# sentinel in ./package-lock.json:
 #   sentinel=insync      -> `npm ci` succeeds.
 #   sentinel=desync      -> `npm ci` fails with the out-of-sync signature;
 #                           `npm install --package-lock-only` rewrites the
