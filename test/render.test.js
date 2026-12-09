@@ -5,6 +5,7 @@ import {
   assertNoUnresolvedTokens,
   renderDependabotYml,
   renderPrAutomationTemplate,
+  renderAutoRebaseSchedule,
   DEPENDABOT_ECOSYSTEMS,
   DEFAULT_NAMED_DEPENDABOT_GROUPS,
   DEFAULT_PR_AUTOMATION_IDENTITY,
@@ -12,6 +13,7 @@ import {
   PR_AUTOMATION_CONSTANTS,
   prAutomationIdentityTokens,
   renderNamedGroupsBlock,
+  parseOrgConfig,
 } from "../dist/index.js";
 import { readAssetText } from "../dist/index.js";
 
@@ -600,6 +602,339 @@ test("renderPrAutomationTemplate renders the per-repo default branch", () => {
     defaultBranch: "trunk",
   });
   assert.match(out, /branches: \[trunk\]/);
+});
+
+const renderWithRegistries = (dependabotRegistries) =>
+  renderDependabotYml(readAssetText("dependabot.yml"), readAssetText("ecosystem-block.yml"), CTX, {
+    dependabotRegistries,
+  });
+
+const REGISTRIES = {
+  "npm-b": { type: "npm-registry", url: "https://b.example", "replaces-base": true },
+  maven: { type: "maven-repository", url: "https://m.example", token: "${{secrets.MVN}}" },
+  "npm-a": { type: "npm-registry", url: "https://a.example", "replaces-base": false },
+};
+
+test("dependabot-registries renders a top-level registries: block before updates:, in config order, names, field names and strings quoted and booleans bare", () => {
+  const out = renderWithRegistries(REGISTRIES);
+  assert.doesNotThrow(() => assertNoUnresolvedTokens(out, "dependabot.yml"));
+  assert.ok(
+    out.startsWith(
+      "version: 2\n" +
+        "registries:\n" +
+        '  "npm-b":\n' +
+        '    "type": "npm-registry"\n' +
+        '    "url": "https://b.example"\n' +
+        '    "replaces-base": true\n' +
+        '  "maven":\n' +
+        '    "type": "maven-repository"\n' +
+        '    "url": "https://m.example"\n' +
+        '    "token": "${{secrets.MVN}}"\n' +
+        '  "npm-a":\n' +
+        '    "type": "npm-registry"\n' +
+        '    "url": "https://a.example"\n' +
+        '    "replaces-base": false\n' +
+        "updates:\n",
+    ),
+    out.slice(0, 600),
+  );
+});
+
+test("a registry named as a canonical integer renders first, in the top-level block and in an ecosystem's list", () => {
+  const out = renderWithRegistries({
+    named: { type: "npm-registry", url: "https://n.example" },
+    123: { type: "npm-registry", url: "https://i.example" },
+  });
+  const names = out
+    .split("\n")
+    .filter((l) => /^ {2}"/.test(l))
+    .map((l) => l.trim());
+  assert.deepEqual(names, ['"123":', '"named":']);
+  assert.ok(
+    blockFor(out, "npm").includes('    registries:\n      - "123"\n      - "named"\n'),
+    blockFor(out, "npm"),
+  );
+});
+
+test("canonical-integer registry names render first in ascending numeric order at any size, then the rest in config order", () => {
+  const registry = (name) => `"${name}": { "type": "npm-registry", "url": "https://x.example" }`;
+  const config = ["b", "4294967295", "05", "5", "18446744073709551616", "4294967294"];
+  const out = renderWithRegistries(JSON.parse(`{${config.map(registry).join(", ")}}`));
+  const expected = ["5", "4294967294", "4294967295", "18446744073709551616", "b", "05"];
+  const names = out
+    .split("\n")
+    .filter((l) => /^ {2}"/.test(l))
+    .map((l) => l.trim());
+  assert.deepEqual(
+    names,
+    expected.map((n) => `"${n}":`),
+  );
+  const list = ["    registries:", ...expected.map((n) => `      - "${n}"`)].join("\n");
+  assert.ok(blockFor(out, "npm").includes(`${list}\n`), blockFor(out, "npm"));
+});
+
+/**
+ * Decode a rendered double-quoted scalar. YAML's double-quoted style
+ * accepts every escape JSON's string syntax has, with the same meaning,
+ * so a scalar JSON.parse decodes is the string a YAML parser reads.
+ */
+const decodeScalar = (scalar) => JSON.parse(scalar);
+
+test("a registry value, name and field name, and a dependabot-ignore pattern, render verbatim whatever __…__ run they hold", () => {
+  const value = 'a"b\\c #d __GH_REPO__ __GH_ORG__ __DEFAULT_BRANCH__';
+  const out = renderDependabotYml(
+    readAssetText("dependabot.yml"),
+    readAssetText("ecosystem-block.yml"),
+    CTX,
+    {
+      dependabotRegistries: {
+        reg__GH_REPO__: {
+          type: "npm-registry",
+          token: "${{secrets.MY__NPM__TOKEN}}",
+          "x-field": value,
+        },
+      },
+      dependabotIgnore: ["@acme__GH_ORG__/*"],
+    },
+  );
+  const line = (re) => {
+    const m = out.match(re);
+    assert.ok(m, `${re} in\n${out.slice(0, 600)}`);
+    return m[1];
+  };
+  assert.equal(decodeScalar(line(/^ {4}"x-field": (".*")$/m)), value);
+  assert.equal(decodeScalar(line(/^ {4}"token": (".*")$/m)), "${{secrets.MY__NPM__TOKEN}}");
+  assert.equal(decodeScalar(line(/^ {2}(".*"):$/m)), "reg__GH_REPO__");
+  assert.match(blockFor(out, "npm"), /^ {6}- "reg__GH_REPO__"$/m);
+  for (const eco of DEPENDABOT_ECOSYSTEMS) {
+    const block = blockFor(out, eco);
+    assert.match(block, /^ {6}- dependency-name: "@acme__GH_ORG__\/\*"$/m, eco);
+    assert.match(block, /^ {10}- "@acme__GH_ORG__\/\*"$/m, eco);
+  }
+  assert.doesNotMatch(out, /\0/);
+});
+
+test("a template token left unresolved still fails the dependabot.yml render", () => {
+  assert.throws(
+    () =>
+      renderDependabotYml(
+        readAssetText("dependabot.yml"),
+        readAssetText("ecosystem-block.yml").replace(
+          "open-pull-requests-limit: 10",
+          "open-pull-requests-limit: __BOGUS__",
+        ),
+        CTX,
+        { dependabotRegistries: REGISTRIES },
+      ),
+    /Template \.github\/dependabot\.yml has unresolved placeholder\(s\).*__BOGUS__/,
+  );
+});
+
+test("a registry field name YAML would otherwise misread renders as a quoted key", () => {
+  const out = renderWithRegistries({
+    p: { type: "python-index", "url: #x": "https://p.example" },
+  });
+  assert.match(out, /^ {4}"url: #x": "https:\/\/p\.example"$/m);
+});
+
+test("each ecosystem block lists, right after target-branch:, exactly the registries serving it, in config order", () => {
+  const out = renderWithRegistries(REGISTRIES);
+  const expected = {
+    npm: ["npm-b", "npm-a"],
+    gradle: ["maven"],
+    maven: ["maven"],
+  };
+  for (const eco of DEPENDABOT_ECOSYSTEMS) {
+    const block = blockFor(out, eco);
+    const names = expected[eco];
+    if (names === undefined) {
+      assert.doesNotMatch(block, /registries:/, eco);
+      continue;
+    }
+    const list = ["    registries:", ...names.map((n) => `      - "${n}"`)].join("\n");
+    assert.ok(block.includes(`    target-branch: "main"\n${list}\n    schedule:\n`), eco);
+  }
+});
+
+test("registry names such as true and 123 render quoted, as keys and as list items", () => {
+  const out = renderWithRegistries({
+    true: { type: "python-index", url: "https://p.example" },
+    123: { type: "python-index", url: "https://q.example" },
+  });
+  assert.match(out, /^ {2}"true":$/m);
+  assert.match(out, /^ {2}"123":$/m);
+  const pip = blockFor(out, "pip");
+  assert.match(pip, /^ {6}- "true"$/m);
+  assert.match(pip, /^ {6}- "123"$/m);
+});
+
+test("dependabot-registries absent or {} renders byte-identical to the templates without the registry placeholders", () => {
+  assert.match(readAssetText("dependabot.yml"), /^__REGISTRIES_BLOCK__$/m);
+  assert.match(readAssetText("ecosystem-block.yml"), /^ {4}__REGISTRIES_LIST_BLOCK__$/m);
+  const before = renderDependabotYml(
+    readAssetText("dependabot.yml").replace("__REGISTRIES_BLOCK__\n", ""),
+    readAssetText("ecosystem-block.yml").replace("    __REGISTRIES_LIST_BLOCK__\n", ""),
+    CTX,
+  );
+  const absent = renderDependabotYml(
+    readAssetText("dependabot.yml"),
+    readAssetText("ecosystem-block.yml"),
+    CTX,
+  );
+  assert.equal(absent, before);
+  assert.equal(renderWithRegistries({}), absent);
+  assert.doesNotMatch(absent, /registries/);
+});
+
+const IGNORE = ["@acme/*", "acme-core"];
+
+const renderWithIgnore = (options) =>
+  renderDependabotYml(
+    readAssetText("dependabot.yml"),
+    readAssetText("ecosystem-block.yml"),
+    CTX,
+    options,
+  );
+
+/** The lines of a block's `ignore:` list, `ignore:` itself excluded. */
+function ignoreLines(block) {
+  const lines = block.split("\n");
+  const start = lines.indexOf("    ignore:");
+  if (start === -1) return undefined;
+  let end = start + 1;
+  while (end < lines.length && lines[end].startsWith("      ")) end++;
+  return lines.slice(start + 1, end);
+}
+
+test("dependabot-ignore appends one dependency-name-only entry per pattern after the semver-major entry", () => {
+  const out = renderWithIgnore({ dependabotIgnore: IGNORE });
+  assert.doesNotThrow(() => assertNoUnresolvedTokens(out, "dependabot.yml"));
+  for (const eco of DEPENDABOT_ECOSYSTEMS) {
+    const patterns = ['      - dependency-name: "@acme/*"', '      - dependency-name: "acme-core"'];
+    const expected =
+      eco === "github-actions"
+        ? patterns
+        : [
+            '      - dependency-name: "*"',
+            "        update-types:",
+            '          - "version-update:semver-major"',
+            ...patterns,
+          ];
+    assert.deepEqual(ignoreLines(blockFor(out, eco)), expected, eco);
+  }
+});
+
+test("dependabot-ignore excludes each pattern from every group in every ecosystem block", () => {
+  const exclude = ["        exclude-patterns:", '          - "@acme/*"', '          - "acme-core"'];
+  for (const namedDependabotGroups of [undefined, { "django-stack": ["django", "django-*"] }, {}]) {
+    const out = renderWithIgnore({ dependabotIgnore: IGNORE, namedDependabotGroups });
+    const groups = Object.keys(namedDependabotGroups ?? DEFAULT_NAMED_DEPENDABOT_GROUPS);
+    for (const eco of DEPENDABOT_ECOSYSTEMS) {
+      const lines = blockFor(out, eco).split("\n");
+      const groupStarts = lines.flatMap((l, i) => (/^ {6}\S.*:$/.test(l) ? [i] : []));
+      const groupNames = groupStarts.map((i) => lines[i].trim().slice(0, -1));
+      assert.deepEqual(
+        groupNames,
+        [...groups, `${eco}-minor-and-patch`, `${eco}-security`],
+        `${eco} groups`,
+      );
+      for (const [n, start] of groupStarts.entries()) {
+        const end = groupStarts[n + 1] ?? lines.length;
+        const body = lines.slice(start + 1, end);
+        const at = body.indexOf(exclude[0]);
+        assert.notEqual(at, -1, `${eco} ${groupNames[n]} has exclude-patterns`);
+        assert.deepEqual(body.slice(at, at + exclude.length), exclude, `${eco} ${groupNames[n]}`);
+      }
+    }
+  }
+});
+
+test("renderDependabotYml rejects a repeated or named-group dependabot-ignore pattern with parseOrgConfig's message", () => {
+  const cases = [
+    [{ dependabotIgnore: ["x", "x"] }, { "dependabot-ignore": ["x", "x"] }],
+    [{ dependabotIgnore: ["vite"] }, { "dependabot-ignore": ["vite"] }],
+    [
+      { dependabotIgnore: ["django"], namedDependabotGroups: { d: ["django"] } },
+      { "dependabot-ignore": ["django"], "named-dependabot-groups": { d: ["django"] } },
+    ],
+  ];
+  for (const [options, config] of cases) {
+    let parseMessage;
+    assert.throws(
+      () => parseOrgConfig(JSON.stringify(config)),
+      (err) => {
+        parseMessage = err.message;
+        return true;
+      },
+    );
+    assert.throws(
+      () => renderWithIgnore(options),
+      (err) => err.message === parseMessage,
+    );
+    assert.match(parseMessage, /"dependabot-ignore"/);
+  }
+});
+
+test("dependabot-ignore absent renders byte-identical to the templates without its placeholder", () => {
+  assert.match(readAssetText("ecosystem-block.yml"), /^ {8}__EXCLUDE_PATTERNS_BLOCK__$/m);
+  const before = renderDependabotYml(
+    readAssetText("dependabot.yml"),
+    readAssetText("ecosystem-block.yml").replaceAll("        __EXCLUDE_PATTERNS_BLOCK__\n", ""),
+    CTX,
+  );
+  assert.equal(renderWithIgnore({}), before);
+  assert.equal(renderWithIgnore(undefined), before);
+  assert.doesNotMatch(before, /exclude-patterns/);
+});
+
+const cronLines = (text) => text.split("\n").filter((l) => /^\s*- cron:/.test(l));
+
+test("renderAutoRebaseSchedule replaces the template's cron run, one line per entry, in order, at the items' indent", () => {
+  const template = readAssetText("auto-rebase-prs.yml");
+  const schedule = ["0 9 * * 1-5", "60 * * * *", "*/5 0 1 1 0"];
+  const out = renderAutoRebaseSchedule(template, schedule);
+  assert.deepEqual(
+    cronLines(out),
+    schedule.map((e) => `    - cron: "${e}"`),
+  );
+  // Nothing but the cron run changed.
+  const before = template.split("\n");
+  const after = out.split("\n");
+  const first = before.findIndex((l) => /^\s*- cron:/.test(l));
+  const count = cronLines(template).length;
+  assert.deepEqual(after.slice(0, first), before.slice(0, first));
+  assert.deepEqual(after.slice(first + schedule.length), before.slice(first + count));
+});
+
+test("auto-rebase-prs.yml's default cron entries render unchanged with no schedule", () => {
+  assert.deepEqual(
+    cronLines(renderPrAutomationTemplate(readAssetText("auto-rebase-prs.yml"), CTX)),
+    [
+      '    - cron: "0 15-23 * * 1-5" # weekday window, local-day hours',
+      '    - cron: "0 0-2 * * 2-6" # same window, past the UTC date line',
+      '    - cron: "0 15 * * 0,6" # weekend, Sun (0) + Sat (6)',
+    ],
+  );
+});
+
+test("renderAutoRebaseSchedule throws on no schedule: key, on two, and on no cron item under it", () => {
+  const schedule = ["0 9 * * *"];
+  assert.throws(
+    () => renderAutoRebaseSchedule('on:\n  push:\n    - cron: "0 1 * * *"\n', schedule),
+    /exactly one schedule: key, found 0/,
+  );
+  assert.throws(
+    () =>
+      renderAutoRebaseSchedule(
+        'on:\n  schedule:\n    - cron: "0 1 * * *"\n  schedule:\n    - cron: "0 2 * * *"\n',
+        schedule,
+      ),
+    /exactly one schedule: key, found 2/,
+  );
+  assert.throws(
+    () => renderAutoRebaseSchedule("on:\n  schedule:\n    # none\n  push:\n", schedule),
+    /no - cron: item under schedule:/,
+  );
 });
 
 // Extract one ecosystem's rendered block (from its package-ecosystem

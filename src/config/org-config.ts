@@ -5,12 +5,11 @@
  * Each org runs the sweep from its own private sweeper repo, which
  * carries this file as org-owned content the converger never converges.
  * The sweep reads its path from `GH_REPO_CONFIG_FILE` and feeds the
- * parsed values into the pipeline seams that already exist
- * (`OrgRenderOptions.namedDependabotGroups`,
- * `OrgRenderOptions.prAutomationIdentity`). The resolved identity's
- * `appName` is also the slug the sweep ensures as a `protect-main`
- * bypass actor (`src/sweep.ts`), so the org's own App reaches the
- * ruleset and the rendered workflows from this one source.
+ * parsed render values into the pipeline through `OrgRenderOptions`'s
+ * fields. The resolved identity's `appName` is also the slug the sweep
+ * ensures as a `protect-main` bypass actor (`src/sweep.ts`), so the
+ * org's own App reaches the ruleset and the rendered workflows from
+ * this one source.
  *
  * The format is JSON, not YAML, because the release tarball is
  * dependency-free and runs under bare `node bin/gh-repo-config.js
@@ -34,7 +33,17 @@
  * `assets/` change carries.
  */
 import { readFile } from "node:fs/promises";
-import type { NamedDependabotGroups, PrAutomationIdentity } from "../converge/render.js";
+import {
+  assertDependabotIgnore,
+  DEFAULT_NAMED_DEPENDABOT_GROUPS,
+  dependabotRegistryEcosystems,
+  type DependabotRegistries,
+  type NamedDependabotGroups,
+  type PrAutomationIdentity,
+  REPO_CONTEXT_TOKENS,
+  UNRESOLVED_TOKEN_PATTERN,
+  unresolvedTokenWitness,
+} from "../converge/render.js";
 
 /**
  * The `sweeper-update-policy` values. Controls how the sweeper repo
@@ -72,11 +81,28 @@ export interface OrgConfig {
    */
   readonly namedDependabotGroups?: NamedDependabotGroups;
   /**
+   * The org's private Dependabot registries, each a flat definition
+   * carrying a `type` that `DEPENDABOT_REGISTRY_ECOSYSTEMS` maps, every
+   * field value a non-empty string or a boolean.
+   */
+  readonly dependabotRegistries?: DependabotRegistries;
+  /**
+   * Dependency-name patterns Dependabot never updates, none listed
+   * twice and none appearing verbatim in the effective named groups.
+   */
+  readonly dependabotIgnore?: readonly string[];
+  /**
    * The org's own PR-automation App. Every sub-key is required together
    * with the rest — mixing one org's App with another's secret names is
    * a footgun, not a default.
    */
   readonly prAutomationIdentity?: PrAutomationIdentity;
+  /**
+   * The cron entries `auto-rebase-prs.yml`'s `schedule:` renders, in
+   * order, replacing the template's default entries. Each is checked for
+   * the five-field shape only, never for valid field values.
+   */
+  readonly autoRebaseSchedule?: readonly string[];
   /**
    * A converger release tag of the form `vX.Y.Z`, leading `v` included.
    * Absent means latest. Its primary consumer is the sweeper workflow
@@ -113,7 +139,10 @@ const warnOnStderr: OrgConfigWarningSink = (warning) => {
 /** Top-level keys this converger version understands. */
 const KNOWN_KEYS = [
   "named-dependabot-groups",
+  "dependabot-registries",
+  "dependabot-ignore",
   "pr-automation-identity",
+  "auto-rebase-schedule",
   "version-pin",
   "sweeper-update-policy",
 ] as const;
@@ -131,6 +160,13 @@ const IDENTITY_KEYS = [
 
 /** A release tag: `v` then a bare `MAJOR.MINOR.PATCH` core. */
 const VERSION_PIN_PATTERN = /^v\d+\.\d+\.\d+$/;
+
+/**
+ * A cron entry's shape: five fields of printable ASCII characters
+ * (`!`–`~`) joined by single spaces, with no leading or trailing
+ * whitespace, no tab, and no control or non-ASCII character.
+ */
+const CRON_ENTRY_PATTERN = /^[!-~]+( [!-~]+){4}$/;
 
 /** `owner/repo`: exactly one slash, non-empty halves, no whitespace. */
 const SWEEPER_REPO_PATTERN = /^[^/\s]+\/[^/\s]+$/;
@@ -162,6 +198,57 @@ function parseNamedGroups(raw: unknown): NamedDependabotGroups {
     groups[name] = [...(patterns as string[])];
   }
   return groups;
+}
+
+function parseIgnore(raw: unknown, namedGroups: NamedDependabotGroups | undefined): string[] {
+  if (!Array.isArray(raw) || raw.length === 0) {
+    throw new Error(
+      'org config "dependabot-ignore": must be a non-empty array of dependency-name patterns',
+    );
+  }
+  for (const pattern of raw) {
+    if (typeof pattern !== "string" || pattern.length === 0) {
+      throw new Error('org config "dependabot-ignore": every pattern must be a non-empty string');
+    }
+  }
+  const patterns = [...(raw as string[])];
+  assertDependabotIgnore(patterns, namedGroups ?? DEFAULT_NAMED_DEPENDABOT_GROUPS);
+  return patterns;
+}
+
+function parseRegistries(raw: unknown): DependabotRegistries {
+  if (!isPlainObject(raw)) {
+    throw new Error(
+      'org config "dependabot-registries": must be an object mapping registry name to its definition',
+    );
+  }
+  if (Object.hasOwn(raw, "")) {
+    throw new Error('org config "dependabot-registries": every registry name must be non-empty');
+  }
+  return Object.fromEntries(
+    Object.entries(raw).map(([name, definition]) => [name, parseRegistry(name, definition)]),
+  );
+}
+
+function parseRegistry(name: string, definition: unknown): Record<string, string | boolean> {
+  const key = `dependabot-registries.${name}`;
+  if (!isPlainObject(definition)) {
+    throw new Error(`org config "${key}": must be an object carrying type`);
+  }
+  if (!Object.hasOwn(definition, "type")) {
+    throw new Error(`org config "${key}": required field type is missing`);
+  }
+  if (dependabotRegistryEcosystems(definition.type) === undefined) {
+    throw new Error(
+      `org config "${key}.type": unsupported registry type ${JSON.stringify(definition.type)}`,
+    );
+  }
+  for (const [field, value] of Object.entries(definition)) {
+    if (typeof value !== "boolean" && (typeof value !== "string" || value.length === 0)) {
+      throw new Error(`org config "${key}.${field}": must be a non-empty string or a boolean`);
+    }
+  }
+  return { ...(definition as Record<string, string | boolean>) };
 }
 
 /**
@@ -210,7 +297,32 @@ function requireIdentityString(raw: Record<string, unknown>, key: string): strin
       `org config "pr-automation-identity.${key}": required, must be a non-empty string`,
     );
   }
+  // An identity value is spliced into the PR-automation templates before
+  // their per-repo tokens resolve, so a `__…__` run it renders for some
+  // repo would fail that repo's unresolved-token assertion at sweep time
+  // rather than here.
+  const witness = unresolvedTokenWitness(value);
+  if (witness !== undefined) {
+    const { ctx, tokens } = witness;
+    throw new Error(
+      `org config "pr-automation-identity.${key}": must render no ${UNRESOLVED_TOKEN_PATTERN.source} run for any org name without an underscore and any repo and branch name without such a run, resolving only ${Object.values(REPO_CONTEXT_TOKENS).join(", ")}; for org ${JSON.stringify(ctx.org)}, repo ${JSON.stringify(ctx.repo)} and branch ${JSON.stringify(ctx.defaultBranch)} it renders ${tokens.join(", ")}`,
+    );
+  }
   return value;
+}
+
+function parseAutoRebaseSchedule(raw: unknown): string[] {
+  if (!Array.isArray(raw) || raw.length === 0) {
+    throw new Error('org config "auto-rebase-schedule": must be a non-empty array of cron strings');
+  }
+  for (const entry of raw) {
+    if (typeof entry !== "string" || !CRON_ENTRY_PATTERN.test(entry)) {
+      throw new Error(
+        `org config "auto-rebase-schedule": every entry must be five cron fields of printable ASCII separated by single spaces, got ${JSON.stringify(entry)}`,
+      );
+    }
+  }
+  return [...(raw as string[])];
 }
 
 function parseVersionPin(raw: unknown): string {
@@ -238,8 +350,11 @@ function parsePolicy(raw: unknown): SweeperUpdatePolicy {
  * @param onWarning where each unknown key's warning goes; defaults to
  *   stderr, so a caller that names no sink still cannot lose one.
  * @returns the resolved config.
- * @throws Error naming the offending key when any value has the wrong
- *   shape, or when the text is not a JSON object.
+ * @throws Error naming the offending key when any value fails its key's
+ *   check — a wrong shape, a `dependabot-ignore` pattern repeated or
+ *   found in an effective named group, or a `pr-automation-identity`
+ *   value that can render a `__…__` run — or when the text is not a JSON
+ *   object.
  */
 export function parseOrgConfig(
   text: string,
@@ -259,12 +374,23 @@ export function parseOrgConfig(
 
   warnUnknownKeys(parsed, onWarning);
 
+  const namedDependabotGroups =
+    "named-dependabot-groups" in parsed
+      ? parseNamedGroups(parsed["named-dependabot-groups"])
+      : undefined;
   const config: OrgConfig = {
-    ...("named-dependabot-groups" in parsed
-      ? { namedDependabotGroups: parseNamedGroups(parsed["named-dependabot-groups"]) }
+    ...(namedDependabotGroups !== undefined ? { namedDependabotGroups } : {}),
+    ...("dependabot-ignore" in parsed
+      ? { dependabotIgnore: parseIgnore(parsed["dependabot-ignore"], namedDependabotGroups) }
+      : {}),
+    ...("dependabot-registries" in parsed
+      ? { dependabotRegistries: parseRegistries(parsed["dependabot-registries"]) }
       : {}),
     ...("pr-automation-identity" in parsed
       ? { prAutomationIdentity: parseIdentity(parsed["pr-automation-identity"]) }
+      : {}),
+    ...("auto-rebase-schedule" in parsed
+      ? { autoRebaseSchedule: parseAutoRebaseSchedule(parsed["auto-rebase-schedule"]) }
       : {}),
     ...("version-pin" in parsed ? { versionPin: parseVersionPin(parsed["version-pin"]) } : {}),
     sweeperUpdatePolicy:

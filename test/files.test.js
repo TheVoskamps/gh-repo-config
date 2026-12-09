@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   buildDesiredFiles,
   assertNoUnresolvedTokens,
+  renderDependabotYml,
   renderNamedGroupsBlock,
   NAMED_DEPENDABOT_GROUPS,
   COMMUNITY_FILE_PATHS,
@@ -132,6 +133,136 @@ test("an org-supplied PR-automation identity reaches both PR-automation workflow
   }
   const others = (files) => files.filter((f) => !PR_AUTOMATION.includes(f.path));
   assert.deepEqual(others(overridden), others(bare));
+});
+
+test("an org auto-rebase schedule reaches auto-rebase-prs.yml's cron run and nothing else", () => {
+  const REBASE = ".github/workflows/auto-rebase-prs.yml";
+  const bare = buildDesiredFiles(CTX);
+  const schedule = ["0 9 * * 1-5", "0 21 * * 1-5"];
+  const scheduled = buildDesiredFiles(CTX, { autoRebaseSchedule: schedule });
+
+  const isCron = (l) => /^\s*- cron:/.test(l);
+  const rebaseOf = (files) => files.find((f) => f.path === REBASE).content.split("\n");
+  const bareLines = rebaseOf(bare);
+  const lines = rebaseOf(scheduled);
+  assert.deepEqual(
+    lines.filter(isCron),
+    schedule.map((e) => `    - cron: "${e}"`),
+  );
+  assert.deepEqual(
+    lines.filter((l) => !isCron(l)),
+    bareLines.filter((l) => !isCron(l)),
+  );
+  assert.equal(bareLines.filter(isCron).length, 3, "the template's default entries");
+  assert.doesNotThrow(() => assertNoUnresolvedTokens(lines.join("\n"), REBASE));
+
+  const others = (files) => files.filter((f) => f.path !== REBASE);
+  assert.deepEqual(others(scheduled), others(bare));
+});
+
+test("an auto-rebase schedule entry holding a __…__ run renders as written on every repo", () => {
+  const REBASE = ".github/workflows/auto-rebase-prs.yml";
+  const schedule = ["__FOO__ * * * *", "__GH_ORG__ 9 * * 1-5"];
+  const cronLinesOf = (ctx) =>
+    buildDesiredFiles(ctx, { autoRebaseSchedule: schedule })
+      .find((f) => f.path === REBASE)
+      .content.split("\n")
+      .filter((l) => /^\s*- cron:/.test(l));
+  const expected = ['    - cron: "__FOO__ * * * *"', '    - cron: "__GH_ORG__ 9 * * 1-5"'];
+  assert.deepEqual(cronLinesOf(CTX), expected);
+  assert.deepEqual(
+    cronLinesOf({ org: "Other", repo: "else", defaultBranch: CTX.defaultBranch }),
+    expected,
+  );
+});
+
+test("a registry name or value, or an ignore pattern, holding a __…__ run builds an identical dependabot.yml on every repo", () => {
+  const options = {
+    dependabotRegistries: {
+      npm: { type: "npm-registry", token: "${{secrets.MY__NPM__TOKEN}}" },
+      "__GH_ORG__-pypi": { type: "python-index", url: "https://__GH_REPO__.example" },
+    },
+    dependabotIgnore: ["__GH_REPO__-internal", "__FOO__"],
+  };
+  const dependabotOf = (ctx) =>
+    buildDesiredFiles(ctx, options).find((f) => f.path === ".github/dependabot.yml").content;
+  const a = dependabotOf(CTX);
+  assert.equal(dependabotOf({ org: "Other", repo: "else", defaultBranch: CTX.defaultBranch }), a);
+  assert.match(a, /^ {4}"token": "\$\{\{secrets\.MY__NPM__TOKEN\}\}"$/m);
+  assert.match(a, /^ {2}"__GH_ORG__-pypi":$/m);
+  assert.match(a, /^ {4}"url": "https:\/\/__GH_REPO__\.example"$/m);
+  assert.match(a, /^ {6}- "__GH_ORG__-pypi"$/m);
+  assert.match(a, /^ {6}- dependency-name: "__GH_REPO__-internal"$/m);
+  assert.match(a, /^ {6}- dependency-name: "__FOO__"$/m);
+  assert.match(a, /^ {10}- "__FOO__"$/m);
+});
+
+test("a per-repo token in a named group's name or pattern resolves per repo, as when the groups were part of the template", () => {
+  const namedDependabotGroups = {
+    "__GH_REPO__-sdk": ["@acme/*"],
+    acme: ["__GH_ORG__-x", "__DEFAULT_BRANCH__-y"],
+  };
+  const OTHER = { org: "Other", repo: "else", defaultBranch: "trunk" };
+  // The groups block spliced into the template before the token pass.
+  const asTemplate = readAssetText("ecosystem-block.yml").replace(
+    /^( *)__NAMED_GROUPS_BLOCK__$/m,
+    (_, indent) => indent + renderNamedGroupsBlock(namedDependabotGroups),
+  );
+  for (const ctx of [CTX, OTHER]) {
+    const content = buildDesiredFiles(ctx, { namedDependabotGroups }).find(
+      (f) => f.path === ".github/dependabot.yml",
+    ).content;
+    assert.equal(
+      content,
+      renderDependabotYml(readAssetText("dependabot.yml"), asTemplate, ctx, {
+        namedDependabotGroups: {},
+      }),
+    );
+    assert.match(content, new RegExp(`^ {6}${ctx.repo}-sdk:$`, "m"));
+    assert.match(content, new RegExp(`^ {10}- "${ctx.org}-x"$`, "m"));
+    assert.match(content, new RegExp(`^ {10}- "${ctx.defaultBranch}-y"$`, "m"));
+  }
+});
+
+test("a named group's name or pattern holding a run no per-repo token resolves fails the dependabot.yml render", () => {
+  for (const namedDependabotGroups of [{ acme: ["a__B__"] }, { __B__: ["acme"] }]) {
+    assert.throws(
+      () => buildDesiredFiles(CTX, { namedDependabotGroups }),
+      /Template \.github\/dependabot\.yml has unresolved placeholder\(s\).*__B__/,
+    );
+  }
+});
+
+test("a NUL in a named group's name renders as written", () => {
+  const namedDependabotGroups = { "a\u00000\u0000b": ["acme"] };
+  for (const options of [
+    { namedDependabotGroups },
+    { namedDependabotGroups, dependabotIgnore: ["x"] },
+  ]) {
+    const content = buildDesiredFiles(CTX, options).find(
+      (f) => f.path === ".github/dependabot.yml",
+    ).content;
+    assert.ok(content.split("\n").includes("      a\u00000\u0000b:"), JSON.stringify(content));
+  }
+});
+
+test("an identity value holding a line and a schedule: key leaves the org's schedule in the template's cron run", () => {
+  const REBASE = ".github/workflows/auto-rebase-prs.yml";
+  const prAutomationIdentity = {
+    appName: "acme-pr-bot",
+    appClientIdSecret: "ACME_ID",
+    appPrivateKeySecret: "ACME_KEY",
+    botSlug: 'acme[bot]\n  schedule:\n    - cron: "1 1 * * *"',
+  };
+  const schedule = ["0 9 * * 1-5"];
+  const content = buildDesiredFiles(CTX, {
+    prAutomationIdentity,
+    autoRebaseSchedule: schedule,
+  }).find((f) => f.path === REBASE).content;
+  const lines = content.split("\n");
+  assert.equal(lines.filter((l) => l === '    - cron: "0 9 * * 1-5"').length, 1);
+  assert.ok(!content.includes("0 15-23 * * 1-5"), "the template's default entries are replaced");
+  assert.ok(content.includes(prAutomationIdentity.botSlug), "the identity value renders as given");
 });
 
 test("the CodeQL config lands at the exact path the workflow's config-file: line references", () => {
