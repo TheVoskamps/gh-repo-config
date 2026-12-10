@@ -428,13 +428,14 @@ jobs:
       # Arms the Node version read and the CodeArtifact step. Reads the
       # default-branch checkout, before any pass checks out a PR head,
       # skipping the trees the install gate's own lockfile discovery
-      # skips.
+      # skips. Paths are NUL-terminated, so git quotes none and the
+      # exclusion's `^` anchors at the path's first character.
       - name: Detect a tracked Node lockfile
         id: node-lockfile
         run: |
           set -euo pipefail
-          tracked="$(git ls-files ':(glob)**/package-lock.json' ':(glob)**/pnpm-lock.yaml' ':(glob)**/yarn.lock' \
-            | grep -vE '(^|/)(node_modules|cdk\.out|\.build)/' || true)"
+          tracked="$(git ls-files -z ':(glob)**/package-lock.json' ':(glob)**/pnpm-lock.yaml' ':(glob)**/yarn.lock' \
+            | grep -zvE '(^|/)(node_modules|cdk\.out|\.build)/' | tr '\0' '\n' || true)"
           if [ -n "${tracked}" ]; then
             echo "present=true" >> "$GITHUB_OUTPUT"
           else
@@ -693,8 +694,8 @@ jobs:
         id: pnpm-present
         run: |
           set -euo pipefail
-          tracked="$(git ls-files ':(glob)**/pnpm-lock.yaml' \
-            | grep -vE '(^|/)(node_modules|cdk\.out|\.build)/' || true)"
+          tracked="$(git ls-files -z ':(glob)**/pnpm-lock.yaml' \
+            | grep -zvE '(^|/)(node_modules|cdk\.out|\.build)/' | tr '\0' '\n' || true)"
           pnpm=false
           pnpm_latest=false
           pnpm_root_unreadable=false
@@ -1174,9 +1175,11 @@ jobs:
               # (in practice the manifest is always unchanged here). The
               # list comes from `git diff` rather than a `git add` glob
               # pathspec, which is fatal when it matches no file -- an
-              # npm-only or pnpm-only repo lacks one lockfile name.
-              mapfile -t REGEN_FILES < <(git diff --name-only \
-                | grep -E '(^|/)(package-lock\.json|pnpm-lock\.yaml|package\.json)$' || true)
+              # npm-only or pnpm-only repo lacks one lockfile name. Paths
+              # are NUL-terminated, so git quotes none and the `$` anchor
+              # sees the path's last character.
+              mapfile -d '' -t REGEN_FILES < <(git diff -z --name-only \
+                | grep -zE '(^|/)(package-lock\.json|pnpm-lock\.yaml|package\.json)$' || true)
               # Name each package manager whose lockfile changed. `grep -q`
               # reads a here-string, not a pipe: it exits on its match, a
               # `printf` still writing into a pipe then dies of SIGPIPE, and
