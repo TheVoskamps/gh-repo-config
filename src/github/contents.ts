@@ -410,8 +410,10 @@ export class ContentsClient {
    *
    * @param exists `true` when the caller knows the branch exists, which
    *   saves the create attempt. `false` claims nothing: a branch can
-   *   outlive its PR, and the create GitHub then refuses with a 422 falls
-   *   back to the force-update.
+   *   outlive its PR, and the create GitHub then refuses as "Reference
+   *   already exists" falls back to the force-update.
+   * @throws when GitHub refuses the create for any other reason, such as a
+   *   ruleset restricting branch creation, with GitHub's own message.
    */
   async setBranchRef(
     owner: string,
@@ -426,9 +428,16 @@ export class ContentsClient {
         headers: { ...this.headers(), "content-type": "application/json" },
         body: JSON.stringify({ ref: `refs/heads/${branch}`, sha: commitSha }),
       });
+      const what = `Failed to create ref heads/${branch} for ${owner}/${repo}`;
       if (res.status !== 422) {
-        await this.json<unknown>(res, `Failed to create ref heads/${branch} for ${owner}/${repo}`);
+        await this.json<unknown>(res, what);
         return;
+      }
+      // GitHub answers 422 for every refused create, and only the message
+      // tells an existing branch from the rest.
+      const text = await res.text();
+      if (!text.includes("Reference already exists")) {
+        throw new Error(`${what}: 422 ${res.statusText} — ${text}`);
       }
     }
     const res = await this.doFetch(
@@ -443,17 +452,22 @@ export class ContentsClient {
   }
 
   /**
-   * Find an open PR whose head ref is `branch`, or `undefined` when none
+   * Find an open PR from `branch` into `base`, or `undefined` when none
    * is open. Used to decide "update the existing converger PR's branch"
    * vs "open a new PR", and to find the PR a tick with no diff closes.
+   *
+   * @param base the repo's default branch. A PR from the same branch into
+   *   any other one, such as a former default branch, never puts files on
+   *   the default branch, so it is not the PR a repo is stamped on.
    */
   async findOpenPullRequest(
     owner: string,
     repo: string,
     branch: string,
+    base: string,
   ): Promise<OpenPullRequestRef | undefined> {
     const res = await this.doFetch(
-      `${this.apiBase}/repos/${owner}/${repo}/pulls?state=open&head=${owner}:${branch}&per_page=100`,
+      `${this.apiBase}/repos/${owner}/${repo}/pulls?state=open&head=${owner}:${branch}&base=${encodeURIComponent(base)}&per_page=100`,
       { headers: this.headers() },
     );
     const body = await this.json<RawPull[]>(res, `Failed to list PRs for ${owner}/${repo}`);

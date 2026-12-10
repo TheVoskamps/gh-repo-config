@@ -71,9 +71,16 @@ export interface ConvergeResult {
   readonly changed: readonly string[];
   /**
    * The PR that carries the changes, or `undefined` when nothing
-   * differed (no branch, no PR) or under `dryRun`.
+   * differed (no branch, no PR). Under `dryRun`, present only when an open
+   * PR already carries them, so a real run would leave its branch alone.
    */
   readonly pullRequest?: PullRequestResult;
+  /**
+   * Under `dryRun`, the open PR whose branch a real run would move to this
+   * tick's files. Its current head holds others, so that head's checks say
+   * nothing about what the real run would merge.
+   */
+  readonly outdatedPullRequest?: { readonly number: number; readonly url: string };
   /** `true` when nothing differed, so there is no PR to wait on. */
   readonly noop: boolean;
   /**
@@ -142,6 +149,10 @@ function hasOwnCopy(desired: DesiredFile, existingPaths: ReadonlySet<string>): b
  * this tree and that single parent gets no commit and no ref update,
  * and its result carries `unchanged: true`.
  *
+ * An open PR that merges or closes while the files are compared and the
+ * tree is built starts the converge over, on the default branch as that
+ * left it.
+ *
  * @param client the git-data/PR client (already authenticated).
  * @param owner the target repo's owner (org/user).
  * @param repo the target repo's name (without owner).
@@ -167,7 +178,12 @@ export async function convergeRepoFiles(
   // auto-merge can merge it at any moment, and in the other order a merge
   // between the two reads would leave no open PR to find and a tree read
   // that predates the merge, so a no-op decided on files no longer there.
-  const existingPr = await client.findOpenPullRequest(owner, repo, CONVERGE_BRANCH);
+  const prBeforeRead = await client.findOpenPullRequest(
+    owner,
+    repo,
+    CONVERGE_BRANCH,
+    defaultBranch,
+  );
   const baseSha = await client.getBranchHeadSha(owner, repo, defaultBranch);
   const existingTree = await client.readTree(owner, repo, baseSha);
   const existingPaths = new Set(existingTree.keys());
@@ -191,39 +207,55 @@ export async function convergeRepoFiles(
   }
 
   if (changed.length === 0) {
-    if (existingPr === undefined) {
+    if (prBeforeRead === undefined) {
       return { changed: [], noop: true };
     }
     if (!dryRun) {
-      await client.closePullRequest(owner, repo, existingPr.number);
+      await client.closePullRequest(owner, repo, prBeforeRead.number);
     }
     return {
       changed: [],
       noop: true,
-      closedPullRequest: { number: existingPr.number, url: existingPr.url },
+      closedPullRequest: { number: prBeforeRead.number, url: prBeforeRead.url },
     };
-  }
-
-  const changedPaths = changed.map((f) => f.path);
-  if (dryRun) {
-    return { changed: changedPaths, noop: false };
   }
 
   // Create a blob per changed file, then one tree overlaying them on the
   // default-branch head's tree, then — unless an open PR's branch already
   // holds that tree on that base — a commit, then point the work branch
   // at it. The git-data flow lets each tree entry carry an explicit mode,
-  // so scripts land 100755.
-  const entries: { path: string; mode: string; sha: string }[] = [];
-  for (const file of changed) {
-    const sha = await client.createBlob(owner, repo, file.content);
-    entries.push({
-      path: file.path,
-      mode: file.executable ? FILE_MODE.executable : FILE_MODE.regular,
-      sha,
-    });
+  // so scripts land 100755. A dry run creates none of them.
+  const changedPaths = changed.map((f) => f.path);
+  const treeSha = dryRun
+    ? undefined
+    : await createConvergedTree(client, owner, repo, baseSha, changed);
+
+  // The reads and creates above take long enough for GitHub's native
+  // auto-merge to merge the PR meanwhile. The diff then predates the merge:
+  // a file the merged PR changed and this diff leaves out would stay as
+  // that PR left it. So the PR is read again, and one that is gone starts
+  // the converge over.
+  const existingPr = await client.findOpenPullRequest(owner, repo, CONVERGE_BRANCH, defaultBranch);
+  if (prBeforeRead !== undefined && existingPr?.number !== prBeforeRead.number) {
+    return convergeRepoFiles(client, owner, repo, dryRun, { ...options, communityFiles });
   }
-  const treeSha = await client.createTree(owner, repo, baseSha, entries);
+
+  if (treeSha === undefined) {
+    if (existingPr === undefined) {
+      return { changed: changedPaths, noop: false };
+    }
+    const { number, url, draft } = existingPr;
+    const headSha = await branchHeadHoldingTree(client, owner, repo, baseSha, (head) =>
+      commitHoldsFiles(client, owner, repo, head, existingTree, changed),
+    );
+    return headSha === undefined
+      ? { changed: changedPaths, noop: false, outdatedPullRequest: { number, url } }
+      : {
+          changed: changedPaths,
+          pullRequest: { number, url, headSha, updated: false, unchanged: true, draft },
+          noop: false,
+        };
+  }
 
   // This tick's changed paths decide the hold. They are diffed against
   // the DEFAULT branch, so the anchor is in every tick's changed set for
@@ -243,7 +275,13 @@ export async function convergeRepoFiles(
   // branch that already holds this tree on this base is left untouched.
   const heldSha =
     existingPr !== undefined
-      ? await branchHeadHoldingTree(client, owner, repo, treeSha, baseSha)
+      ? await branchHeadHoldingTree(
+          client,
+          owner,
+          repo,
+          baseSha,
+          (_, headTreeSha) => headTreeSha === treeSha,
+        )
       : undefined;
   const unchanged = heldSha !== undefined;
   const headSha =
@@ -304,24 +342,87 @@ export async function convergeRepoFiles(
   };
 }
 
+/** The git file mode a desired file is written with. */
+function fileMode(file: DesiredFile): string {
+  return file.executable ? FILE_MODE.executable : FILE_MODE.regular;
+}
+
+/** Create `files`' blobs and their tree over `baseSha`'s; returns its SHA. */
+async function createConvergedTree(
+  client: ContentsClient,
+  owner: string,
+  repo: string,
+  baseSha: string,
+  files: readonly DesiredFile[],
+): Promise<string> {
+  const entries: { path: string; mode: string; sha: string }[] = [];
+  for (const file of files) {
+    const sha = await client.createBlob(owner, repo, file.content);
+    entries.push({ path: file.path, mode: fileMode(file), sha });
+  }
+  return client.createTree(owner, repo, baseSha, entries);
+}
+
 /**
  * {@link CONVERGE_BRANCH}'s head SHA when that head is already the commit
- * this tick would write, else `undefined`: its tree is `treeSha` and its
- * only parent is `baseSha`. A default branch that moved since that commit
+ * this tick would write, else `undefined`: its only parent is `baseSha`
+ * and `holdsTree` accepts it. A default branch that moved since that commit
  * fails the parent test, so the branch is still reset onto the new head.
+ *
+ * @param holdsTree whether the head, given as its commit SHA and tree SHA,
+ *   has the tree this tick would write.
  */
 async function branchHeadHoldingTree(
   client: ContentsClient,
   owner: string,
   repo: string,
-  treeSha: string,
   baseSha: string,
+  holdsTree: (headSha: string, treeSha: string) => boolean | Promise<boolean>,
 ): Promise<string | undefined> {
   const headSha = await client.getBranchHeadSha(owner, repo, CONVERGE_BRANCH);
   const head = await client.getCommit(owner, repo, headSha);
   const holds =
-    head.treeSha === treeSha && head.parentShas.length === 1 && head.parentShas[0] === baseSha;
+    head.parentShas.length === 1 &&
+    head.parentShas[0] === baseSha &&
+    (await holdsTree(headSha, head.treeSha));
   return holds ? headSha : undefined;
+}
+
+/**
+ * Whether a commit's files are exactly `baseTree` overlaid with `changed`.
+ * This is how a dry run, which creates no tree to compare SHAs with, tells
+ * a branch already holding this tick's files.
+ */
+async function commitHoldsFiles(
+  client: ContentsClient,
+  owner: string,
+  repo: string,
+  commitSha: string,
+  baseTree: ReadonlyMap<string, ExistingBlob>,
+  changed: readonly DesiredFile[],
+): Promise<boolean> {
+  const tree = await client.readTree(owner, repo, commitSha);
+  const changedPaths = new Set(changed.map((f) => f.path));
+  const kept = [...baseTree].filter(([path]) => !changedPaths.has(path));
+  if (
+    tree.size !== kept.length + changed.length ||
+    kept.some(([path, { sha, mode }]) => {
+      const blob = tree.get(path);
+      return blob?.sha !== sha || blob.mode !== mode;
+    })
+  ) {
+    return false;
+  }
+  for (const file of changed) {
+    const blob = tree.get(file.path);
+    if (
+      blob?.mode !== fileMode(file) ||
+      (await client.readBlob(owner, repo, blob.sha)) !== file.content
+    ) {
+      return false;
+    }
+  }
+  return true;
 }
 
 /** The commit message for a converge commit, listing the changed paths. */

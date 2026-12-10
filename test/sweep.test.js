@@ -1177,7 +1177,11 @@ function staleRerunSweep({
     log: () => {},
     mergeClient,
     appSlug: "test-converger",
-    converge: () => ({ noop: false, changed: [".github/workflows/codeql.yml"] }),
+    converge: () => ({
+      noop: false,
+      changed: [".github/workflows/codeql.yml"],
+      pullRequest: { number: 1, url: "u" },
+    }),
     convergeGhas: (repo) => ({
       noop: true,
       results: [],

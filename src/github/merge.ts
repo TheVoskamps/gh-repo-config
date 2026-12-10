@@ -99,7 +99,11 @@ export type MergeOutcome =
   | "merged"
   /** A required check is red, or GitHub reports the PR not mergeable. */
   | "blocked"
-  /** All required checks are green/empty but at least one is still pending. */
+  /**
+   * No required check is red but at least one is still pending, or a dry
+   * run found that the real run would first move the PR's branch to other
+   * files, which restarts its checks.
+   */
   | "pending"
   /**
    * The PR is held for a person, so the merge pass never evaluated it
@@ -124,8 +128,9 @@ export type MergeOutcome =
    * Checks were green and mergeable at read time, but the merge call
    * itself got a 405/409 (head moved past the evaluated SHA, or
    * no-longer-mergeable) between the read and the merge attempt, or the
-   * sweep found the PR listed at a head other than the commit its converge
-   * step left on the branch and did not evaluate it. Retry next tick, not
+   * sweep did not evaluate the PR: it was listed at a head other than the
+   * commit the converge step left on the branch, or that step did not
+   * complete and so may have left an outdated PR open. Retry next tick, not
    * a failure.
    */
   | "awaiting-retry";

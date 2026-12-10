@@ -179,7 +179,11 @@ for (const withRuleset of [true, false]) {
     const staleCalls = [];
     const report = await runSweep(client, "O", V, {
       log: () => {},
-      converge: () => ({ changed: [], noop: true }),
+      converge: () => ({
+        changed: [".github/workflows/codeql.yml"],
+        pullRequest: { number: 3, url: "u" },
+        noop: false,
+      }),
       convergeDefaultSetup: () => ({
         outcome: "already-converged",
         staleConfigurationsDeleted: [],
@@ -200,7 +204,7 @@ for (const withRuleset of [true, false]) {
           if (repo === "list-throws" || repo === "current-throws") {
             throw new Error("HTTP 502 listing PRs");
           }
-          return [openPr(3, repo), openPr(4, repo)];
+          return repo === "healthy" ? [openPr(3, repo)] : [openPr(3, repo), openPr(4, repo)];
         },
         // evaluate-throws merges its first PR before the second one throws.
         evaluateAndMerge: async (o, repo, pr) => {
@@ -221,6 +225,50 @@ for (const withRuleset of [true, false]) {
     assert.deepEqual(rulesetCalls, withRuleset ? ["healthy"] : []);
   });
 }
+
+test("ordering gate: a repo where a PR other than its file PR merged is deferred and NOT stamped", async () => {
+  const filePr = {
+    changed: [".github/workflows/codeql.yml"],
+    pullRequest: { number: 3, url: "u" },
+    noop: false,
+  };
+  // PR 4 is the App's own, on another branch. What file convergence did,
+  // and the PRs the merge pass merges:
+  const cases = {
+    "file-pr-pending": { result: filePr, merges: [4] },
+    "both-merged": { result: filePr, merges: [3, 4] },
+    "file-noop": { result: { changed: [], noop: true }, merges: [4] },
+  };
+  const names = Object.keys(cases);
+  const client = fakeClient({
+    repos: names.map((repo) => ({ repo, mode: "opt-in", version: "0.1.0" })),
+  });
+  const rulesetCalls = [];
+  const report = await runSweep(client, "O", V, {
+    log: () => {},
+    converge: (repo) => cases[repo].result,
+    convergeRuleset: (repo) => {
+      rulesetCalls.push(repo);
+    },
+    mergeClient: {
+      listOwnOpenPullRequests: async (o, repo) => [
+        ...(cases[repo].result.noop ? [] : [openPr(3, repo)]),
+        { ...openPr(4, repo), headRef: "other-branch" },
+      ],
+      evaluateAndMerge: async (o, repo, pr) => {
+        const outcome = cases[repo].merges.includes(pr.number) ? "merged" : "pending";
+        return { pr, outcome, checks: [], reason: outcome };
+      },
+    },
+    appSlug: "conv",
+  });
+
+  assert.deepEqual(rulesetCalls, []);
+  assert.deepEqual(report.rulesetDeferred, names);
+  assert.deepEqual(report.stamped, []);
+  assert.deepEqual(client.stamped, []);
+  assert.deepEqual(report.failed, []);
+});
 
 test("without a ruleset step injected, stamping keeps pre-#16 behavior (no ordering gate)", async () => {
   const client = fakeClient({ repos: [{ repo: "legacy", mode: "opt-in", version: "0.1.0" }] });

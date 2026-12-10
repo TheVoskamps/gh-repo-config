@@ -110,7 +110,8 @@ switch (command) {
       }
       for (const repo of report.rulesetDeferred) {
         console.log(
-          `  ${repo}: protect-main ruleset deferred — file PR not yet merged (retry next tick)`,
+          `  ${repo}: protect-main ruleset deferred — file PR not yet merged, ` +
+            `or another converger PR merged this tick (retry next tick)`,
         );
       }
       for (const repo of report.staleConfigurationsUnfinished) {

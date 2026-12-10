@@ -31,6 +31,7 @@ function fakeFetch(routes) {
           status,
           statusText: route.statusText ?? "OK",
           json: async () => route.body ?? {},
+          text: async () => JSON.stringify(route.body ?? {}),
         };
       }
     }
@@ -269,10 +270,51 @@ test("the open PR is read before the default branch, so a merge between the two 
   assert.ok(at("/pulls?state=open") < at("/git/ref/heads/main"));
 });
 
+test("only a PR into the default branch is taken for the converger's own", async () => {
+  const fetch = fakeFetch([
+    ...readRoutes({ treeEntries: {}, blobs: {} }),
+    ...writeRoutes({ openPr: [OPEN_PR_7] }),
+  ]);
+  const client = new ContentsClient({ token: "t", fetch });
+  await convergeRepoFiles(client, OWNER, REPO, false);
+  const bases = fetch.calls
+    .filter((c) => c.url.includes("/pulls?state=open"))
+    .map((c) => new URL(c.url).searchParams.get("base"));
+  assert.deepEqual(bases, ["main", "main"]);
+});
+
+// The work branch's create, refused with GitHub's 422 and `message`.
+function refCreateRefused(message) {
+  return {
+    match: "/git/refs",
+    method: "POST",
+    status: 422,
+    statusText: "Unprocessable Entity",
+    body: { message },
+  };
+}
+
+test("a work branch GitHub refuses to create throws GitHub's reason, and is not force-updated", async () => {
+  const fetch = fakeFetch([
+    ...readRoutes({ treeEntries: {}, blobs: {} }),
+    refCreateRefused("Repository rule violations found"),
+    ...writeRoutes({ openPr: [] }),
+  ]);
+  const client = new ContentsClient({ token: "t", fetch });
+  await assert.rejects(
+    () => convergeRepoFiles(client, OWNER, REPO, false),
+    /Failed to create ref heads\/gh-repo-config\/converge .*: 422 .*Repository rule violations found/,
+  );
+  assert.deepEqual(
+    refWrites(fetch).map((c) => c.method),
+    ["POST"],
+  );
+});
+
 test("a work branch left without an open PR is force-updated, and a new PR opened from it", async () => {
   const fetch = fakeFetch([
     ...readRoutes({ treeEntries: {}, blobs: {} }),
-    { match: "/git/refs", method: "POST", status: 422, statusText: "Unprocessable Entity" },
+    refCreateRefused("Reference already exists"),
     ...writeRoutes({ openPr: [] }),
   ]);
   const client = new ContentsClient({ token: "t", fetch });

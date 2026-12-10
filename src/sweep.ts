@@ -37,7 +37,9 @@
  * opened that PR as a draft, which is what also stops GitHub's own
  * native auto-merge, a mechanism this pass has no say over — and the
  * draft half additionally covers a PR a maintainer drafts by hand,
- * which the reservation never sees.
+ * which the reservation never sees. Nor does the pass merge a PR whose
+ * head this tick's file convergence meant to close or replace and did not
+ * ({@link leftUnevaluated}).
  *
  * The GHAS / merge-button settings convergence step (issue #15) is
  * pure API mutations (no files, no PR) and runs alongside the file
@@ -56,8 +58,9 @@
  * the target's default branch (the phantom-check guard). Per
  * repo per tick: file render/PR -> merge pass -> the ruleset step runs
  * only once the repo's file convergence has reached the default branch
- * (file convergence was a no-op, or its converger PR merged this tick).
- * A repo whose file PR is still open is DEFERRED (ruleset skipped) and
+ * (file convergence was a no-op, or the PR it wrote merged this tick).
+ * A repo whose file PR is still open, or where the merge pass merged some
+ * other converger-authored PR, is DEFERRED (ruleset skipped) and
  * NOT stamped this tick; the next tick retries. This ordering gate
  * applies only when a ruleset step is injected — without one, every repo
  * whose file/GHAS/default-setup converge steps succeeded is stamped,
@@ -77,9 +80,14 @@ import {
   type OrgPropertiesClientOptions,
   type RepoPropertyValues,
 } from "./github/properties.js";
-import { MergeClient, type MergeAttemptResult, type MergeClientOptions } from "./github/merge.js";
+import {
+  MergeClient,
+  type MergeAttemptResult,
+  type MergeClientOptions,
+  type OpenPullRequest,
+} from "./github/merge.js";
 import { ContentsClient, type ContentsClientOptions } from "./github/contents.js";
-import { convergeRepoFiles, type ConvergeResult } from "./converge/writer.js";
+import { CONVERGE_BRANCH, convergeRepoFiles, type ConvergeResult } from "./converge/writer.js";
 import { readOrgCommunityFiles } from "./converge/community.js";
 import { sweeperHumanApprovalPaths, type CommunityFileContent } from "./converge/files.js";
 import { RepoSettingsClient, type RepoSettingsClientOptions } from "./github/settings.js";
@@ -230,12 +238,14 @@ export interface SweepReport {
   readonly rulesetResults: readonly SweepRulesetResult[];
   /**
    * Repos whose `protect-main` ruleset step was deferred this tick
-   * because their file convergence PR had not yet reached the default
-   * branch (opened this tick but not merged — checks pending). Per the
+   * because the default branch is not known to hold this tick's files:
+   * their file convergence PR has not merged (checks pending), or the
+   * merge pass merged another converger-authored PR, which can have
+   * changed those files after file convergence compared them. Per the
    * ordering gate, the ruleset (which requires the file PR's
    * status-check contexts) must not be asserted until its producing
    * workflows are on the default branch. These repos are also NOT
-   * stamped this tick — the next tick retries once the PR merges. Not a
+   * stamped this tick, so the next tick converges them again. Not a
    * failure.
    */
   readonly rulesetDeferred: readonly string[];
@@ -299,7 +309,10 @@ export interface SweepReport {
    * with a 405/409 between the read and the merge attempt (head moved /
    * no-longer-mergeable — also retried next tick), the PR was listed at a
    * head other than the commit this tick's converge left on its branch
-   * (also retried next tick), or the PR is held for
+   * (also retried next tick), the PR is on the converge branch of a repo
+   * whose file convergence failed or never started (also retried next
+   * tick), a dry run found that the real run would move the PR's branch to
+   * other files first, or the PR is held for
    * a person (issue #92's `awaiting-human` — it changes a reserved path
    * or it is a draft; a human resolves that one, except where the
    * reservation is withdrawn and the converge pass releases its own
@@ -355,8 +368,9 @@ function markFailed(results: SweepRepoResult[], repo: string, reason: string): v
  * One-line human-readable summary of a repo's {@link ConvergeResult}, for
  * the sweep's per-repo log line and the CLI's closing summary, so the two
  * never word one outcome differently — e.g. "PR #12 opened", "PR #12
- * updated", "PR #12 unchanged", "no diff, no PR", or "no diff, obsolete
- * PR #12 closed".
+ * updated", "PR #12 unchanged", "no diff, no PR", "no diff, obsolete
+ * PR #12 closed", or "3 file(s) would change (dry-run, PR #12 would be
+ * updated)".
  */
 export function describeConvergeResult(result: ConvergeResult, dryRun: boolean): string {
   if (result.noop) {
@@ -367,11 +381,65 @@ export function describeConvergeResult(result: ConvergeResult, dryRun: boolean):
   }
   const pr = result.pullRequest;
   if (!pr) {
-    // dryRun with a diff: files would change but no PR is opened.
-    return `${result.changed.length} file(s) would change (dry-run, no PR)`;
+    // dryRun with a diff no open PR carries: files would change but no PR
+    // is opened or updated.
+    const outdated = result.outdatedPullRequest;
+    return (
+      `${result.changed.length} file(s) would change (dry-run, ` +
+      (outdated === undefined
+        ? "no PR)"
+        : `PR #${outdated.number} would be updated) (${outdated.url})`)
+    );
   }
   const verb = pr.unchanged ? "unchanged" : pr.updated ? "updated" : "opened";
   return `PR #${pr.number} ${verb} (${pr.url})`;
+}
+
+/**
+ * The merge pass's outcome for a PR it must leave open without evaluating,
+ * or `undefined` when the PR's listed head is one it may merge. Each case
+ * is a head holding files this tick did not converge the repo to, whose
+ * checks may well be green.
+ *
+ * @param written the repo's file-convergence result, if it returned one.
+ * @param convergeFailed whether the repo was due and its file convergence
+ *   threw or never started. The PR on {@link CONVERGE_BRANCH} may then be
+ *   one it would have closed or replaced.
+ */
+function leftUnevaluated(
+  pr: OpenPullRequest,
+  written: ConvergeResult | undefined,
+  convergeFailed: boolean,
+): MergeAttemptResult | undefined {
+  if (convergeFailed && pr.headRef === CONVERGE_BRANCH) {
+    return {
+      pr,
+      outcome: "awaiting-retry",
+      checks: [],
+      reason: "file convergence did not complete, so the PR may be outdated — retrying next tick",
+    };
+  }
+  if (pr.number === written?.outdatedPullRequest?.number) {
+    return {
+      pr,
+      outcome: "pending",
+      checks: [],
+      reason: "[dry-run] would be updated to this sweep's files, and then await its checks",
+    };
+  }
+  // The list can lag behind this tick's push to the branch and show the
+  // head it replaced.
+  const headSha =
+    pr.number === written?.pullRequest?.number ? written.pullRequest.headSha : undefined;
+  if (headSha !== undefined && pr.headSha !== headSha) {
+    return {
+      pr,
+      outcome: "awaiting-retry",
+      checks: [],
+      reason: `PR head is ${pr.headSha}, not this sweep's commit ${headSha} — retrying next tick`,
+    };
+  }
+  return undefined;
 }
 
 /**
@@ -598,10 +666,12 @@ export interface SweepOptions {
    * {@link ConvergeResult} describing what it wrote (or would have
    * written, under `dryRun`); when it does, `runSweep` carries it into
    * {@link SweepReport.convergeResults}, and the merge pass skips the PR
-   * it reports closed and merges the PR it reports written only at that
-   * result's `headSha`. A stub that returns nothing (the common case in
-   * tests that don't care about file convergence) simply contributes no
-   * `convergeResults` entry.
+   * it reports closed, merges the PR it reports written only at that
+   * result's `headSha`, and counts only that PR's merge as these files
+   * reaching the default branch. When it throws, the merge pass leaves the
+   * PR on {@link CONVERGE_BRANCH} open. A stub that returns nothing (the
+   * common case in tests that don't care about file convergence) simply
+   * contributes no `convergeResults` entry, and any merge counts.
    */
   readonly converge?: (repo: string) => Promise<ConvergeResult | void> | ConvergeResult | void;
   /**
@@ -675,9 +745,10 @@ export interface SweepOptions {
    * rule: for each due repo not already failed this tick, the ruleset
    * step runs only once the repo's file convergence has reached the
    * default branch this tick — i.e. its file convergence was a no-op
-   * (nothing to merge) OR its converger PR merged in the merge pass this
+   * (nothing to merge) OR the PR it wrote merged in the merge pass this
    * tick. When the file PR is still open
-   * (opened this tick, checks pending), the ruleset is **deferred** and
+   * (opened this tick, checks pending), or the merge pass merged another
+   * converger-authored PR on the repo, the ruleset is **deferred** and
    * the repo is not stamped (see {@link SweepReport.rulesetDeferred}); the
    * next tick retries. `runSweepFromEnv` wires in the real
    * {@link convergeProtectMainRuleset}.
@@ -794,6 +865,9 @@ export async function runSweep(
   // ordering gate reads.
   const convergedOk: string[] = [];
   const fileConvergeNoop = new Map<string, boolean>();
+  // Due repos whose file convergence threw, or never started because the
+  // old stamp could not be cleared.
+  const fileConvergeFailed = new Set<string>();
   // Repos whose selection decision was NOT skip-unmanaged — i.e. the
   // repo is managed, whether or not it happened to be due for
   // convergence this tick. The merge pass (below) is scoped to this
@@ -830,6 +904,7 @@ export async function runSweep(
           const msg = err instanceof Error ? err.message : String(err);
           log(`  ${repo.repo}: stamp not cleared, not converging — ${msg}`);
           markFailed(results, repo.repo, `stamp clear failed: ${msg}`);
+          fileConvergeFailed.add(repo.repo);
           continue;
         }
       }
@@ -840,7 +915,6 @@ export async function runSweep(
       // attempted. Either failure still marks the repo `failed` overall
       // (via `markFailed`, which never clobbers an already-recorded
       // failure) and excludes it from `toStamp`.
-      let fileConvergeOk = true;
       // Default to no-op-true so a repo whose injected converge step
       // returns nothing (the common test stub) is treated as "no PR to
       // wait on" by the ordering gate, matching prior stamp-immediately
@@ -854,7 +928,7 @@ export async function runSweep(
           log(`  ${repo.repo}: ${describeConvergeResult(convergeResult, dryRun)}`);
         }
       } catch (err) {
-        fileConvergeOk = false;
+        fileConvergeFailed.add(repo.repo);
         const msg = err instanceof Error ? err.message : String(err);
         log(`  ${repo.repo}: convergence failed, not stamping — ${msg}`);
         // A convergence failure is its own outcome — distinct from
@@ -936,7 +1010,7 @@ export async function runSweep(
         repo.privateCodeSecurity === undefined &&
         codeSecurityDefaultRead.provenance !== "set";
 
-      if (fileConvergeOk && ghasConvergeOk && defaultSetupOk) {
+      if (!fileConvergeFailed.has(repo.repo) && ghasConvergeOk && defaultSetupOk) {
         convergedOk.push(repo.repo);
         fileConvergeNoop.set(repo.repo, repoFileNoop);
         if (codeSecurityUnresolved) codeSecurityUnresolvedRepos.add(repo.repo);
@@ -949,9 +1023,13 @@ export async function runSweep(
   // converger PRs merged this tick.
   const merged: MergeAttemptResult[] = [];
   const awaitingChecks: MergeAttemptResult[] = [];
-  // Repos that had at least one converger PR merged this tick — the
-  // ordering gate's "file convergence reached the default branch" signal.
+  // Repos whose file-convergence PR merged this tick — the ordering gate's
+  // "file convergence reached the default branch" signal.
   const mergedThisTick = new Set<string>();
+  // Repos where a converger-authored PR other than the one file convergence
+  // wrote merged this tick. It can have changed the files that convergence
+  // compared, so the ordering gate defers these repos to the next tick.
+  const otherMergedThisTick = new Set<string>();
   const mergeClient = options.mergeClient;
   if (mergeClient) {
     const appSlug = options.appSlug;
@@ -987,27 +1065,16 @@ export async function runSweep(
           // Still listed when a dry run left it open, or when the list lags
           // behind the close.
           if (pr.number === written?.closedPullRequest?.number) continue;
-          // The list can also lag behind this tick's push to the branch and
-          // show the head it replaced, whose checks may be green. Merging
-          // that head would land an earlier config's files and stamp the
-          // repo with this one.
-          const headSha =
-            pr.number === written?.pullRequest?.number ? written.pullRequest.headSha : undefined;
-          const attempt: MergeAttemptResult =
-            headSha !== undefined && pr.headSha !== headSha
-              ? {
-                  pr,
-                  outcome: "awaiting-retry",
-                  checks: [],
-                  reason: `PR head is ${pr.headSha}, not this sweep's commit ${headSha} — retrying next tick`,
-                }
-              : await mergeClient.evaluateAndMerge(org, repo.repo, pr, dryRun, {
-                  humanApprovalPaths,
-                });
+          const attempt =
+            leftUnevaluated(pr, written, fileConvergeFailed.has(repo.repo)) ??
+            (await mergeClient.evaluateAndMerge(org, repo.repo, pr, dryRun, {
+              humanApprovalPaths,
+            }));
           log(`  ${repo.repo}#${pr.number}: ${attempt.outcome} — ${attempt.reason}`);
           if (attempt.outcome === "merged") {
             merged.push(attempt);
-            mergedThisTick.add(repo.repo);
+            const landsFiles = written === undefined || pr.number === written.pullRequest?.number;
+            (landsFiles ? mergedThisTick : otherMergedThisTick).add(repo.repo);
           } else {
             awaitingChecks.push(attempt);
           }
@@ -1063,10 +1130,11 @@ export async function runSweep(
   // so the ordering gate can observe which repos' file
   // convergence reached the default branch this tick. For each repo still
   // in `convergedOk`:
-  //   - file convergence was a no-op (nothing to merge) OR its converger
-  //     PR merged this tick  -> assert the ruleset now (stamp-eligible),
-  //   - file PR opened this tick but not yet merged                 -> DEFER
-  //     the ruleset AND skip stamping (retried next tick).
+  //   - file convergence was a no-op (nothing to merge) OR the PR it wrote
+  //     merged this tick  -> assert the ruleset now (stamp-eligible),
+  //   - file PR not yet merged, or another converger-authored PR merged
+  //     this tick  -> DEFER the ruleset AND skip stamping (retried next
+  //     tick).
   // The gate applies only when a ruleset step is injected. Without one,
   // there is no ruleset pass, so `convergedOk` is the stamp candidates
   // directly, before the withholdings below.
@@ -1074,13 +1142,15 @@ export async function runSweep(
   if (convergeRulesetStep) {
     for (const repo of convergedOk) {
       const fileLandedOnDefault = (fileConvergeNoop.get(repo) ?? true) || mergedThisTick.has(repo);
-      if (!fileLandedOnDefault) {
-        // Ordering gate: file PR not on the default branch yet. Defer the
-        // ruleset and do not stamp — the next tick retries once it merges.
+      if (!fileLandedOnDefault || otherMergedThisTick.has(repo)) {
+        // Ordering gate: the default branch is not known to hold this
+        // tick's files. Defer the ruleset and do not stamp — the next tick
+        // converges the repo again.
         rulesetDeferred.push(repo);
-        log(
-          `  ${repo}: protect-main ruleset deferred — file convergence PR not yet merged (retry next tick, not stamping)`,
-        );
+        const why = fileLandedOnDefault
+          ? "another converger PR merged after file convergence"
+          : "file convergence PR not yet merged";
+        log(`  ${repo}: protect-main ruleset deferred — ${why} (retry next tick, not stamping)`);
         continue;
       }
       try {
