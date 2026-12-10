@@ -72,6 +72,20 @@ pull request an earlier run left open: it was rendered from an earlier
 config or release, and merging it would undo the state that run found
 converged.
 
+GitHub does not rewrite a pull request's description when its branch
+moves, so each sweep replaces a description that is not the one it
+renders, a hand edit included. The description then lists the files the
+pull request changes now, and explains the draft hold exactly while the
+pull request is held.
+
+A pull request can merge or be closed while the sweep is comparing a
+repo's files with it, which leaves that comparison out of date, so the
+converge starts over on the default branch as it then stands. After a
+few attempts that each end that way the sweep fails the repo, naming the
+pull request, and leaves it unstamped for the next run: a pull-request
+list that keeps showing a merged pull request as open would otherwise
+hold the sweep on one repo without end.
+
 ### Converger pull requests merge unattended
 
 The review that matters happens once, upstream, on the change to this

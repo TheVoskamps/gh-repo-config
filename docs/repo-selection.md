@@ -71,18 +71,17 @@ Sweep of <org>: version=<version>, default=opt-out (gh-repo-config-mode default_
   <repo>: skip-current — managed, stamp <stamp> is current (<version>+cfg.<hash>)
 ```
 
-A repo's decision is `skip-unmanaged`, `skip-current`, or `converge`.
-A managed repo is `skip-current` when its stamp is at or past the
-running version and carries the hash of the org config file the sweep
-read, and `converge` otherwise: its stamp is behind the running version,
-or carries another hash or none. A sweep that runs with no config file
-compares the version alone, and its `skip-current` line names the bare
-version.
+A repo's decision is `skip-unmanaged`, `skip-current`, or `converge`,
+and the text after the dash is its reason:
 
-A managed repo with no stamp logs `stamp (unset) behind <version>`. The
-stamp is unset on a repo never converged and while a converge of the
-repo is unfinished, so that line also marks a repo whose earlier
-converge did not complete.
+- `behind <version>` — the stamp names an older release than the one
+  running. `stamp (unset)` is a repo with no stamp: one never converged,
+  or one whose earlier converge did not complete.
+- `does not carry the current config hash <hash>` — the stamp was
+  written under other contents of the org config file, or with no config
+  file.
+- `is current (<stamp>)` — the parenthesis is the stamp this sweep
+  writes, which is the bare version when it runs with no config file.
 
 What the header's parenthesis reports, and what the run exits with:
 
@@ -170,6 +169,25 @@ its `converge` line, the repo logs one of these:
 - `no diff, obsolete PR #<N> would be closed (<url>)` — the default
   branch already holds every rendered file, and the real run closes the
   converger PR an earlier run left open.
+
+The dry run also logs each open PR the converger App authored on a
+managed repo as `<repo>#<N>: <outcome> — <reason>`, settled as the real
+run would leave it: in the draft state that run would set and, where it
+would move the branch, on the commit it would move it to.
+
+- `merged` — the real run would merge it. A PR it would first update
+  reads `merged` only where the default branch requires no checks.
+- `pending` — a required check has yet to pass. On a PR the real run
+  would update that is every required check, since none has run on the
+  new commit.
+- `blocked` — a required check is red, or GitHub reports the PR not
+  mergeable.
+- `awaiting-human` — the PR is a draft, or changes the sweeper repo's
+  own sweep workflow under `sweeper-update-policy: manual`. A draft the
+  real run would mark ready is read on its checks instead.
+- `awaiting-retry` — the repo's converge failed, so the PR may be one it
+  would have closed or replaced, or the PR is listed at another head
+  than the one the converge read.
 
 Let the next scheduled tick run, or dispatch the workflow without
 `dry-run`.
