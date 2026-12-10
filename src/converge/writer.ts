@@ -66,6 +66,13 @@ import {
 /** The fixed work-branch name the converger owns on every target repo. */
 export const CONVERGE_BRANCH = "gh-repo-config/converge";
 
+/**
+ * How many times one {@link convergeRepoFiles} call reads and compares a
+ * repo. One auto-merge needs a second attempt. A PR list that keeps showing
+ * a merged PR as open would otherwise need them without end.
+ */
+const MAX_CONVERGE_ATTEMPTS = 3;
+
 /** Outcome of converging one repo's files. */
 export interface ConvergeResult {
   /** Paths of the files that differed from the default branch's (may be empty). */
@@ -159,7 +166,9 @@ function hasOwnCopy(desired: DesiredFile, existingPaths: ReadonlySet<string>): b
  *
  * An open PR that merges or closes while the files are compared and the
  * tree is built, or that merges before a tick with no diff closes it,
- * starts the converge over, on the default branch as that left it.
+ * starts the converge over, on the default branch as that left it. When
+ * that happens on each of {@link MAX_CONVERGE_ATTEMPTS} attempts, it throws
+ * an error naming the PR, so the repo stays due and a later sweep retries it.
  *
  * @param client the git-data/PR client (already authenticated).
  * @param owner the target repo's owner (org/user).
@@ -177,10 +186,40 @@ export async function convergeRepoFiles(
   dryRun: boolean,
   options: DesiredFilesOptions = {},
 ): Promise<ConvergeResult> {
+  const communityFiles = options.communityFiles ?? (await readOrgCommunityFiles(client, owner));
+  for (let attempt = 1; ; attempt++) {
+    const outcome = await attemptConverge(client, owner, repo, dryRun, {
+      ...options,
+      communityFiles,
+    });
+    if (!("gonePullRequest" in outcome)) {
+      return outcome;
+    }
+    if (attempt === MAX_CONVERGE_ATTEMPTS) {
+      throw new Error(
+        `Gave up converging ${owner}/${repo} after ${attempt} attempts: ` +
+          `${owner}/${repo}#${outcome.gonePullRequest} was listed as open, then found not to be`,
+      );
+    }
+  }
+}
+
+/**
+ * One attempt of {@link convergeRepoFiles}. Returns the number of the PR it
+ * read as open, as `gonePullRequest`, when that PR merged or closed before
+ * the attempt could act on it: what the attempt compared may be out of date,
+ * and it has not moved the work branch or opened a PR.
+ */
+async function attemptConverge(
+  client: ContentsClient,
+  owner: string,
+  repo: string,
+  dryRun: boolean,
+  options: DesiredFilesOptions,
+): Promise<ConvergeResult | { readonly gonePullRequest: number }> {
   const defaultBranch = await client.getDefaultBranch(owner, repo);
   const ctx: RepoContext = { org: owner, repo, defaultBranch };
-  const communityFiles = options.communityFiles ?? (await readOrgCommunityFiles(client, owner));
-  const desired = buildDesiredFiles(ctx, { ...options, communityFiles });
+  const desired = buildDesiredFiles(ctx, options);
 
   // The open PR is read before the default branch. GitHub's native
   // auto-merge can merge it at any moment, and in the other order a merge
@@ -225,7 +264,7 @@ export async function convergeRepoFiles(
     // A PR that merged before the close may have put its files on the default
     // branch after the read above, so the no-op may no longer hold.
     if (!dryRun && !(await client.closePullRequest(owner, repo, prBeforeRead.number))) {
-      return convergeRepoFiles(client, owner, repo, dryRun, { ...options, communityFiles });
+      return { gonePullRequest: prBeforeRead.number };
     }
     return {
       changed: [],
@@ -251,7 +290,7 @@ export async function convergeRepoFiles(
   // the converge over.
   const existingPr = await client.findOpenPullRequest(owner, repo, CONVERGE_BRANCH, defaultBranch);
   if (prBeforeRead !== undefined && existingPr?.number !== prBeforeRead.number) {
-    return convergeRepoFiles(client, owner, repo, dryRun, { ...options, communityFiles });
+    return { gonePullRequest: prBeforeRead.number };
   }
 
   // This tick's changed paths decide the hold. They are diffed against

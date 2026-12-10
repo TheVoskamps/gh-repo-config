@@ -20,6 +20,8 @@ import {
 
 const ORG = "O";
 const REPO = "fixture-repo";
+// A second repo, with nothing to converge, that a sweep reaches after `REPO`.
+const NEXT_REPO = "next-repo";
 const V = "9.9.9";
 
 // `A` and `C` are different file bytes that render the same payload. `B`
@@ -78,6 +80,8 @@ function fakeRepo({ sweeper = false } = {}) {
   let prCount = 0;
   let failing;
   let interrupt;
+  let listedPr;
+  let withNextRepo;
   let requests = 0;
 
   const treeSha = (tree) => JSON.stringify([...tree].sort(([a], [b]) => (a < b ? -1 : 1)));
@@ -144,10 +148,12 @@ function fakeRepo({ sweeper = false } = {}) {
         if (exists && state.branch === undefined) throw new Error(`no ref heads/${branch}`);
         state.branch = sha;
       }),
-    findOpenPullRequest: async () =>
-      state.pr
-        ? { number: state.pr, url: "u", nodeId: "n", draft: state.draft, body: state.body }
-        : undefined,
+    findOpenPullRequest: async () => {
+      const number = listedPr();
+      return number
+        ? { number, url: "u", nodeId: "n", draft: state.draft, body: state.body }
+        : undefined;
+    },
     createPullRequest: async (o, r, branch, base, title, body, draft) =>
       write("createPullRequest", () => {
         state.pr = ++prCount;
@@ -190,21 +196,26 @@ function fakeRepo({ sweeper = false } = {}) {
   const properties = {
     readDefaultMode: async () => ({ provenance: "set", raw: "opt-in" }),
     readPrivateCodeSecurityDefault: async () => ({ provenance: "set", raw: "leave-as-is" }),
-    readAllRepoValues: async () => [{ repo: REPO, mode: "opt-in", version: state.stamp }],
+    readAllRepoValues: async () => [
+      { repo: REPO, mode: "opt-in", version: state.stamp },
+      ...(withNextRepo ? [{ repo: NEXT_REPO, mode: "opt-in" }] : []),
+    ],
     clearVersion: async () =>
       write("clearVersion", () => {
         state.stamp = undefined;
       }),
     stampVersion: async (names, stamp) =>
       write("stampVersion", () => {
-        state.stamp = stamp;
+        if (names.includes(REPO)) state.stamp = stamp;
       }),
   };
 
   /**
    * Run one sweep. `green` is whether an open PR's checks have passed, on
    * any head, or with `"before"` only on the head it had before this sweep.
-   * `required` is the default branch's required checks.
+   * `required` is the default branch's required checks. `listed` gives the
+   * number of the PR each read of the PR list shows as open, when that is not
+   * the repo's open PR. `nextRepo` adds `NEXT_REPO` to the sweep.
    */
   async function tick(
     configName,
@@ -215,6 +226,8 @@ function fakeRepo({ sweeper = false } = {}) {
       fail,
       dryRun = false,
       listedHead,
+      listed = () => state.pr,
+      nextRepo = false,
       interrupt: tickInterrupt,
     } = {},
   ) {
@@ -223,21 +236,25 @@ function fakeRepo({ sweeper = false } = {}) {
     const headBefore = state.branch;
     failing = fail;
     interrupt = tickInterrupt;
+    listedPr = listed;
+    withNextRepo = nextRepo;
     requests = 0;
     // The real client's decisions over this repo's state.
     const mergeClient = Object.assign(new MergeClient({ token: "t" }), {
-      listOwnOpenPullRequests: async () =>
-        state.pr
+      listOwnOpenPullRequests: async (o, r) => {
+        const number = r === REPO ? listedPr() : null;
+        return number
           ? [
               {
-                number: state.pr,
+                number,
                 headSha: listedHead ?? state.branch,
                 headRef: CONVERGE_BRANCH,
                 baseRef: "main",
                 draft: state.draft,
               },
             ]
-          : [],
+          : [];
+      },
       listChangedFiles: async () => changedBy(state.branch).map(([path]) => path),
       getRequiredCheckContexts: async () => required,
       evaluateRequiredChecks: async (o, r, headSha, contexts) => {
@@ -251,8 +268,10 @@ function fakeRepo({ sweeper = false } = {}) {
       configHash: hash,
       dryRun,
       ...policyOptions,
-      converge: () =>
-        convergeRepoFiles(contents, ORG, REPO, dryRun, { ...options, ...policyOptions }),
+      converge: (name) =>
+        name === NEXT_REPO
+          ? { changed: [], noop: true }
+          : convergeRepoFiles(contents, ORG, REPO, dryRun, { ...options, ...policyOptions }),
       convergeRuleset: () => ({ outcome: "unchanged" }),
       mergeClient,
       appSlug: "conv",
@@ -429,6 +448,43 @@ test("an obsolete PR that auto-merges before its close restarts the converge on 
     assert.equal(report.convergeResults[0].result.pullRequest.number, 2, label);
     assert.deepEqual(repo.holds(), ["A", "C"], label);
     assert.equal(repo.stampedWith(), "A", label);
+  }
+});
+
+test("a PR list that keeps showing a merged PR as open fails the repo, and the sweep goes on", async () => {
+  for (const [label, config, dryRun, shown] of [
+    // No diff: each attempt finds the PR merged when it closes it.
+    ["always listed", "B", false, () => 1],
+    // A diff: each attempt's second read of the list no longer shows the PR.
+    ["listed on every other read", "A", false, (read) => (read % 2 === 1 ? 1 : null)],
+    ["listed on every other read, dry run", "A", true, (read) => (read % 2 === 1 ? 1 : null)],
+  ]) {
+    const repo = fakeRepo();
+    await repo.tick("B");
+    repo.autoMerge({ deleteBranch: false });
+    const before = { ...repo.state };
+    let reads = 0;
+    const listed = () => {
+      reads += 1;
+      if (reads > 100) throw new Error("the PR list is read without end");
+      return shown(reads);
+    };
+    const report = await repo.tick(config, { green: true, dryRun, listed, nextRepo: true });
+    assert.deepEqual(report.failed, [REPO], label);
+    assert.match(
+      report.results[0].reason,
+      /Gave up converging O\/fixture-repo after 3 attempts: O\/fixture-repo#1 /,
+      label,
+    );
+    assert.deepEqual(report.merged, [], label);
+    assert.deepEqual(report.converged, [NEXT_REPO], label);
+    assert.deepEqual(repo.state, before, label);
+    assert.equal(repo.state.stamp, undefined, label);
+
+    // Once the list has caught up, a later sweep settles the repo.
+    await repo.tick(config, { green: true });
+    assert.equal(repo.stampedWith(), config, label);
+    assert.ok(repo.holds().includes(config), label);
   }
 });
 
