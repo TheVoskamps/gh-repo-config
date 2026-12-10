@@ -320,13 +320,12 @@ from:
 
 The job holds an App token that can push, so every script it runs is
 the default branch's copy, never a PR head's. The action and its script
-are the default branch's copies, because the action runs while the
-default-branch checkout is in place. The regen runs the default branch's
-copy of `auto-rebase-lockfile-regen.sh`, taken before any PR head is
-checked out, so a PR head that rewrites the script does not change what
-runs with the App token and the CodeArtifact configuration. The job
-reads that copy into memory before the first regen, so nothing a regen
-runs can rewrite the script a later PR's regen runs.
+run while the default-branch checkout is in place. The job takes
+`auto-rebase-lockfile-regen.sh` before any PR head is checked out, so a
+PR head that rewrites the script does not change what runs with the App
+token and the CodeArtifact configuration. It reads the script into
+memory before the first regen, so nothing a regen runs can rewrite the
+script a later PR's regen runs.
 
 A PR head still supplies the manifests the regen resolves, and its
 `.pnpmfile.cjs`, whose hooks run in the regen's pnpm process.
