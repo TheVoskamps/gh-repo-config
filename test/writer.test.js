@@ -1388,10 +1388,10 @@ test("listBranchCommits reads every page of the comparison, oldest first, with e
 /**
  * An in-memory repo behind the ContentsClient methods `convergeRepoFiles`
  * calls, with history: `main` starts as one commit holding a README, and
- * `push`, `merge`, `advanceMain` and `rebaseOntoMain` act as other people
- * and workflows would. A tree's SHA is its sorted entries, a commit's
- * `c<n>` in creation order, and each commit's author login the one its
- * author email was made from. A commit created with no author is the
+ * `push`, `merge`, `mergeInto`, `advanceMain` and `rebaseOntoMain` act as
+ * other people and workflows would. A tree's SHA is its sorted entries, a
+ * commit's `c<n>` in creation order, and each commit's author login the one
+ * its author email was made from. A commit created with no author is the
  * converger App's bot's, as GitHub records it for the App's token.
  */
 function gitRepo() {

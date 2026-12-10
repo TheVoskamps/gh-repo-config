@@ -44,9 +44,10 @@
  *   already-open non-draft PR is converted to one on any tick whose
  *   changed paths include that workflow, or that leaves a branch head
  *   differing from the default branch at it, whether or not the tick lands
- *   a commit on its branch. Draft state is the hold itself: nothing merges a draft
- *   PR, so the reservation does not rest on a ruleset that a first-tick
- *   sweeper repo does not have yet, nor on any workflow's cooperation.
+ *   a commit on its branch. Draft state is the hold itself: nothing merges
+ *   a draft PR, so the reservation does not rest on a ruleset that a
+ *   first-tick sweeper repo does not have yet, nor on any workflow's
+ *   cooperation.
  *   The hold is re-asserted on every tick with a diff, so marking such
  *   a PR ready without merging it holds only until the next one.
  *   Under a policy that stops reserving that path — `auto` or `off` —
@@ -349,9 +350,10 @@ async function attemptConverge(
   // diffed against the DEFAULT branch, so the anchor is in every tick's
   // changed set for as long as the PR is unmerged, and the hold is therefore
   // re-asserted each tick, an unchanged branch included: a maintainer who
-  // marks the held PR ready and then waits has it drafted again on the next one. Landing it means marking it ready and
-  // merging it in one sitting. The failure direction is deliberate — more
-  // holding, never an unattended merge.
+  // marks the held PR ready and then waits has it drafted again on the next
+  // one. Landing it means marking it ready and merging it in one sitting. The
+  // failure direction is deliberate — more holding, never an unattended
+  // merge.
   const reserved = sweeperHumanApprovalPaths(owner, repo, options);
   const touchesReserved = (paths: readonly string[]): boolean =>
     paths.some((p) => reserved.includes(p));
@@ -377,7 +379,8 @@ async function attemptConverge(
     reserved.length > 0 &&
     !commits.every(isConvergers) &&
     touchesReserved(pathsBetween(existingTree, await client.readTree(owner, repo, headSha)));
-  // The replay of the other authors' among `commits` onto a new converger commit.
+  // The plan for replaying the other authors' commits among `commits` onto a
+  // new converger commit.
   const planFor = (commits: readonly BranchCommit[]): Promise<ReplayPlan> =>
     planReplay(
       client,

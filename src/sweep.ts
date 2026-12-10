@@ -435,8 +435,8 @@ const CONVERGE_SKIPPED_REASON =
  * the one this tick's file convergence left on the branch: its checks may be
  * green while it holds files this tick did not converge the repo to. That
  * head is the converger's commit, or another author's commit kept on top of
- * it. Such a PR is still reported as held for
- * a human when it is. Any other PR may be merged at its listed head.
+ * it. Such a PR is still reported as held for a human when it is. Any other
+ * PR may be merged at its listed head.
  *
  * A dry run settles the PR file convergence reported on as the real run
  * would leave it: with that run's draft state and, when its branch would
