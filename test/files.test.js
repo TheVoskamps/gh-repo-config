@@ -627,7 +627,7 @@ test("the install gate and the lockfile regen take Node from the repo, falling b
   // the file, quoting what it found and listing the accepted forms for its
   // kind, with no traceback, exits 0, and reports `rejected` with no
   // version, so `Set up Node` falls back to Node 22.
-  const fails = (file, kind, tree, found, opts) => {
+  const rejects = (file, kind, tree, found, opts) => {
     const run = detect(tree, opts);
     assert.equal(run.status, 0, JSON.stringify(tree) + run.stdout + run.stderr);
     assert.equal(run.stderr, "", run.stderr);
@@ -674,7 +674,7 @@ test("the install gate and the lockfile regen take Node from the repo, falling b
     assert.equal(installs({ [file]: "100\n" }), "100");
     assert.equal(installs({ [file]: `${"9".repeat(5000)}\n` }), "9".repeat(5000));
     floored(file, { [file]: "0021\n" }, "0021");
-    fails(file, "plain", { [file]: "system\n" }, JSON.stringify("system\n"));
+    rejects(file, "plain", { [file]: "system\n" }, JSON.stringify("system\n"));
     for (const body of [
       "# 20\n",
       "# the LTS line\n20\n",
@@ -699,7 +699,7 @@ test("the install gate and the lockfile regen take Node from the repo, falling b
       JSON.stringify({ volta: { node: "20" } }),
       '[tools]\nnode = "20"\n',
     ]) {
-      fails(file, "plain", { [file]: body }, JSON.stringify(body));
+      rejects(file, "plain", { [file]: body }, JSON.stringify(body));
     }
   }
 
@@ -720,8 +720,8 @@ test("the install gate and the lockfile regen take Node from the repo, falling b
     installs({ "mise.toml": '[tools]\npython = "3.12"\n', ".tool-versions": "nodejs 24\n" }),
     "24",
   );
-  fails("mise.toml", "mise", mise('[tools]\nnode = "system"\n'), '[tools] node = "system"');
-  fails(
+  rejects("mise.toml", "mise", mise('[tools]\nnode = "system"\n'), '[tools] node = "system"');
+  rejects(
     "mise.toml",
     "mise",
     mise("[tools]\nnode = { version = 20 }\n"),
@@ -739,13 +739,13 @@ test("the install gate and the lockfile regen take Node from the repo, falling b
     "[tools]\nnode = {}\n",
     '[tools]\nnode = { version = "system" }\n',
   ]) {
-    fails("mise.toml", "mise", mise(body));
+    rejects("mise.toml", "mise", mise(body));
   }
   // A mise file that does not parse as TOML specifies Node, and is rejected.
   for (const body of ["[tools\nnode = 20\n", "20\n", '[tools]\nnode = "18"\nnode = "20"\n']) {
-    fails("mise.toml", "mise", mise(body), "text that does not parse as TOML");
+    rejects("mise.toml", "mise", mise(body), "text that does not parse as TOML");
   }
-  fails(
+  rejects(
     "mise.toml",
     "mise",
     mise(Buffer.from([0x5b, 0xff, 0x5d])),
@@ -753,13 +753,13 @@ test("the install gate and the lockfile regen take Node from the repo, falling b
   );
   // A hex integer too long for json to write in decimal is quoted in hex.
   const hex = `0x${"f".repeat(5000)}`;
-  fails(
+  rejects(
     "mise.toml",
     "mise",
     mise(`[tools]\nnode = ${hex}\n`),
     `[tools] node = ${hex.slice(0, 300)}...`,
   );
-  fails(
+  rejects(
     "mise.toml",
     "mise",
     mise(`[tools]\nnode = { version = ${hex} }\n`),
@@ -767,7 +767,11 @@ test("the install gate and the lockfile regen take Node from the repo, falling b
   );
   // However deeply a [tools] node nests, the step rejects it with the message.
   for (const depth of [10, 100, 300, 1000, 5000]) {
-    fails("mise.toml", "mise", mise(`[tools]\nnode = ${"[".repeat(depth)}${"]".repeat(depth)}\n`));
+    rejects(
+      "mise.toml",
+      "mise",
+      mise(`[tools]\nnode = ${"[".repeat(depth)}${"]".repeat(depth)}\n`),
+    );
   }
 
   // .tool-versions: a node or nodejs line specifies Node, and exactly one
@@ -783,7 +787,7 @@ test("the install gate and the lockfile regen take Node from the repo, falling b
   for (const body of ["python 3.12.1\n", "# node 20\n", "nodenv 1.0\n", "Node 20\n", ""]) {
     assert.equal(installs(tv(body)), "22", body);
   }
-  fails(".tool-versions", "tool-versions", tv("node 20\nnodejs 22\n"), '"node 20", "nodejs 22"');
+  rejects(".tool-versions", "tool-versions", tv("node 20\nnodejs 22\n"), '"node 20", "nodejs 22"');
   for (const body of [
     "node 20 18\n",
     "node\n",
@@ -792,20 +796,24 @@ test("the install gate and the lockfile regen take Node from the repo, falling b
     "node # 20\n",
     "node lts\n",
   ]) {
-    fails(".tool-versions", "tool-versions", tv(body));
+    rejects(".tool-versions", "tool-versions", tv(body));
   }
 
   // A symlink, a candidate reached through one, and a candidate that is
   // not a regular file are each rejected.
-  fails(".nvmrc", "plain", { real: "20\n" }, "a symlink", { links: { ".nvmrc": "real" } });
-  fails(".tool-versions", "tool-versions", { real: "node 20\n" }, "a symlink", {
+  rejects(".nvmrc", "plain", { real: "20\n" }, "a symlink", { links: { ".nvmrc": "real" } });
+  rejects(".tool-versions", "tool-versions", { real: "node 20\n" }, "a symlink", {
     links: { ".tool-versions": "real" },
   });
-  fails(".config/mise.toml", "mise", { "real/mise.toml": '[tools]\nnode = "20"\n' }, "a symlink", {
-    links: { ".config": "real" },
-  });
-  fails(".node-version", "plain", {}, "a symlink", { links: { ".node-version": "missing" } });
-  fails(".nvmrc", "plain", {}, "no regular file", { dirs: [".nvmrc"] });
+  rejects(
+    ".config/mise.toml",
+    "mise",
+    { "real/mise.toml": '[tools]\nnode = "20"\n' },
+    "a symlink",
+    { links: { ".config": "real" } },
+  );
+  rejects(".node-version", "plain", {}, "a symlink", { links: { ".node-version": "missing" } });
+  rejects(".nvmrc", "plain", {}, "no regular file", { dirs: [".nvmrc"] });
 
   // Candidates are taken in order, and the first that specifies Node
   // decides: a later one is never read, even when it is in no accepted
@@ -820,8 +828,8 @@ test("the install gate and the lockfile regen take Node from the repo, falling b
   // A version below the floor is still the first candidate's: a later one
   // is never read.
   floored(".nvmrc", { ".nvmrc": "20\n", ".tool-versions": "nodejs 24\n" }, "20");
-  fails(".nvmrc", "plain", { ".nvmrc": "system\n", ".tool-versions": "nodejs 20\n" });
-  fails("mise.toml", "mise", {
+  rejects(".nvmrc", "plain", { ".nvmrc": "system\n", ".tool-versions": "nodejs 20\n" });
+  rejects("mise.toml", "mise", {
     "mise.toml": '[tools]\nnode = "lts"\n',
     ".tool-versions": "nodejs 20\n",
   });
