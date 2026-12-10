@@ -197,8 +197,7 @@ function hasOwnCopy(desired: DesiredFile, existingPaths: ReadonlySet<string>): b
  *
  * The commit's base is always the **current default-branch head**, so a
  * stale prior-run branch is reset onto the latest default head rather
- * than stacked on an outdated base — the "update the existing branch"
- * path the issue calls for. An open PR's branch whose converger commit
+ * than stacked on an outdated base. An open PR's branch whose converger commit
  * already has this tree and that single parent, with nothing but other
  * authors' commits after it, gets no commit and no ref update, and its
  * result carries `unchanged: true`.

@@ -440,7 +440,8 @@ const CONVERGE_SKIPPED_REASON =
  *
  * A dry run settles the PR file convergence reported on as the real run
  * would leave it: with that run's draft state and, when its branch would
- * move, that run's commit.
+ * move, at the new head that run would leave on it, where no check has run
+ * yet.
  *
  * @param written the repo's file-convergence result, if it returned one.
  * @param notConverged why the repo's file convergence did not complete this
