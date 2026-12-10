@@ -139,8 +139,9 @@
 #     `.pnpmfile.cjs`, so its hooks still run in the install and can
 #     read the CodeArtifact token and the AWS session credentials
 #     (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`)
-#     the CodeArtifact step exports to every later step. The checkout
-#     persists no credential.
+#     the CodeArtifact step exports to every later step. The gate script
+#     starts without the OIDC token-request variables `id-token: write`
+#     sets, and the checkout persists no credential.
 #
 # Placeholders:
 #   __DEFAULT_BRANCH__   Default branch of the target repo. The gate
@@ -320,11 +321,15 @@ jobs:
         if: ${{ steps.detect.outputs.node == 'true' }}
         run: |
           set -euo pipefail
-          node_version=""
-          if ! node_version="$(python3 -c '
+          detected=""
+          if ! detected="$(python3 -c '
           # Prints the Node version held by the first candidate at the repo
           # root that specifies Node, or 22 when no candidate does, and exits
-          # 0. When that candidate is in no accepted form, it prints an error
+          # 0. Node 22 is the floor: for a version below it, a MAJOR below 22
+          # or an lts/ codename of a line below 22, it prints 22 and then, on a
+          # second line, a warning naming the file, quoting its version and
+          # naming the floor, which the step writes as a ::warning. When
+          # that candidate is in no accepted form, it prints an error
           # naming the file, quoting what it found and listing the accepted
           # forms for its kind, encoded as a workflow command message, and
           # exits 1 without reading a later candidate.
@@ -371,6 +376,9 @@ jobs:
               "tool-versions": f"exactly one node or nodejs line, which, any # comment removed, is that word and {A_VERSION}",
           }
           QUOTE_CAP = 300
+          FLOOR = 22
+          # The lts/ codenames of the lines below FLOOR.
+          BELOW_FLOOR = ("argon", "boron", "carbon", "dubnium", "erbium", "fermium", "gallium", "hydrogen", "iron")
 
 
           class Rejected(Exception):
@@ -420,6 +428,16 @@ jobs:
                   if words and words[0] in ("node", "nodejs"):
                       found.append((line, words))
               return found
+
+
+          def below_floor(version):
+              # Whether an accepted version names a line below FLOOR. The MAJOR is
+              # compared as a digit string, so no length of it is too long to read.
+              if version.startswith("lts/"):
+                  return version[4:] in BELOW_FLOOR
+              major = version.lstrip("v").split(".")[0].lstrip("0")
+              floor = str(FLOOR)
+              return len(major) < len(floor) or (len(major) == len(floor) and major < floor)
 
 
           def version_of(path):
@@ -472,12 +490,23 @@ jobs:
                   print(message.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A"))
                   sys.exit(1)
               if version is not None:
-                  print(version)
+                  if below_floor(version):
+                      print(FLOOR)
+                      print(
+                          f"{path} sets Node {quote(version)}, below the Node {FLOOR} floor; "
+                          f"setting up Node {FLOOR} instead."
+                      )
+                  else:
+                      print(version)
                   sys.exit(0)
           print(22)
           ')"; then
-            echo "::error::${node_version}"
+            echo "::error::${detected}"
             exit 1
+          fi
+          node_version="${detected%%$'\n'*}"
+          if [ "${detected}" != "${node_version}" ]; then
+            echo "::warning::${detected#*$'\n'}"
           fi
           echo "Node version: ${node_version}"
           echo "version=${node_version}" >> "${GITHUB_OUTPUT}"
@@ -592,10 +621,17 @@ jobs:
 
           # Run-all-then-fail: never short-circuit, so one PR iteration
           # surfaces every drifted package manager.
+          # The gate script runs package managers on the PR head's
+          # manifests, so it starts without the variables this job's
+          # `id-token: write` puts in every step's environment, and no
+          # pnpmfile hook can mint an OIDC token.
           rc=0
           for pm in "${pms[@]}"; do
             echo "=== install-gate: ${pm} ==="
-            if bash .github/scripts/dependency-install-gate.sh "${pm}"; then
+            if env \
+              -u ACTIONS_ID_TOKEN_REQUEST_TOKEN \
+              -u ACTIONS_ID_TOKEN_REQUEST_URL \
+              bash .github/scripts/dependency-install-gate.sh "${pm}"; then
               echo "| \`${pm}\` | PASS |" >> "${GITHUB_STEP_SUMMARY}"
             else
               rc=1
