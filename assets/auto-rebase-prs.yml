@@ -414,7 +414,7 @@ jobs:
           git config user.name "__BOT_SLUG__"
           git config user.email "__BOT_SLUG__@users.noreply.github.com"
 
-      # The lockfile-regen pass runs this copy, taken from the
+      # The lockfile-regen pass reads this copy, taken from the
       # default-branch checkout before any pass checks out a PR head, so
       # a PR head that rewrites the script never changes what runs with
       # the App token and the CodeArtifact configuration.
@@ -433,7 +433,7 @@ jobs:
         id: node-lockfile
         run: |
           set -euo pipefail
-          tracked="$(git ls-files '*package-lock.json' '*pnpm-lock.yaml' '*yarn.lock' \
+          tracked="$(git ls-files ':(glob)**/package-lock.json' ':(glob)**/pnpm-lock.yaml' ':(glob)**/yarn.lock' \
             | grep -vE '(^|/)(node_modules|cdk\.out|\.build)/' || true)"
           if [ -n "${tracked}" ]; then
             echo "present=true" >> "$GITHUB_OUTPUT"
@@ -693,7 +693,7 @@ jobs:
         id: pnpm-present
         run: |
           set -euo pipefail
-          tracked="$(git ls-files '*pnpm-lock.yaml' \
+          tracked="$(git ls-files ':(glob)**/pnpm-lock.yaml' \
             | grep -vE '(^|/)(node_modules|cdk\.out|\.build)/' || true)"
           pnpm=false
           pnpm_latest=false
@@ -1013,6 +1013,11 @@ jobs:
           OWNER="${REPO%/*}"
           NAME="${REPO#*/}"
 
+          # Read before the first regen runs: a PR head's pnpmfile hooks run
+          # as this user and can rewrite the copy, so every PR's regen runs
+          # this text, never the file.
+          REGEN_SCRIPT="$(cat "$REGEN")"
+
           git fetch origin "$BASE_BRANCH"
 
           # For the `/rebase` slash command, scope the regen pass to the
@@ -1159,7 +1164,7 @@ jobs:
               -u ACTIONS_ID_TOKEN_REQUEST_TOKEN \
               -u ACTIONS_ID_TOKEN_REQUEST_URL \
               -u GH_TOKEN \
-              bash "$REGEN"
+              bash <(printf '%s\n' "$REGEN_SCRIPT")
             REGEN_RC=$?
             set -e
 

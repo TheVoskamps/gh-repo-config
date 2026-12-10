@@ -1018,6 +1018,10 @@ test("the regen job reads no Node version file unless the default branch tracks 
     present({ ".build/package-lock.json": "", "apps/api/package-lock.json": "" }),
     "true",
   );
+  // A file whose name only ends in a lockfile's name is no lockfile.
+  for (const file of ["old-package-lock.json", "apps/web/old-pnpm-lock.yaml", "my.yarn.lock"]) {
+    assert.equal(present({ [file]: "" }), "false", file);
+  }
 });
 
 // The step `- name: <name>` in a rendered workflow, from its `- name:`
@@ -1235,6 +1239,7 @@ test("the install gate and the lockfile regen install pnpm with a SHA-pinned pnp
     [pinned, "false", "false", "false"],
     [unparsable, "false", "false", "false"],
     [{ ...pinned, ".build/pnpm-lock.yaml": "" }, "false", "false", "false"],
+    [{ ...pinned, "apps/web/old-pnpm-lock.yaml": "" }, "false", "false", "false"],
   ]) {
     const outputs = rebaseDetect(tree);
     const label = JSON.stringify(tree);
@@ -1525,7 +1530,6 @@ test("the lockfile-regen pass authenticates against CodeArtifact and starts the 
     rebase,
     /- name: Authenticate against CodeArtifact\n\s+if: \$\{\{ steps\.node-lockfile\.outputs\.present == 'true' \}\}\n\s+uses: \.\/\.github\/actions\/codeartifact-auth\n\s+with:\n\s+role: \$\{\{ vars\.CODEARTIFACT_ROLE \}\}\n\n/,
   );
-  assert.match(rebase, /git ls-files '\*package-lock\.json' '\*pnpm-lock\.yaml' '\*yarn\.lock'/);
   assert.doesNotMatch(rebase, /^\s*continue-on-error:/m);
   assert.ok(at("- name: Checkout") < at("- name: Detect a tracked Node lockfile"));
   assert.ok(at("- name: Set up Node") < at("- name: Authenticate against CodeArtifact"));
@@ -1537,7 +1541,10 @@ test("the lockfile-regen pass authenticates against CodeArtifact and starts the 
   // The regen script is the one process that runs package managers on a
   // PR head's manifests, so it starts with every credential but the
   // package-manager configuration removed.
-  const launch = /set \+e\n\s+env \\\n((?:\s+-u \w+ \\\n)+)\s+bash "\$REGEN"\n/.exec(rebase);
+  const launch =
+    /set \+e\n\s+env \\\n((?:\s+-u \w+ \\\n)+)\s+bash <\(printf '%s\\n' "\$REGEN_SCRIPT"\)\n/.exec(
+      rebase,
+    );
   assert.ok(launch, "the regen script is started through env -u");
   const scrubbed = [...launch[1].matchAll(/-u (\w+)/g)].map((m) => m[1]).sort();
   assert.deepEqual(scrubbed, [
@@ -1550,7 +1557,7 @@ test("the lockfile-regen pass authenticates against CodeArtifact and starts the 
     "AWS_SESSION_TOKEN",
     "GH_TOKEN",
   ]);
-  assert.equal((rebase.match(/bash "\$REGEN"/g) ?? []).length, 1);
+  assert.equal((rebase.match(/\bbash\b[^\n]*REGEN/g) ?? []).length, 1);
 });
 
 test("the lockfile-regen pass runs the default branch's copy of its script, taken before any PR head is checked out", () => {
@@ -1590,6 +1597,86 @@ test("the lockfile-regen pass runs the default branch's copy of its script, take
   } finally {
     rmSync(runnerTemp, { recursive: true, force: true });
   }
+
+  // Run over two gate-red PRs, with a fake `gh` listing them and a fake
+  // `git` that does nothing, the regen step runs the copy's text as it
+  // stood when the step began, for every PR, though the first PR's regen
+  // rewrites the copy.
+  const regenScript = [
+    "echo regen: default-branch",
+    `printf 'echo regen: rewritten\\nexit 3\\n' > "$REGEN"`,
+    "exit 3",
+    "",
+  ].join("\n");
+  const pr = (number) => ({
+    number,
+    isDraft: false,
+    headRefName: `head-${number}`,
+    headRepositoryOwner: { login: "owner" },
+    labels: { nodes: [] },
+    commits: {
+      nodes: [
+        {
+          commit: {
+            statusCheckRollup: {
+              contexts: {
+                nodes: [
+                  {
+                    __typename: "CheckRun",
+                    name: "check",
+                    conclusion: "FAILURE",
+                    checkSuite: { workflowRun: { workflow: { name: "gate" } } },
+                  },
+                ],
+              },
+            },
+          },
+        },
+      ],
+    },
+  });
+  const graphql = JSON.stringify({
+    data: { repository: { pullRequests: { nodes: [pr(1), pr(2)] } } },
+  });
+  // bash 3.2, macOS's, has no `mapfile`; the step's two calls read lines
+  // into a named array, which this stands in for.
+  const hasMapfile = spawnSync("bash", ["-c", "type mapfile"]).status === 0;
+  const mapfileShim = hasMapfile
+    ? ""
+    : 'mapfile() { local name="$2" line; eval "$name=()"; while IFS= read -r line; do eval "$name+=(\\"\\$line\\")"; done; }\n';
+  const run = runStep(
+    mapfileShim + stepScript(rebase, "Regenerate desynced lockfiles on gate-red PRs"),
+    { "runner-temp/auto-rebase-lockfile-regen.sh": regenScript },
+    {
+      setup: (dir) => {
+        const bin = join(dir, "bin");
+        mkdirSync(bin);
+        writeFileSync(join(bin, "gh"), `#!/bin/bash\nprintf '%s\\n' '${graphql}'\n`, {
+          mode: 0o755,
+        });
+        writeFileSync(
+          join(bin, "git"),
+          '#!/bin/bash\nif [ "$1" = rev-parse ]; then echo 0000000; fi\n',
+          { mode: 0o755 },
+        );
+      },
+      env: {
+        PATH: `bin:${process.env.PATH}`,
+        GH_TOKEN: "token",
+        REPO: "owner/name",
+        EVENT_NAME: "schedule",
+        BASE_BRANCH: "main",
+        INSTALL_GATE_WORKFLOW: "gate",
+        INSTALL_GATE_CHECK: "check",
+        PNPM_ROOT_UNREADABLE: "false",
+        REGEN: "runner-temp/auto-rebase-lockfile-regen.sh",
+      },
+    },
+  );
+  assert.equal(run.status, 0, run.stdout + run.stderr);
+  assert.equal((run.stdout.match(/^regen: default-branch$/gm) ?? []).length, 2, run.stdout);
+  assert.doesNotMatch(run.stdout, /rewritten/);
+  assert.equal((run.stdout.match(/: no lockfile desync to fix; leaving alone$/gm) ?? []).length, 2);
 });
 
 test("the install gate starts its script without the AWS session or the OIDC request variables", () => {
@@ -1612,9 +1699,11 @@ test("the install gate starts its script without the AWS session or the OIDC req
     "ACTIONS_ID_TOKEN_REQUEST_URL",
   ];
   const kept = ["NPM_CONFIG_USERCONFIG", "YARN_NPM_AUTH_TOKEN"];
-  const fake = `printf '%s' "$1"\n${[...stripped, ...kept]
+  // It reports on stderr, since the `--present` start's stdout is the
+  // present set.
+  const fake = `{\nprintf '%s' "$1"\n${[...stripped, ...kept]
     .map((name) => `printf ' ${name}=%s' "\${${name}-unset}"\n`)
-    .join("")}echo\n`;
+    .join("")}echo\n} >&2\n`;
   const run = runStep(
     script,
     { ".github/scripts/dependency-install-gate.sh": fake },
@@ -1631,8 +1720,25 @@ test("the install gate starts its script without the AWS session or the OIDC req
   const expected = `${stripped.map((name) => ` ${name}=unset`).join("")}${kept
     .map((name) => ` ${name}=secret`)
     .join("")}`;
-  assert.match(run.stdout, new RegExp(`^npm${expected}$`, "m"));
-  assert.match(run.stdout, new RegExp(`^pnpm${expected}$`, "m"));
+  assert.match(run.stderr, new RegExp(`^npm${expected}$`, "m"));
+  assert.match(run.stderr, new RegExp(`^pnpm${expected}$`, "m"));
+
+  // The detect step's `--present` start is scrubbed the same way.
+  const detect = runStep(
+    stepScript(gate, "Detect present package managers"),
+    { ".github/scripts/dependency-install-gate.sh": `${fake}echo '[]'\n` },
+    {
+      env: Object.fromEntries([...stripped, ...kept].map((name) => [name, "secret"])),
+    },
+  );
+  assert.equal(detect.status, 0, detect.stdout + detect.stderr);
+  assert.match(detect.stderr, new RegExp(`^--present${expected}$`, "m"));
+
+  // Those two steps hold every start of the gate script.
+  assert.equal(
+    (gate.match(/\bbash \.github\/scripts\/dependency-install-gate\.sh\b/g) ?? []).length,
+    2,
+  );
 });
 
 test("the sweeper workflow is a payload under manual and auto, and under neither off nor a non-sweeper repo (issue #92)", () => {
