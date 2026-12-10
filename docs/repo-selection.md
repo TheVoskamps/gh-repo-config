@@ -151,6 +151,25 @@ reading the dry run's log:
 
 A flagged repo that reads anything but `opt-out`, or that the dry run
 logs as `converge` or `skip-current`, is managed: flag it again and
-repeat the check. Then review each converging repo's `would change`
-line, and let the next scheduled tick run or dispatch the workflow
-without `dry-run`.
+repeat the check.
+
+Then review what the real run would do to each converging repo. After
+its `converge` line, the repo logs one of these:
+
+- `<n> file(s) would change (dry-run, no PR)` — the real run opens a
+  converger PR carrying those files.
+- `<n> file(s) would change (dry-run, PR #<N> would be updated) (<url>)`
+  — a converger PR is open, and the real run moves its branch to a new
+  commit: the branch holds other files, or the default branch moved
+  since it was written.
+- `PR #<N> unchanged (<url>)` — the open converger PR already holds the
+  files on the default branch's current head, and the real run leaves
+  its branch alone.
+- `no diff, no PR` — the default branch already holds every rendered
+  file.
+- `no diff, obsolete PR #<N> would be closed (<url>)` — the default
+  branch already holds every rendered file, and the real run closes the
+  converger PR an earlier run left open.
+
+Let the next scheduled tick run, or dispatch the workflow without
+`dry-run`.
