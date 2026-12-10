@@ -1660,9 +1660,9 @@ test("the lockfile-regen pass runs the default branch's copy of its script, take
     rmSync(runnerTemp, { recursive: true, force: true });
   }
 
-  // Run over two gate-red PRs, with a fake `gh` listing them and a fake
-  // `git` that does nothing, the regen step runs the copy's text as it
-  // stood when the step began, for every PR, though the first PR's regen
+  // Over two gate-red PRs, with a fake `gh` listing them and a fake `git`
+  // that does nothing, the regen step runs the copy's text as it stood
+  // when the step began for every PR, though the first PR's regen
   // rewrites the copy.
   const regenScript = [
     "echo regen: default-branch",

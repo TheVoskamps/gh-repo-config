@@ -110,9 +110,9 @@ set -uo pipefail
 # into the pipe then dies of SIGPIPE, and pipefail turns a match into a
 # failure (exit 141).
 
-# Discover tracked lockfiles named exactly $1 at any depth, so a file
-# whose name only ends in it, such as old-package-lock.json, is not one,
-# excluding generated/vendored trees with the same exclusions as
+# Discover tracked lockfiles named exactly $1 at any depth: a file whose
+# name only ends in it, such as old-package-lock.json, is not one. The
+# match and the exclusions of generated/vendored trees are those of
 # dependency-install-gate.sh, so the regen touches no lockfile the gate
 # does not replay. `git ls-files` lists only tracked files, so gitignored
 # generated manifests under node_modules/ / cdk.out/ / .build/ never
