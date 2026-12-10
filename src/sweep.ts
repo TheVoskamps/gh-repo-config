@@ -319,12 +319,12 @@ export interface SweepReport {
    * tick), the PR is on the converge branch of a repo that was not due (left
    * open until the repo is next converged), a dry run found that the real
    * run would move the PR's branch to a new commit first, which the required
-   * checks would then have to run on, or the PR is held for a person (issue #92's `awaiting-human` — it changes a reserved path
-   * or it is a draft; a human resolves that one, except where the
-   * reservation is withdrawn and the converge pass releases its own
-   * hold, see `converge/files.ts`'s `sweeperPolicyReleasesHold`, or where
-   * a later converge finds no diff and closes the PR). None of these
-   * count as a sweep failure.
+   * checks would then have to run on, or the PR is held for a person (issue
+   * #92's `awaiting-human` — it changes a reserved path or it is a draft; a
+   * human resolves that one, except where the reservation is withdrawn and
+   * the converge pass releases its own hold, see `converge/files.ts`'s
+   * `sweeperPolicyReleasesHold`, or where a later converge finds no diff and
+   * closes the PR). None of these count as a sweep failure.
    */
   readonly awaitingChecks: readonly MergeAttemptResult[];
   /**
@@ -1473,9 +1473,10 @@ export async function runSweepFromEnv(env: NodeJS.ProcessEnv = process.env): Pro
   // and open/update one PR per repo. It throws on any convergence
   // failure (unresolved token, git-data write error), which
   // `runSweep` records as that repo's `failed` outcome — the repo is
-  // not stamped and is retried next tick. Under `dryRun` it computes the
-  // file diff without writing. Its return value (which files changed,
-  // and the PR that was opened, updated, or left unchanged, or
+  // not stamped and is retried next tick. A failed update of an open PR's
+  // description is returned instead, and fails nothing. Under `dryRun` it
+  // computes the file diff without writing. Its return value (which files
+  // changed, and the PR that was opened, updated, or left unchanged, or
   // `noop: true` and the obsolete PR it closed, if any) flows back into
   // `runSweep`, which carries it into `SweepReport.convergeResults`.
   return runSweep(client, org, CURRENT_VERSION, {

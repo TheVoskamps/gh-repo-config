@@ -112,9 +112,9 @@ export type MergeOutcome =
    * (issue #92). Either it changes a path the caller reserved for human
    * approval (a sweeper repo's own trust-anchor workflow under
    * `sweeper-update-policy: manual`), or it is a draft — including one a
-   * maintainer drafted by hand on any managed repo. Left open, its branch
-   * kept converged every tick, until a human marks it ready and merges
-   * it.
+   * maintainer drafted by hand on any managed repo. Left open until a
+   * human marks it ready and merges it. Only a tick its repo is due on
+   * updates the converge branch meanwhile.
    * Expected, not a failure and not a retry: while the reservation
    * stands and the PR still has a diff to land, no later tick resolves
    * this one on its own, unlike the other left-open outcomes. A sweeper
