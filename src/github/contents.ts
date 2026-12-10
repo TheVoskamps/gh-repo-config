@@ -29,7 +29,7 @@
  * - Create / update the work-branch ref:
  *   `POST /repos/{o}/{r}/git/refs`, `PATCH /repos/{o}/{r}/git/refs/{ref}`.
  * - List / create PRs: `GET|POST /repos/{o}/{r}/pulls`.
- * - Close a PR: `PATCH /repos/{o}/{r}/pulls/{n}`.
+ * - Close a PR, or replace its body: `PATCH /repos/{o}/{r}/pulls/{n}`.
  * - Single-file read by path, absent-tolerant (the community-file seed
  *   source in the org's `.github` repo, issue #90):
  *   `GET /repos/{o}/{r}/contents/{path}`.
@@ -126,6 +126,7 @@ interface RawPull {
   readonly node_id: string;
   readonly html_url: string;
   readonly draft?: boolean;
+  readonly body?: string | null;
   /** Present on a single-PR response only, never on a list entry. */
   readonly merged?: boolean;
   readonly head: { readonly ref: string };
@@ -185,6 +186,8 @@ export interface OpenPullRequestRef {
   readonly nodeId: string;
   /** `true` when the PR is already a draft. */
   readonly draft: boolean;
+  /** The PR's description, empty when it has none. */
+  readonly body: string;
 }
 
 /**
@@ -488,6 +491,7 @@ export class ContentsClient {
       url: match.html_url,
       nodeId: match.node_id,
       draft: match.draft === true,
+      body: match.body ?? "",
     };
   }
 
@@ -518,24 +522,58 @@ export class ContentsClient {
     return { number: created.number, url: created.html_url };
   }
 
-  /**
-   * Close an open PR without merging it, leaving its branch in place.
-   *
-   * @throws when the PR turns out to be merged already, as GitHub's native
-   *   auto-merge can do at any moment: its files are then on the default
-   *   branch, so whatever the caller read there before is out of date.
-   */
-  async closePullRequest(owner: string, repo: string, number: number): Promise<void> {
+  /** Update a PR's `fields`; returns the PR as GitHub then reports it. */
+  private async patchPullRequest(
+    owner: string,
+    repo: string,
+    number: number,
+    fields: { readonly state: "closed" } | { readonly body: string },
+    what: string,
+  ): Promise<RawPull> {
     const res = await this.doFetch(`${this.apiBase}/repos/${owner}/${repo}/pulls/${number}`, {
       method: "PATCH",
       headers: { ...this.headers(), "content-type": "application/json" },
-      body: JSON.stringify({ state: "closed" }),
+      body: JSON.stringify(fields),
     });
-    const what = `Failed to close ${owner}/${repo}#${number}`;
-    const closed = await this.json<RawPull>(res, what);
-    if (closed.merged === true) {
-      throw new Error(`${what}: it merged first`);
-    }
+    return this.json<RawPull>(res, what);
+  }
+
+  /**
+   * Close an open PR without merging it, leaving its branch in place.
+   *
+   * @returns `false` when the PR turns out to be merged already, as GitHub's
+   *   native auto-merge can do at any moment: its files are then on the
+   *   default branch, so whatever the caller read there before is out of
+   *   date.
+   */
+  async closePullRequest(owner: string, repo: string, number: number): Promise<boolean> {
+    const closed = await this.patchPullRequest(
+      owner,
+      repo,
+      number,
+      { state: "closed" },
+      `Failed to close ${owner}/${repo}#${number}`,
+    );
+    return closed.merged !== true;
+  }
+
+  /**
+   * Replace a PR's description, which GitHub leaves as it was when the PR's
+   * branch moves to a commit changing other files.
+   */
+  async updatePullRequestBody(
+    owner: string,
+    repo: string,
+    number: number,
+    body: string,
+  ): Promise<void> {
+    await this.patchPullRequest(
+      owner,
+      repo,
+      number,
+      { body },
+      `Failed to update the body of ${owner}/${repo}#${number}`,
+    );
   }
 
   /**

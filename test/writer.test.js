@@ -250,21 +250,55 @@ test("no diff closes the PR an earlier tick left open, and a dry run only report
   }
 });
 
-test("no diff throws when the obsolete PR cannot be closed, or merged before the close", async () => {
-  for (const [route, message] of [
-    [{ status: 500, statusText: "Internal Server Error" }, /Failed to close .*#7: 500/],
-    [
-      { body: { number: 7, state: "closed", merged: true } },
-      /Failed to close .*#7: it merged first/,
-    ],
-  ]) {
+test("no diff throws when the obsolete PR cannot be closed", async () => {
+  const fetch = fakeFetch([
+    ...convergedRoutes(),
+    {
+      match: "/pulls/7",
+      method: "PATCH",
+      status: 500,
+      statusText: "Internal Server Error",
+    },
+    ...writeRoutes({ openPr: [OPEN_PR_7] }),
+  ]);
+  const client = new ContentsClient({ token: "t", fetch });
+  await assert.rejects(
+    () => convergeRepoFiles(client, OWNER, REPO, false),
+    /Failed to close .*#7: 500/,
+  );
+});
+
+test("closePullRequest and updatePullRequestBody patch the PR, and a close reports a PR that merged first", async () => {
+  for (const merged of [false, true]) {
     const fetch = fakeFetch([
-      ...convergedRoutes(),
-      { match: "/pulls/7", method: "PATCH", ...route },
-      ...writeRoutes({ openPr: [OPEN_PR_7] }),
+      { match: "/pulls/7", method: "PATCH", body: { number: 7, state: "closed", merged } },
     ]);
     const client = new ContentsClient({ token: "t", fetch });
-    await assert.rejects(() => convergeRepoFiles(client, OWNER, REPO, false), message);
+    assert.equal(await client.closePullRequest(OWNER, REPO, 7), !merged);
+    await client.updatePullRequestBody(OWNER, REPO, 7, "text");
+    assert.deepEqual(writes(fetch), [CLOSE_PR_7, ["PATCH", "pulls/7", { body: "text" }]]);
+  }
+});
+
+test("an open PR's body is replaced only when it is not the one this tick renders", async () => {
+  const opened = fakeFetch([...readRoutes({}), ...writeRoutes()]);
+  await convergeRepoFiles(new ContentsClient({ token: "t", fetch: opened }), OWNER, REPO, false);
+  const { body } = createdPr(opened);
+  for (const [current, updates] of [
+    [body, []],
+    ["other text", [["PATCH", "pulls/7", { body }]]],
+    [null, [["PATCH", "pulls/7", { body }]]],
+  ]) {
+    const fetch = fakeFetch([
+      ...readRoutes({}),
+      ...writeRoutes({ openPr: [{ ...OPEN_PR_7, body: current }] }),
+    ]);
+    const client = new ContentsClient({ token: "t", fetch });
+    await convergeRepoFiles(client, OWNER, REPO, false);
+    assert.deepEqual(
+      writes(fetch).filter(([, path]) => path === "pulls/7"),
+      updates,
+    );
   }
 });
 
@@ -550,7 +584,7 @@ test("a dry run takes a branch for current only when its submodule gitlinks matc
             },
             outdatedPullRequest: undefined,
           }
-        : { pullRequest: undefined, outdatedPullRequest: pr },
+        : { pullRequest: undefined, outdatedPullRequest: { ...pr, draft: false } },
       label,
     );
     assert.deepEqual(writes(fetch), [], label);

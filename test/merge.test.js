@@ -522,6 +522,29 @@ test("evaluateAndMerge: a PR that is BOTH drafted and reserved reports the reser
   assert.match(result.reason, /reserved for human approval/);
 });
 
+test("evaluateAndMerge: a PR whose branch would move is settled on its next commit, and never merged", async () => {
+  // The current head is green and no file listing is routed, so reading
+  // either the head's checks or its files would change the outcome.
+  const unprotected = [{ match: "/rules/branches/main", body: [] }, ...GREEN_ROUTES];
+  for (const [routes, replacementPaths, outcome] of [
+    [GREEN_ROUTES, [SWEEPER_WORKFLOW_PATH], "awaiting-human"],
+    [GREEN_ROUTES, [".github/dependabot.yml"], "pending"],
+    [unprotected, [".github/dependabot.yml"], "merged"],
+  ]) {
+    const fetch = fakeFetch(routes);
+    const client = new MergeClient({ token: "t", fetch });
+    const result = await client.evaluateAndMerge("Org", "repo", OPEN_PR, false, {
+      humanApprovalPaths: [SWEEPER_WORKFLOW_PATH],
+      replacementPaths,
+    });
+    assert.equal(result.outcome, outcome);
+    assert.equal(
+      fetch.calls.some((c) => c.method === "PUT" || c.url.includes("/check-runs")),
+      false,
+    );
+  }
+});
+
 test("listChangedFiles pages until a short page (issue #92)", async () => {
   const page = (n) => Array.from({ length: n }, (_, i) => ({ filename: `f${i}.txt` }));
   let call = 0;

@@ -39,7 +39,7 @@
  * draft half additionally covers a PR a maintainer drafts by hand,
  * which the reservation never sees. Nor does the pass merge a PR whose
  * head this tick's file convergence meant to close or replace and did not
- * ({@link leftUnevaluated}).
+ * ({@link settlePullRequest}).
  *
  * The GHAS / merge-button settings convergence step (issue #15) is
  * pure API mutations (no files, no PR) and runs alongside the file
@@ -89,7 +89,12 @@ import {
 import { ContentsClient, type ContentsClientOptions } from "./github/contents.js";
 import { CONVERGE_BRANCH, convergeRepoFiles, type ConvergeResult } from "./converge/writer.js";
 import { readOrgCommunityFiles } from "./converge/community.js";
-import { sweeperHumanApprovalPaths, type CommunityFileContent } from "./converge/files.js";
+import {
+  sweeperHumanApprovalPaths,
+  sweeperPolicyReleasesHold,
+  type CommunityFileContent,
+  type SweeperOptions,
+} from "./converge/files.js";
 import { RepoSettingsClient, type RepoSettingsClientOptions } from "./github/settings.js";
 import {
   convergeGhasSettings,
@@ -312,7 +317,8 @@ export interface SweepReport {
    * (also retried next tick), the PR is on the converge branch of a repo
    * whose file convergence failed or never started (also retried next
    * tick), a dry run found that the real run would move the PR's branch to
-   * a new commit first, or the PR is held for
+   * a new commit first, which the required checks would then have to run
+   * on, or the PR is held for
    * a person (issue #92's `awaiting-human` — it changes a reserved path
    * or it is a draft; a human resolves that one, except where the
    * reservation is withdrawn and the converge pass releases its own
@@ -396,50 +402,84 @@ export function describeConvergeResult(result: ConvergeResult, dryRun: boolean):
 }
 
 /**
- * The merge pass's outcome for a PR it must leave open without evaluating,
- * or `undefined` when the PR's listed head is one it may merge. Each case
- * is a head that is not known to be this tick's commit: its checks may be
- * green while it holds files this tick did not converge the repo to.
+ * Settle one listed PR of a repo in the merge pass, merging it when it is
+ * green and its listed head is one the sweep may merge. A head not known to
+ * be this tick's commit is never merged: its checks may be green while it
+ * holds files this tick did not converge the repo to. Such a PR is still
+ * reported as held for a human when it is, since no later tick merges it.
+ *
+ * A dry run settles the PR file convergence reported on as the real run
+ * would leave it: with that run's draft state and, when its branch would
+ * move, that run's commit.
  *
  * @param written the repo's file-convergence result, if it returned one.
  * @param convergeFailed whether the repo was due and its file convergence
  *   threw or never started. The PR on {@link CONVERGE_BRANCH} may then be
  *   one it would have closed or replaced.
  */
-function leftUnevaluated(
+async function settlePullRequest(
+  mergeClient: MergeClient,
+  org: string,
+  repo: string,
   pr: OpenPullRequest,
   written: ConvergeResult | undefined,
   convergeFailed: boolean,
-): MergeAttemptResult | undefined {
+  dryRun: boolean,
+  options: SweeperOptions,
+): Promise<MergeAttemptResult> {
+  // Under `sweeper-update-policy: manual` the sweeper repo's own
+  // trust-anchor workflow is reserved for a human: a PR of this repo's that
+  // touches it is left open, however green it is. The reservation is per
+  // repo, so every other repo's PRs — and the sweeper repo's PRs that do not
+  // touch the anchor — merge as usual. Empty on every repo but the sweeper,
+  // which is what keeps the extra file-listing request off the common path.
+  const humanApprovalPaths = sweeperHumanApprovalPaths(org, repo, options);
+
   if (convergeFailed && pr.headRef === CONVERGE_BRANCH) {
-    return {
-      pr,
-      outcome: "awaiting-retry",
-      checks: [],
-      reason: "file convergence did not complete, so the PR may be outdated — retrying next tick",
-    };
+    // A draft whose hold the policy withdrew waits for the next converge to
+    // release it, not for a human.
+    const draft = pr.draft && !sweeperPolicyReleasesHold(org, repo, options);
+    const held = await mergeClient.evaluateHold(org, repo, { ...pr, draft }, humanApprovalPaths);
+    return (
+      held ?? {
+        pr,
+        outcome: "awaiting-retry",
+        checks: [],
+        reason: "file convergence did not complete, so the PR may be outdated — retrying next tick",
+      }
+    );
   }
-  if (pr.number === written?.outdatedPullRequest?.number) {
-    return {
-      pr,
-      outcome: "pending",
-      checks: [],
-      reason: "[dry-run] would be updated to this sweep's files, and then await its checks",
-    };
+
+  const left = written?.pullRequest ?? written?.outdatedPullRequest;
+  if (written === undefined || left === undefined || pr.number !== left.number) {
+    return mergeClient.evaluateAndMerge(org, repo, pr, dryRun, { humanApprovalPaths });
   }
+
+  const asLeft = { ...pr, draft: left.draft };
   // The list can lag behind this tick's push to the branch and show the
   // head it replaced.
-  const headSha =
-    pr.number === written?.pullRequest?.number ? written.pullRequest.headSha : undefined;
+  const headSha = written.pullRequest?.headSha;
   if (headSha !== undefined && pr.headSha !== headSha) {
-    return {
-      pr,
-      outcome: "awaiting-retry",
-      checks: [],
-      reason: `PR head is ${pr.headSha}, not this sweep's commit ${headSha} — retrying next tick`,
-    };
+    const held = await mergeClient.evaluateHold(
+      org,
+      repo,
+      asLeft,
+      humanApprovalPaths,
+      written.changed,
+    );
+    return (
+      held ?? {
+        pr,
+        outcome: "awaiting-retry",
+        checks: [],
+        reason: `PR head is ${pr.headSha}, not this sweep's commit ${headSha} — retrying next tick`,
+      }
+    );
   }
-  return undefined;
+  return mergeClient.evaluateAndMerge(org, repo, dryRun ? asLeft : pr, dryRun, {
+    humanApprovalPaths,
+    ...(written.outdatedPullRequest !== undefined ? { replacementPaths: written.changed } : {}),
+  });
 }
 
 /**
@@ -1053,28 +1093,27 @@ export async function runSweep(
     for (const repo of managedRepos) {
       try {
         const prs = await mergeClient.listOwnOpenPullRequests(org, repo.repo, appSlug);
-        // Under `sweeper-update-policy: manual` the sweeper repo's own
-        // trust-anchor workflow is reserved for a human: a PR of this
-        // repo's that touches it is left open, however green it is. The
-        // reservation is per repo, so every other repo's PRs — and the
-        // sweeper repo's PRs that do not touch the anchor — merge as
-        // usual. Empty on every repo but the sweeper, which is what
-        // keeps the extra file-listing request off the common path.
-        const humanApprovalPaths = sweeperHumanApprovalPaths(org, repo.repo, options);
         const written = convergeResults.find((c) => c.repo === repo.repo)?.result;
         for (const pr of prs) {
           // Still listed when a dry run left it open, or when the list lags
           // behind the close.
           if (pr.number === written?.closedPullRequest?.number) continue;
-          const attempt =
-            leftUnevaluated(pr, written, fileConvergeFailed.has(repo.repo)) ??
-            (await mergeClient.evaluateAndMerge(org, repo.repo, pr, dryRun, {
-              humanApprovalPaths,
-            }));
+          const attempt = await settlePullRequest(
+            mergeClient,
+            org,
+            repo.repo,
+            pr,
+            written,
+            fileConvergeFailed.has(repo.repo),
+            dryRun,
+            options,
+          );
           log(`  ${repo.repo}#${pr.number}: ${attempt.outcome} — ${attempt.reason}`);
           if (attempt.outcome === "merged") {
             merged.push(attempt);
-            const landsFiles = written === undefined || pr.number === written.pullRequest?.number;
+            const landsFiles =
+              written === undefined ||
+              pr.number === (written.pullRequest ?? written.outdatedPullRequest)?.number;
             (landsFiles ? mergedThisTick : otherMergedThisTick).add(repo.repo);
           } else {
             awaitingChecks.push(attempt);
