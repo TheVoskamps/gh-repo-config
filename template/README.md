@@ -155,15 +155,22 @@ malformed value, naming the key, and warns on a key it does not know.
 A merged change to `gh-repo-config.json` starts a sweep run that
 re-converges every managed repo, with no converger release: a push to
 the default branch that changes the file triggers the sweep workflow,
-and the run queues behind one already in progress. Every managed repo
+and the run queues behind one already in progress. GitHub holds at most
+one pending run in that queue and cancels it when another arrives, so a
+dry run, which writes nothing, runs outside the queue: it neither waits
+behind a sweep in progress nor cancels the pending one, which can be the
+run a config change started. Every managed repo
 is due in that run because its `gh-repo-config-version` stamp carries a
 hash of the file beside the converger version, and the sweep converges
 a repo whose stamp carries another hash, or none, whatever version it is
 stamped at. So moving `version-pin` back re-converges every managed
 repo with the older release, provided that release compares the hash
 too. The hash is of the file's bytes, so an edit that changes no value,
-such as whitespace, re-converges every managed repo as well. A repo
-whose rendered files do not change gets no PR.
+such as whitespace, re-converges every managed repo as well.
+
+A repo whose default branch already holds every rendered file gets no
+PR, and a converger PR an earlier config left open there is closed,
+since merging it would put that earlier config's files back.
 
 A run that writes reads `gh-repo-config.json` at the default branch's
 current head, whatever started it. A dispatch on another branch and a
@@ -192,7 +199,10 @@ How this repo takes a converger change to its own
   merges. Review it, mark it ready, and merge it in one sitting: every
   tick drafts it again.
 - `auto` — the change merges like any other converger PR.
-- `off` — the file is not converged at all.
+- `off` — the file is not converged at all. A draft PR that `manual`
+  left open is no longer held: the next tick with something to commit
+  drops this file's change from the PR and marks it ready, and a tick
+  that converges this repo with nothing to commit closes it.
 
 ```json
 {
@@ -249,19 +259,24 @@ converger reserves that shape for its own placeholders.
 ### `auto-rebase-schedule`
 
 When the rendered `auto-rebase-prs` workflow ticks on every managed
-repo, as a non-empty array of cron strings in UTC. Each entry is five
-fields of printable ASCII characters (`!`–`~`) joined by exactly one
-space, and becomes one `schedule:` entry of the workflow, in order,
-with no token replaced. Absent means the default schedule: hourly from
-15:00 UTC through 02:00 UTC the next day, Monday to Friday, and once at
-15:00 UTC on Saturday and Sunday. When set, the array replaces the
-default entirely.
+repo, as a non-empty array of cron strings in UTC. Each entry becomes
+one `schedule:` entry of the workflow, in order, with no token replaced.
+Absent means the default schedule: hourly from 15:00 UTC through 02:00
+UTC the next day, Monday to Friday, and once at 15:00 UTC on Saturday
+and Sunday. When set, the array replaces the default entirely.
 
-Any other entry fails the tick: one with a tab, a doubled, leading or
-trailing space, or a character outside that range, such as
-`0 0 * * é`. Only that shape is checked, never a field's value, so an
-entry that is not valid cron, such as `60 * * * *`, passes the check
-and lands in every managed repo's workflow.
+Each entry is five fields joined by exactly one space: minute (`0`–`59`),
+hour (`0`–`23`), day of the month (`1`–`31`), month (`1`–`12` or
+`JAN`–`DEC`) and day of the week (`0`–`6` or `SUN`–`SAT`). A field is a
+comma-separated list in which each item is `*`, a value, or an ascending
+range such as `1-5`, optionally followed by `/` and a step of 1 or more.
+A name is read in any letter case.
+
+Any other entry fails the tick, naming the key and the entry: one with a
+tab or a doubled, leading or trailing space, a value outside its field's
+range such as `60 * * * *`, a `7` for Sunday, a range that runs
+backwards such as `22-4`, or `?`, `L` or `@daily`. The check is there to
+keep an entry GitHub Actions rejects out of the rendered workflow.
 
 ```json
 {
@@ -277,11 +292,9 @@ becomes one `schedule:` entry of `.github/workflows/sweep.yml`, in
 order, and the array replaces the default entirely. Absent means the
 default schedule, which "Schedule" below gives.
 
-The entry rule is the one `auto-rebase-schedule` has: five fields of
-printable ASCII characters joined by exactly one space, checked for
-shape only. Both keys accept and reject exactly the same entries, and an
-entry outside the rule fails the tick, under every
-`sweeper-update-policy`.
+The entry rule is the one `auto-rebase-schedule` has: both keys accept
+and reject exactly the same entries, and an entry outside the rule fails
+the tick, under every `sweeper-update-policy`.
 
 It is a list because GitHub cron is UTC, and a local-time window that
 crosses the UTC date line takes more than one entry. The example runs

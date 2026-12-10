@@ -66,7 +66,11 @@ repo the next run picks up, so no on-create path exists beside it.
 The converger never pushes to a default branch. It commits onto one
 fixed work branch per repo and opens or updates one pull request, which
 is the same path on a repo's first convergence and on every later one,
-since a protected default branch admits nothing else.
+since a protected default branch admits nothing else. A converge that
+finds the default branch already holding every rendered file closes the
+pull request an earlier run left open: it was rendered from an earlier
+config or release, and merging it would undo the state that run found
+converged.
 
 ### Converger pull requests merge unattended
 
@@ -94,6 +98,16 @@ ignores, so a release that knows nothing of the hash still reads the
 stamp's version. A differing hash converges a repo stamped by a newer
 release too: the config edit that moves `version-pin` back to an older
 release has to reach every managed repo when that release runs.
+
+The sweep clears a due repo's stamp before the converge's first write
+and writes the new one only once that converge has finished, so a repo
+carries a stamp only for a converge that completed. An unset stamp
+therefore means a repo never converged or one whose converge is
+unfinished, such as one whose pull request is still open. Left in place,
+the old stamp would match again once a config edit is reverted, and the
+sweep would skip a repo holding some of the reverted config's files. A
+repo whose stamp cannot be cleared is failed and not converged in that
+run, and a dry run clears no stamp.
 
 A custom property is queryable across the org in one paginated call and
 survives churn in the repo's own tree, which a per-repo file is not and

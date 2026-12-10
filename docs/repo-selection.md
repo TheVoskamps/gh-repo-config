@@ -8,7 +8,7 @@ back to.
 
 No other property the sweep uses takes part in this decision:
 `gh-repo-config-version` is the per-repo stamp of the release and the
-org config file last applied, and
+org config file last applied in full, and
 `gh-repo-config-private-code-security` chooses Code Security on a
 private repo that is already managed.
 
@@ -78,6 +78,11 @@ read, and `converge` otherwise: its stamp is behind the running version,
 or carries another hash or none. A sweep that runs with no config file
 compares the version alone, and its `skip-current` line names the bare
 version.
+
+A managed repo with no stamp logs `stamp (unset) behind <version>`. The
+stamp is unset on a repo never converged and while a converge of the
+repo is unfinished, so that line also marks a repo whose earlier
+converge did not complete.
 
 What the header's parenthesis reports, and what the run exits with:
 
