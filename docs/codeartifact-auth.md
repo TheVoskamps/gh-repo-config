@@ -315,47 +315,50 @@ from:
 | | Install gate | `rebase` job |
 | --- | --- | --- |
 | Checkout when the action runs | the PR head | the default branch |
-| Armed when | a Node package manager is present on the PR head | the default branch tracks a `package-lock.json`, `pnpm-lock.yaml` or `yarn.lock` |
+| Armed when | a Node package manager is present on the PR head | the default branch tracks a `package-lock.json`, `pnpm-lock.yaml` or `yarn.lock`; one under `node_modules`, `cdk.out` or `.build` does not count |
 | On a failed role assumption | the required check fails | the job fails and none of its passes run |
 
-The job holds an App token that can push, so it runs the default
-branch's copy of the action and its script, never a PR head's.
+The job holds an App token that can push, so nothing it runs with that
+token comes from a PR head. The action and its script are the default
+branch's copies, because the action runs while the default-branch
+checkout is in place. The regen runs the default branch's copy of
+`auto-rebase-lockfile-regen.sh`, taken before any PR head is checked
+out, so a PR head that rewrites the script does not change what runs
+with the App token and the CodeArtifact configuration.
 
 Where the default branch tracks none of those lockfiles, the job skips
 the action and the lockfile-regen pass still runs. A PR that adds the
 repo's first lockfile is therefore regenerated without the CodeArtifact
 credential, and a private package in it leaves the PR for a human.
 
-The regen replays and regenerates a pnpm lockfile with the pnpm its
-nearest `packageManager` pins, and installs that pnpm with npm when the
-job set up a different one. That install runs after the action, so with
-an unscoped `CODEARTIFACT_ROLE` (§4) it resolves `pnpm` from
-CodeArtifact, and the CodeArtifact repository must be able to serve it.
+### The pinned pnpm resolves through CodeArtifact
 
-### What the regen process starts without
+The regen replays and regenerates a pnpm lockfile, and the install gate
+installs a pnpm manifest, with the pnpm its nearest `packageManager`
+pins. Each installs that pnpm with npm when the job set up a different
+version, or when no pnpm can be run. That install runs after the
+action, so with an unscoped `CODEARTIFACT_ROLE` (§4) it resolves `pnpm`
+from CodeArtifact, and the CodeArtifact repository must be able to
+serve it.
 
-The regen script runs npm and pnpm over a PR head's manifests, and
-needs only the package-manager configuration the action exports:
-`NPM_CONFIG_USERCONFIG` and the `YARN_NPM_*` variables. By the time it
-runs, the job's environment holds more than that, so the regen step
-starts the script without these variables:
+### What the regen and gate processes start without
 
-| Variable | How it reached the job |
-| --- | --- |
-| `AWS_ACCESS_KEY_ID` | the action's role assumption exports the AWS session to every later step |
-| `AWS_SECRET_ACCESS_KEY` | as above |
-| `AWS_SESSION_TOKEN` | as above |
-| `AWS_REGION` | as above |
-| `AWS_DEFAULT_REGION` | as above |
-| `ACTIONS_ID_TOKEN_REQUEST_TOKEN` | `id-token: write` puts the OIDC request variables in the job's environment |
-| `ACTIONS_ID_TOKEN_REQUEST_URL` | as above |
-| `GH_TOKEN` | the regen step's own `env:` holds the App token |
+The regen script and the gate script run package managers over a PR
+head's manifests, and need only the package-manager configuration the
+action exports: `NPM_CONFIG_USERCONFIG` and the `YARN_NPM_*` variables.
+By the time either runs, its job's environment holds more than that:
+the action's role assumption exports the AWS session to every later
+step, and `id-token: write` puts the OIDC request variables in the
+job's environment.
 
-The npm and pnpm the script runs therefore resolve from CodeArtifact
-while their environment holds no other credential: neither the AWS
-session, nor the means to mint a fresh OIDC token, nor the App token.
+Both processes therefore start without the AWS session and the OIDC
+request variables. The regen process also starts without the App
+token's environment variable, which the regen step's own `env:` holds.
+The package managers they run resolve from CodeArtifact while their
+environment holds no other credential: neither the AWS session, nor the
+means to mint a fresh OIDC token, nor, in the regen, the App token.
 
-One credential stays readable to the process: the App token
+One credential stays readable to the regen process: the App token
 `actions/checkout` persists in `.git/config`. That exposure predates the
 CodeArtifact step and is unchanged by it. Every regen and replay runs
 with `--ignore-scripts`, so no package script runs to read it or the
@@ -370,7 +373,7 @@ in the install gate alike, and can read whatever that process can:
 | Credential | Install gate | Regen |
 | --- | --- | --- |
 | CodeArtifact token | readable | readable |
-| AWS session credentials | readable: the gate script starts with them in its environment | not in the environment |
+| AWS session credentials | not in the environment | not in the environment |
 | OIDC request variables | not in the environment | not in the environment |
 | App token | absent: the gate's checkout persists no credential | readable in `.git/config` |
 
@@ -379,10 +382,10 @@ the regen, and the CodeArtifact token in both. The exposure is bounded
 by who can open a PR on the repo, and the regen skips a PR whose head is
 a fork.
 
-Neither script passes `--ignore-pnpmfile`. pnpm 9 and 10 then leave the
-lockfile's `pnpmfileChecksum` uncomputed, so the frozen replay of an
-in-sync lockfile fails with `ERR_PNPM_LOCKFILE_CONFIG_MISMATCH` in every
-repo that has a pnpmfile.
+Neither script passes `--ignore-pnpmfile`. With that flag pnpm 9 and 10
+leave the lockfile's `pnpmfileChecksum` uncomputed, so the frozen replay
+of an in-sync lockfile would fail with
+`ERR_PNPM_LOCKFILE_CONFIG_MISMATCH` in every repo that has a pnpmfile.
 
 ## Using the action from a repo-owned workflow
 
