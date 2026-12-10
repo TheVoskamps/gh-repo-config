@@ -699,8 +699,8 @@ jobs:
       # `Set up pnpm` when the root package.json's `packageManager` pins
       # pnpm, and `pnpm_latest` arms `Set up the latest pnpm` when it pins
       # none. `Set up pnpm` takes no `version` input and fails where that
-      # field names no pnpm version, which would end every pass of this
-      # job. Neither runs where pnpm/action-setup cannot read the root
+      # field names no pnpm version, which would skip the lockfile-regen
+      # pass. Neither runs where pnpm/action-setup cannot read the root
       # package.json, and `pnpm_root_unreadable` then tells the regen to
       # leave each pnpm lockfile for a human, naming that file as the
       # cause.
