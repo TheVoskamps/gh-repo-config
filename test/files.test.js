@@ -609,6 +609,19 @@ test("the install gate and the lockfile regen take Node from the repo, falling b
     assert.equal(run.stdout, `Node version: ${version}\n`);
     return version;
   };
+  // An accepted version below the Node 22 floor sets up Node 22, with a
+  // warning naming the file, quoting the version and naming the floor.
+  const floored = (file, tree, version) => {
+    const run = detect(tree);
+    assert.equal(run.status, 0, run.stdout + run.stderr);
+    assert.equal(run.stderr, "", run.stderr);
+    assert.equal(run.output, "version=22\n");
+    assert.equal(
+      run.stdout,
+      `::warning::${file} sets Node ${JSON.stringify(version)}, below the Node 22 floor; ` +
+        "setting up Node 22 instead.\nNode version: 22\n",
+    );
+  };
   const FORMS = {
     plain: "one non-blank line holding a version",
     mise: "TOML whose [tools] node is a version",
@@ -636,16 +649,33 @@ test("the install gate and the lockfile regen take Node from the repo, falling b
   // surrounding whitespace.
   for (const file of [".nvmrc", ".node-version"]) {
     for (const [body, version] of [
-      ["20\n", "20"],
-      ["20", "20"],
-      ["20.11\n", "20.11"],
-      ["v20.11.0\r\n", "v20.11.0"],
+      ["24\n", "24"],
+      ["24", "24"],
+      ["24.11\n", "24.11"],
+      ["v24.11.0\r\n", "v24.11.0"],
       ["\n  22.1.0  \n\n", "22.1.0"],
       ["lts/*\n", "lts/*"],
-      ["lts/iron\n", "lts/iron"],
+      ["lts/jod\n", "lts/jod"],
+      ["lts/krypton\n", "lts/krypton"],
     ]) {
       assert.equal(installs({ [file]: body }), version, body);
     }
+    for (const [body, version] of [
+      ["20\n", "20"],
+      ["4\n", "4"],
+      ["v5.12.0\n", "v5.12.0"],
+      ["21.99.99\n", "21.99.99"],
+      ["0\n", "0"],
+      ["lts/argon\n", "lts/argon"],
+      ["lts/iron\n", "lts/iron"],
+    ]) {
+      floored(file, { [file]: body }, version);
+    }
+    // The MAJOR is compared whatever its length or leading zeros.
+    assert.equal(installs({ [file]: "022\n" }), "022");
+    assert.equal(installs({ [file]: "100\n" }), "100");
+    assert.equal(installs({ [file]: `${"9".repeat(5000)}\n` }), "9".repeat(5000));
+    floored(file, { [file]: "0021\n" }, "0021");
     fails(file, "plain", { [file]: "system\n" }, JSON.stringify("system\n"));
     for (const body of [
       "# 20\n",
@@ -678,17 +708,19 @@ test("the install gate and the lockfile regen take Node from the repo, falling b
   // mise: parses as TOML, and `[tools] node` is a version string or a
   // table whose `version` is one.
   const mise = (body) => ({ "mise.toml": body });
-  assert.equal(installs(mise('[tools]\nnode = "20"\n')), "20");
-  assert.equal(installs(mise('[tools]\r\nnode = "v20.11.0"\r\n')), "v20.11.0");
+  assert.equal(installs(mise('[tools]\nnode = "24"\n')), "24");
+  assert.equal(installs(mise('[tools]\r\nnode = "v24.11.0"\r\n')), "v24.11.0");
   assert.equal(installs(mise('[tools]\nnode = { version = "lts/*" }\n')), "lts/*");
   assert.equal(installs(mise('[tools.node]\nversion = "22"\n')), "22");
+  floored("mise.toml", mise('[tools]\nnode = "18"\n'), "18");
+  floored("mise.toml", mise('[tools]\nnode = { version = "lts/hydrogen" }\n'), "lts/hydrogen");
   // A mise file that parses with no `[tools] node` does not specify Node.
   assert.equal(installs(mise('[tools]\npython = "3.12"\n')), "22");
   assert.equal(installs(mise("tools = 5\n")), "22");
   assert.equal(installs(mise("")), "22");
   assert.equal(
-    installs({ "mise.toml": '[tools]\npython = "3.12"\n', ".tool-versions": "nodejs 20\n" }),
-    "20",
+    installs({ "mise.toml": '[tools]\npython = "3.12"\n', ".tool-versions": "nodejs 24\n" }),
+    "24",
   );
   fails("mise.toml", "mise", mise('[tools]\nnode = "system"\n'), '[tools] node = "system"');
   fails(
@@ -743,11 +775,13 @@ test("the install gate and the lockfile regen take Node from the repo, falling b
   // .tool-versions: a node or nodejs line specifies Node, and exactly one
   // such line, holding the word and one version, is accepted.
   const tv = (body) => ({ ".tool-versions": body });
-  assert.equal(installs(tv("node 20.11.0\n")), "20.11.0");
-  assert.equal(installs(tv("nodejs v20\n")), "v20");
-  assert.equal(installs(tv("python 3.12.1\nnode 20 # the LTS line\n")), "20");
-  assert.equal(installs(tv("python 3.12.1\r\nnodejs 20\r\n")), "20");
-  assert.equal(installs(tv("  node\tlts/iron  \n")), "lts/iron");
+  assert.equal(installs(tv("node 24.11.0\n")), "24.11.0");
+  assert.equal(installs(tv("nodejs v24\n")), "v24");
+  assert.equal(installs(tv("python 3.12.1\nnode 24 # the LTS line\n")), "24");
+  assert.equal(installs(tv("python 3.12.1\r\nnodejs 24\r\n")), "24");
+  assert.equal(installs(tv("  node\tlts/jod  \n")), "lts/jod");
+  floored(".tool-versions", tv("nodejs 20.11.0\n"), "20.11.0");
+  floored(".tool-versions", tv("  node\tlts/iron  \n"), "lts/iron");
   for (const body of ["python 3.12.1\n", "# node 20\n", "nodenv 1.0\n", "Node 20\n", ""]) {
     assert.equal(installs(tv(body)), "22", body);
   }
@@ -778,13 +812,16 @@ test("the install gate and the lockfile regen take Node from the repo, falling b
   // Candidates are taken in order, and the first that specifies Node
   // decides: a later one is never read, and Node 22 is never used, when it
   // is in no accepted form.
-  assert.equal(installs({ ".nvmrc": "22\n", ".tool-versions": "nodejs 20\n" }), "22");
-  assert.equal(installs({ ".node-version": "18\n", "mise.toml": '[tools]\nnode = "20"\n' }), "18");
+  assert.equal(installs({ ".nvmrc": "22\n", ".tool-versions": "nodejs 24\n" }), "22");
+  assert.equal(installs({ ".node-version": "23\n", "mise.toml": '[tools]\nnode = "24"\n' }), "23");
   assert.equal(
-    installs({ ".mise.toml": '[tools]\nnode = "18"\n', "mise.toml": '[tools]\nnode = "20"\n' }),
-    "18",
+    installs({ ".mise.toml": '[tools]\nnode = "23"\n', "mise.toml": '[tools]\nnode = "24"\n' }),
+    "23",
   );
-  assert.equal(installs({ ".config/mise/config.toml": '[tools]\nnode = "20"\n' }), "20");
+  assert.equal(installs({ ".config/mise/config.toml": '[tools]\nnode = "24"\n' }), "24");
+  // A version below the floor is still the first candidate's: a later one
+  // is never read.
+  floored(".nvmrc", { ".nvmrc": "20\n", ".tool-versions": "nodejs 24\n" }, "20");
   fails(".nvmrc", "plain", { ".nvmrc": "system\n", ".tool-versions": "nodejs 20\n" });
   fails("mise.toml", "mise", {
     "mise.toml": '[tools]\nnode = "lts"\n',
@@ -1346,6 +1383,37 @@ test("the lockfile-regen pass authenticates against CodeArtifact and starts the 
     "GH_TOKEN",
   ]);
   assert.equal((rebase.match(/bash "\$REGEN"/g) ?? []).length, 1);
+});
+
+test("the install gate starts its script without the OIDC token-request variables", () => {
+  const files = buildDesiredFiles(CTX);
+  const gate = files.find(
+    (f) => f.path === ".github/workflows/dependency-install-gate.yml",
+  ).content;
+  const script = stepScript(gate, "Strict install over every present package manager");
+  assert.equal((gate.match(/dependency-install-gate\.sh "\$\{pm\}"/g) ?? []).length, 1);
+
+  // A gate script that reports the OIDC variables it was started with.
+  const fake =
+    'printf "%s token=%s url=%s\\n" "$1" "${ACTIONS_ID_TOKEN_REQUEST_TOKEN-unset}" ' +
+    '"${ACTIONS_ID_TOKEN_REQUEST_URL-unset}"\n';
+  const run = runStep(
+    script,
+    { ".github/scripts/dependency-install-gate.sh": fake },
+    {
+      env: {
+        PM_CSV: "npm,pnpm",
+        PNPM_ROOT_UNREADABLE: "false",
+        ACTIONS_ID_TOKEN_REQUEST_TOKEN: "oidc-request-token",
+        ACTIONS_ID_TOKEN_REQUEST_URL: "https://oidc.example/token",
+        GITHUB_STEP_SUMMARY: "/dev/null",
+      },
+    },
+  );
+  assert.equal(run.status, 0, run.stdout + run.stderr);
+  assert.match(run.stdout, /^npm token=unset url=unset$/m);
+  assert.match(run.stdout, /^pnpm token=unset url=unset$/m);
+  assert.doesNotMatch(run.stdout, /oidc/);
 });
 
 test("the sweeper workflow is a payload under manual and auto, and under neither off nor a non-sweeper repo (issue #92)", () => {
