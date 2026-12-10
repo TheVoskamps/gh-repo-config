@@ -205,7 +205,9 @@ How this repo takes a converger change to its own
   drops the converger's own change to this file from the PR and marks
   it ready, and a tick that converges this repo with nothing to commit
   closes it. Another author's commit that changes this file stays on
-  the PR, which is marked ready all the same.
+  the PR only when it applies to the default branch's copy of the
+  file: one made on top of the converger's own change is dropped and
+  named in the sweep log. The PR is marked ready either way.
 
 ```json
 {

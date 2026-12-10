@@ -161,9 +161,11 @@ its `converge` line, the repo logs one of these:
   — a converger PR is open, and the real run moves its branch to a new
   commit: the branch is in any state but the one `PR #<N> unchanged`
   reports.
-- `PR #<N> unchanged (<url>)` — the open converger PR already holds the
-  files on the default branch's current head, and the real run leaves
-  its branch alone.
+- `PR #<N> unchanged (<url>)` — a converger PR is open, and the real
+  run leaves its branch alone: the first commit the branch holds past
+  the default branch's current head is the converger's, with that head
+  as its only parent and this run's files, and no later commit on the
+  branch is the converger's.
 - `no diff, no PR` — the default branch already holds every rendered
   file apart from `uses:` pins it holds newer.
 - `no diff, obsolete PR #<N> would be closed (<url>)` — the default

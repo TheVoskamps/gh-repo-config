@@ -67,10 +67,10 @@ The converger never pushes to a default branch. It commits onto one
 fixed work branch per repo and opens or updates one pull request, which
 is the same path on a repo's first convergence and on every later one,
 since a protected default branch admits nothing else. A converge that
-finds the default branch already holding every rendered file closes the
-pull request an earlier run left open: it was rendered from an earlier
-config or release, and merging it would undo the state that run found
-converged.
+finds the default branch already holding every rendered file, apart
+from `uses:` pins it holds newer, opens no pull request and closes the
+one an earlier run left open: it was rendered from an earlier config or
+release, and merging it would undo the state that run found converged.
 
 Whether the work branch exists decides whether a converge creates or
 moves it, not whether a pull request is open on it. Closing a converger
@@ -109,16 +109,18 @@ changeset file for instance. A converge that reset the work branch to
 its own commit alone would drop that commit on every run, the automation
 would add it again, and the required checks would restart each time, so
 the pull request would never merge. On an open pull request the converge
-therefore replaces only its own commits and keeps every other.
+therefore replaces only its own commits and keeps every other that
+still applies.
 
 A commit is the converger's when GitHub attributes its author to the
-converger App's bot account. A commit by any other author is kept, the
-PR-automation App's included. Where the converger's commit already holds
-this run's files on the default branch's current head, the branch is
-left as it stands, the other commits on top of it. Otherwise the
-converge writes a new commit and replays each kept commit onto it, in
-order, under its original author and message, so a later run still
-takes it for another author's.
+converger App's bot account, and another author's otherwise, the
+PR-automation App's included. The branch is left as it stands, every
+other author's commit kept on it, where the first commit it holds past
+the default branch's current head is the converger's, with that head as
+its only parent and this run's files, and no later commit on it is the
+converger's. Otherwise the converge writes a new commit and replays
+each other author's commit onto it, in order, under its original author
+and message, so a later run still takes it for another author's.
 
 A commit is replayed by laying the files it changed over the tree it
 lands on, and it applies only where each of those files holds there what
@@ -131,10 +133,11 @@ converger wins over a commit it cannot replay, and the pull request is
 not held for a person, since the sweep converges every managed repo
 with nobody attending it.
 
-A kept commit merges with the pull request, on the same checks. On the
-sweeper repo under `sweeper-update-policy: manual`, one that changes the
-sweep workflow holds the pull request as a draft, as the converger's own
-change to that file does.
+A commit that is kept or replayed merges with the pull request, on the
+same checks. On the sweeper repo under `sweeper-update-policy: manual`,
+one that leaves the sweep workflow differing from the default branch's
+copy holds the pull request as a draft, as the converger's own change to
+that file does. A dropped commit holds nothing.
 
 ### A newer action pin in a repo is never moved back
 
@@ -169,7 +172,8 @@ On a repo stamped current, the sweep does not merge a pull request on
 the work branch, whatever its checks say. No converge runs there, so the
 sweep leaves that pull request open until the repo is next converged,
 when the converge closes it or brings it to that run's files. The stamp
-says the default branch already holds the current files, so such a
+says the default branch already holds the current files, apart from
+`uses:` pins it holds newer, so such a
 pull request, an obsolete one someone reopened for instance, could only
 replace them, and the stamp would keep every later sweep from noticing.
 
