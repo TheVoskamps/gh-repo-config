@@ -117,10 +117,11 @@ set -uo pipefail
 # does not replay. `git ls-files` lists only tracked files, so gitignored
 # generated manifests under node_modules/ / cdk.out/ / .build/ never
 # appear; the grep is belt-and-suspenders in case any such path is ever
-# force-added.
+# force-added. Paths are NUL-terminated (`-z`), so git never quotes one
+# and the grep's `^` anchors at the path's first character.
 discover() {
-  git ls-files ":(glob)**/$1" \
-    | grep -vE '(^|/)(node_modules|cdk\.out|\.build)/' || true
+  git ls-files -z ":(glob)**/$1" \
+    | grep -zvE '(^|/)(node_modules|cdk\.out|\.build)/' || true
 }
 
 # Does `npm ci` output carry the lockfile-out-of-sync signature?
@@ -165,13 +166,13 @@ trap 'if [ -n "$PINNED_PNPM_ROOT" ]; then rm -rf "$PINNED_PNPM_ROOT"; fi' EXIT
 # Read discovered lockfiles into arrays. Avoid `mapfile` (bash 4+) so
 # this script and its self-test also run under macOS bash 3.2.
 NPM_LOCKFILES=()
-while IFS= read -r line; do
+while IFS= read -r -d '' line; do
   [ -z "$line" ] && continue
   NPM_LOCKFILES+=("$line")
 done < <(discover package-lock.json)
 
 PNPM_LOCKFILES=()
-while IFS= read -r line; do
+while IFS= read -r -d '' line; do
   [ -z "$line" ] && continue
   PNPM_LOCKFILES+=("$line")
 done < <(discover pnpm-lock.yaml)

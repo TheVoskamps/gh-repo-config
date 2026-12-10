@@ -1014,6 +1014,16 @@ test("the regen job reads no Node version file unless the default branch tracks 
   ]) {
     assert.equal(present({ [lockfile]: "" }), "false", lockfile);
   }
+  // Nor is one whose path git would quote: a non-ASCII byte, a `"` or a
+  // tab in it.
+  for (const lockfile of [
+    "node_modules/é/package-lock.json",
+    'cdk.out/a"b/yarn.lock',
+    "apps/.build/a\tb/pnpm-lock.yaml",
+  ]) {
+    assert.equal(present({ [lockfile]: "" }), "false", JSON.stringify(lockfile));
+  }
+  assert.equal(present({ "apps/é/package-lock.json": "" }), "true");
   assert.equal(
     present({ ".build/package-lock.json": "", "apps/api/package-lock.json": "" }),
     "true",
@@ -1239,6 +1249,9 @@ test("the install gate and the lockfile regen install pnpm with a SHA-pinned pnp
     [pinned, "false", "false", "false"],
     [unparsable, "false", "false", "false"],
     [{ ...pinned, ".build/pnpm-lock.yaml": "" }, "false", "false", "false"],
+    [{ ...pinned, "node_modules/é/pnpm-lock.yaml": "" }, "false", "false", "false"],
+    [{ ...pinned, 'cdk.out/a"b/pnpm-lock.yaml': "" }, "false", "false", "false"],
+    [{ ...pinned, "apps/é/pnpm-lock.yaml": "" }, "true", "false", "false"],
     [{ ...pinned, "apps/web/old-pnpm-lock.yaml": "" }, "false", "false", "false"],
   ]) {
     const outputs = rebaseDetect(tree);
@@ -1446,6 +1459,21 @@ test("the install gate discovers a lockfile by its exact name at any depth, neve
     }),
     ["npm", "pnpm", "yarn"],
   );
+  // A manifest under node_modules, cdk.out or .build stays excluded where
+  // git would quote its path, and one elsewhere is found by its real path.
+  assert.deepEqual(
+    present({
+      "node_modules/é/package-lock.json": "{}",
+      'cdk.out/a"b/pnpm-lock.yaml': "",
+      "apps/.build/a\tb/yarn.lock": "",
+      ".build/é/requirements.txt": "requests==2.32.3\n",
+    }),
+    [],
+  );
+  assert.deepEqual(present({ "apps/é/package-lock.json": "{}", 'apps/a"b/yarn.lock': "" }), [
+    "npm",
+    "yarn",
+  ]);
 });
 
 test("the gate and the regen run every pnpm install with --ignore-scripts and without --ignore-pnpmfile, and read pnpm's version from stdout alone", () => {
@@ -1680,8 +1708,9 @@ test("the lockfile-regen pass runs the default branch's copy of its script, take
   const graphql = JSON.stringify({
     data: { repository: { pullRequests: { nodes: [pr(1), pr(2)] } } },
   });
-  // bash 3.2, macOS's, has no `mapfile`; the step's two calls read lines
-  // into a named array, which this stands in for.
+  // bash 3.2, macOS's, has no `mapfile`; this stands in for the step's
+  // `mapfile -t`, which reads lines into a named array. The regen here
+  // exits 3, so the step's NUL-delimited `mapfile -d ''` never runs.
   const hasMapfile = spawnSync("bash", ["-c", "type mapfile"]).status === 0;
   const mapfileShim = hasMapfile
     ? ""
