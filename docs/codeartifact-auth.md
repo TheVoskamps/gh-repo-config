@@ -327,8 +327,9 @@ token and the CodeArtifact configuration. It reads the script into
 memory before the first regen, so nothing a regen runs can rewrite the
 script a later PR's regen runs.
 
-A PR head still supplies the manifests the regen resolves, and its
-pnpmfile, whose hooks run in the regen's pnpm process.
+A PR head still supplies the manifests the regen resolves, and anything
+npm or pnpm loads or executes because a file the head tracks names it.
+Its pnpmfile, whose hooks run in the regen's pnpm process, is one such.
 
 Where the default branch tracks none of those lockfiles, the job skips
 the action and the lockfile-regen pass still runs. A PR that adds the
@@ -366,13 +367,17 @@ One credential stays readable to the regen process: the App token
 `actions/checkout` persists in `.git/config`. That exposure predates the
 CodeArtifact step and is unchanged by it. Every regen and replay runs
 with `--ignore-scripts`, so no package script runs to read it or the
-CodeArtifact token.
+CodeArtifact token. A package script is not the only PR-head code a
+package manager runs.
 
-### A PR head's pnpmfile still runs
+### Code a PR head names still runs
 
-`--ignore-scripts` does not stop pnpm loading a PR head's pnpmfile. Its
-hooks run inside the pnpm process, in the regen and in the install gate
-alike, and can read whatever that process can:
+`--ignore-scripts` stops package scripts: npm's documentation gives it
+as not running "scripts specified in package.json files". It does not
+stop npm or pnpm loading or executing anything else a file the PR head
+tracks names to it. Such code runs in the regen and in the install gate
+alike, inside the package manager's process or as its child, and can
+read whatever that process can:
 
 | Credential | Install gate | Regen |
 | --- | --- | --- |
@@ -381,10 +386,20 @@ alike, and can read whatever that process can:
 | OIDC request variables | not in the environment | not in the environment |
 | App token | absent: the gate's checkout persists no credential | readable in `.git/config` |
 
-So a pnpmfile on a PR head can read the persisted App token in the
-regen, and the CodeArtifact token in both. The exposure is bounded by
-who can open a PR on the repo, and the regen skips a PR whose head is a
-fork.
+So code a PR head names to npm or pnpm can read the persisted App token
+in the regen, and the CodeArtifact token in both. The exposure is
+bounded by who can open a PR on the repo, and the regen skips a PR whose
+head is a fork.
+
+That class is defined by how the code comes to run, not by a list of
+file names: a pnpmfile and an executable a project config setting names
+are examples of it, not its extent.
+
+#### A pnpmfile
+
+`--ignore-scripts` does not stop pnpm loading a PR head's
+`.pnpmfile.cjs`. Its hooks run inside the pnpm process, so in the regen
+they can read the persisted App token and the CodeArtifact token.
 
 The pnpmfile is whichever file the pnpm that runs loads as one, not
 `.pnpmfile.cjs` alone. pnpm's `pnpmfile` setting names the local
@@ -399,6 +414,18 @@ Neither script passes `--ignore-pnpmfile`. With that flag pnpm 9 and 10
 leave the lockfile's `pnpmfileChecksum` uncomputed, so the frozen replay
 of an in-sync lockfile would fail with
 `ERR_PNPM_LOCKFILE_CONFIG_MISMATCH` in every repo that has a pnpmfile.
+
+#### An executable a project config setting names
+
+npm's documentation gives a `.npmrc` in the root of a project as setting
+config values for that project, its `git` setting as the command "to
+use for git commands", and a git remote dependency as installed by
+"cloning it with git". A PR head can therefore track a `.npmrc` that
+sets `git` to a script it also tracks, and a manifest with a git-hosted
+dependency. The regen's `npm install --package-lock-only
+--ignore-scripts` then runs that script as git, as a child of the npm
+process, where it can read the persisted App token and the CodeArtifact
+token.
 
 ## Using the action from a repo-owned workflow
 
