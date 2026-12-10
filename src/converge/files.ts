@@ -276,12 +276,12 @@ export const COMMUNITY_FILE_PATHS: readonly string[] = COMMUNITY_FILES.map((f) =
 export type CommunityFileContent = Readonly<Record<string, string>>;
 
 /**
- * Everything {@link buildDesiredFiles} takes besides the per-repo
- * context: the per-org render inputs ({@link OrgRenderOptions}, each
- * with a baked default) plus the community-file content, which has NO
- * baked default — its source is the target org's `.github` repo, read
- * at sweep time (`community.ts`), and an absent or empty map simply
- * seeds nothing.
+ * Which repo is the org's sweeper, and the org's policy for updating the
+ * sweeper workflow there. Separate from {@link DesiredFilesOptions}
+ * because {@link sweeperHumanApprovalPaths} and
+ * {@link sweeperPolicyReleasesHold} decide the hold on a converger PR
+ * without the render inputs or the community-file content. Pass them the
+ * values {@link buildDesiredFiles} gets, so the hold matches the payload.
  */
 export interface SweeperOptions {
   /**
@@ -304,6 +304,14 @@ export interface SweeperOptions {
   readonly sweeperUpdatePolicy?: SweeperUpdatePolicy;
 }
 
+/**
+ * Everything {@link buildDesiredFiles} takes besides the per-repo
+ * context: the per-org render inputs ({@link OrgRenderOptions}, each
+ * with a baked default), the sweeper inputs ({@link SweeperOptions}),
+ * and the community-file content, which has NO baked default — its
+ * source is the target org's `.github` repo, read at sweep time
+ * (`community.ts`), and an absent or empty map simply seeds nothing.
+ */
 export interface DesiredFilesOptions extends OrgRenderOptions, SweeperOptions {
   /**
    * The org's community-file content by path (issue #90). Only the
