@@ -199,8 +199,8 @@ if [ "$MODE" = "--present" ]; then
   # replaced it captures this stdout and derives its OWN outputs
   # (`pm_csv`, `node`, `pnpm`, `pnpm_latest`, `pnpm_root_unreadable`,
   # `yarn`, `pip`) from it, the pnpm ones together with the root
-  # package.json's `packageManager`. Nothing reads a `pms` output any more, so writing one back would be
-  # dead code. Do not reinstate it.
+  # package.json's `packageManager`. Nothing reads a `pms` output any
+  # more, so writing one back would be dead code. Do not reinstate it.
   echo "$json"
   exit 0
 fi

@@ -1246,12 +1246,12 @@ test("the gate and the regen run every pnpm install with --ignore-scripts and wi
       installs.some((line) => line.includes("--frozen-lockfile")),
       name,
     );
-    // Skipping the pnpmfile leaves pnpm 9 and 10 unable to compute the
-    // lockfile's pnpmfileChecksum, so a frozen replay of an in-sync
-    // lockfile fails wherever the repo has a pnpmfile.
     for (const line of installs) {
       assert.match(line, /--ignore-scripts/, `${name}: ${line}`);
     }
+    // Skipping the pnpmfile leaves pnpm 9 and 10 unable to compute the
+    // lockfile's pnpmfileChecksum, so a frozen replay of an in-sync
+    // lockfile fails wherever the repo has a pnpmfile.
     assert.doesNotMatch(script, /--ignore-pnpmfile/, name);
     const versions = script.split("\n").filter((line) => /pnpm["']? --version/.test(line));
     assert.ok(versions.length > 0, name);

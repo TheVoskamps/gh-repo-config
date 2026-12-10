@@ -528,6 +528,7 @@ jobs:
 
 
           def symlinked(path):
+              # Whether path, or a directory on the way to it, is a symlink.
               parts = path.split("/")
               return any(os.path.islink("/".join(parts[: i + 1])) for i in range(len(parts)))
 
