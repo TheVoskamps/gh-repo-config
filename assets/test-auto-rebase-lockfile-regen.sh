@@ -20,8 +20,9 @@
 #     after a regen it still fails (an unsatisfiable manifest); OR the
 #     replay fails for a reason that is NOT the desync signature; OR
 #     the nearest `packageManager` pins a pnpm version other than the
-#     installed one that cannot be installed; OR no pnpm can be run and
-#     no `packageManager` pins one; OR one directory tracks both
+#     installed one that cannot be installed; OR no pnpm can be run, no
+#     `packageManager` pins one, and the latest pnpm cannot be
+#     installed; OR one directory tracks both
 #     package-lock.json and pnpm-lock.yaml.
 #
 # Each fake keys its behavior off a sentinel string in its lockfile so
@@ -33,8 +34,8 @@
 # call to a log with its version, so a case can assert which commands
 # ran and with which pnpm. The fake `npm` logs each call too, and its
 # `install --global --prefix <dir> pnpm@<version>` writes a pnpm into
-# <dir>/bin that runs the fake pnpm as <version>, or fails when
-# $FAKE_NPM_INSTALL_FAILS is set.
+# <dir>/bin that runs the fake pnpm as <version>, or as $FAKE_PNPM_LATEST
+# for `pnpm@latest`, or fails when $FAKE_NPM_INSTALL_FAILS is set.
 # The fakes reach the regen script by their directory being prepended to
 # PATH; the regen script's `node` is the real one.
 #
@@ -67,8 +68,9 @@
 #                                              is found by walking up)
 #   (q) a nearer package.json pins the     -> exit 3 (the nearest pin
 #       installed pnpm, the root another       wins)
-#   (r) no pnpm can be run, and no         -> exit 1, error names the
-#       packageManager pins one                lockfile, no pnpm install
+#   (r) no pnpm can be run, and no         -> exit 0, the latest pnpm is
+#       packageManager pins one                installed and runs the
+#                                              replay and the regen
 #   (s) the pinned pnpm cannot be          -> exit 1, error names the
 #       installed                              lockfile and the pinned
 #                                              version, no pnpm install
@@ -89,6 +91,9 @@
 #       paths git quotes
 #   (z) fixable desyncs at paths git       -> exit 0, both rewritten
 #       quotes, outside the excluded trees
+#   (aa) no pnpm can be run, no            -> exit 1, error names the
+#        packageManager pins one, and the     lockfile, no pnpm install
+#        latest pnpm cannot be installed
 #
 # Exit codes:
 #   0 -- all cases pass
@@ -135,7 +140,8 @@ make_manifest() {
 # Write a fake `npm` into $1/bin. The fake appends `<cwd> npm <args>` to
 # $FAKE_CALL_LOG. Its `install --global --prefix <dir> pnpm@<version>`
 # writes into <dir>/bin a pnpm that runs the fake pnpm as <version>, or
-# fails when $FAKE_NPM_INSTALL_FAILS is set. Any other call reads the
+# as $FAKE_PNPM_LATEST for `pnpm@latest`, or fails when
+# $FAKE_NPM_INSTALL_FAILS is set. Any other call reads the
 # sentinel in ./package-lock.json:
 #   sentinel=insync      -> `npm ci` succeeds.
 #   sentinel=desync      -> `npm ci` fails with the out-of-sync signature;
@@ -163,9 +169,13 @@ if [ "${1:-}" = "install" ] && [ "${2:-}" = "--global" ]; then
     echo "npm error code E404" >&2
     exit 1
   fi
+  version="${5#pnpm@}"
+  if [ "$version" = "latest" ]; then
+    version="$FAKE_PNPM_LATEST"
+  fi
   mkdir -p "$4/bin"
   printf "#!/usr/bin/env bash\nFAKE_PNPM_VERSION='%s' exec '%s' \"\$@\"\n" \
-    "${5#pnpm@}" "$(dirname "$0")/pnpm" > "$4/bin/pnpm"
+    "$version" "$(dirname "$0")/pnpm" > "$4/bin/pnpm"
   chmod +x "$4/bin/pnpm"
   exit 0
 fi
@@ -367,6 +377,8 @@ FAKE_CALL_LOG="$TMP/fake-calls.log"
 export FAKE_CALL_LOG
 FAKE_PNPM_VERSION="10.4.1"
 export FAKE_PNPM_VERSION
+FAKE_PNPM_LATEST="11.2.0"
+export FAKE_PNPM_LATEST
 FAKE_BIN="$TMP/fake/bin"
 make_fake_npm "$TMP/fake"
 make_fake_pnpm "$TMP/fake"
@@ -569,16 +581,23 @@ make_pnpm_manifest "$REPO_Q" "apps/web" "insync" "pnpm@10.4.1"
 run_case "q: the nearest pin wins" 3 "$REPO_Q"
 
 # ---------------------------------------------------------------
-# Case (r): no pnpm can be run, and no packageManager pins one -> exit 1,
-# no pnpm install run
+# Case (r): no pnpm can be run, and no packageManager pins one -> exit 0,
+# the latest pnpm is installed and replays and regenerates
 # ---------------------------------------------------------------
 REPO_R="$TMP/case-r"
 git_init_repo "$REPO_R"
-make_pnpm_manifest "$REPO_R" "apps/web" "insync"
-FAKE_PNPM_VERSION="" run_case "r: no pnpm can be run" 1 "$REPO_R"
-check "r: the error names the lockfile" \
-  grep -qF 'No pnpm could be run for apps/web/pnpm-lock.yaml' <<< "$LAST_OUT"
-check_lacks "r: no pnpm install ran" ' pnpm install' "$FAKE_CALL_LOG"
+make_pnpm_manifest "$REPO_R" "apps/web" "desync"
+FAKE_PNPM_VERSION="" run_case "r: no pnpm can be run, and nothing pins one" 0 "$REPO_R"
+check "r: the latest pnpm was installed with npm, ignoring scripts" \
+  grep -qE '^/ npm install --global --prefix [^ ]+/latest pnpm@latest --ignore-scripts$' "$FAKE_CALL_LOG"
+check "r: the replay ran with the latest pnpm" \
+  grep -qF "pnpm install --frozen-lockfile --ignore-scripts (version $FAKE_PNPM_LATEST)" "$FAKE_CALL_LOG"
+check "r: the regen ran with the latest pnpm" \
+  grep -qF "pnpm install --lockfile-only --ignore-scripts (version $FAKE_PNPM_LATEST)" "$FAKE_CALL_LOG"
+check_lacks "r: no pnpm install ran without the latest version" \
+  ' pnpm install .*(version )$' "$FAKE_CALL_LOG"
+check "r: pnpm lockfile regenerated" \
+  grep -q '^sentinel: fixed$' "$REPO_R/apps/web/pnpm-lock.yaml"
 
 # ---------------------------------------------------------------
 # Case (s): the pinned pnpm cannot be installed -> exit 1, the error
@@ -709,6 +728,23 @@ check "z: npm lockfile regenerated" \
   grep -q '"sentinel": "fixed"' "$REPO_Z/apps/é/package-lock.json"
 check "z: pnpm lockfile regenerated" \
   grep -q '^sentinel: fixed$' "$REPO_Z/apps/a\"b/pnpm-lock.yaml"
+
+# ---------------------------------------------------------------
+# Case (aa): no pnpm can be run, no packageManager pins one, and the
+# latest pnpm cannot be installed -> exit 1, the error names the
+# lockfile, no pnpm install run
+# ---------------------------------------------------------------
+REPO_AA="$TMP/case-aa"
+git_init_repo "$REPO_AA"
+make_pnpm_manifest "$REPO_AA" "apps/web" "desync"
+FAKE_PNPM_VERSION="" FAKE_NPM_INSTALL_FAILS=1 \
+  run_case "aa: the latest pnpm cannot be installed" 1 "$REPO_AA"
+check "aa: the error names the lockfile" \
+  grep -qF '::error file=apps/web/pnpm-lock.yaml::No pnpm could be run for apps/web/pnpm-lock.yaml, no packageManager pins one for it, and the latest pnpm could not be installed' \
+  <<< "$LAST_OUT"
+check_lacks "aa: no pnpm install ran" ' pnpm install' "$FAKE_CALL_LOG"
+check "aa: pnpm lockfile not regenerated" \
+  grep -q '^sentinel: desync$' "$REPO_AA/apps/web/pnpm-lock.yaml"
 
 # ---------------------------------------------------------------
 # Summary

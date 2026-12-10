@@ -54,10 +54,12 @@
 #     `packageManager` pins a pnpm version where no pnpm can be run.
 #     Where that install fails, the lockfile is UNFIXABLE, with an error
 #     naming it and the pinned version, and no pnpm install runs for it.
-#     A pnpm lockfile whose nearest `packageManager` pins no pnpm is
-#     UNFIXABLE when no pnpm can be run, and every pnpm lockfile is, with
-#     an error naming the root package.json as the cause, when
-#     PNPM_ROOT_UNREADABLE is `true`.
+#     Where no pnpm can be run and a lockfile's nearest `packageManager`
+#     pins no pnpm, it is replayed and regenerated with the latest pnpm,
+#     which this script installs for it with npm the same way; where that
+#     install fails, the lockfile is UNFIXABLE, with an error naming it.
+#     Every pnpm lockfile is UNFIXABLE, with an error naming the root
+#     package.json as the cause, when PNPM_ROOT_UNREADABLE is `true`.
 #   - A directory tracking both package-lock.json and pnpm-lock.yaml is
 #     UNFIXABLE and neither lockfile is regenerated: which one the
 #     project means is not this script's call.
@@ -77,8 +79,8 @@
 # Inputs: the current working tree / checkout, and PNPM_ROOT_UNREADABLE,
 # `true` when the workflow set up no pnpm because pnpm/action-setup cannot
 # read the default branch's root package.json.
-# `npm`, `pnpm`, and `node` run by name from PATH, but for a pinned pnpm
-# this script installs, which runs by its own path; no environment
+# `npm`, `pnpm`, and `node` run by name from PATH, but for a pnpm this
+# script installs, which runs by its own path; no environment
 # variable substitutes another binary for any of them.
 #
 # Output: human-readable progress on stdout. The machine-readable result
@@ -90,9 +92,10 @@
 #        should commit the changed lockfile(s) and force-push.
 #   1 -- at least one lockfile is UNFIXABLE: its replay failed without
 #        the desync signature, its regen command failed, its regen did
-#        not make the replay pass, no pnpm can be run and its nearest
-#        `packageManager` pins none, that field cannot be read or pins a
-#        pnpm version that this script cannot install, it is a pnpm
+#        not make the replay pass, no pnpm can be run, its nearest
+#        `packageManager` pins none and the latest pnpm cannot be
+#        installed, that field cannot be read or pins a pnpm version
+#        that this script cannot install, it is a pnpm
 #        lockfile and PNPM_ROOT_UNREADABLE is `true`, or its directory
 #        tracks both package-lock.json and pnpm-lock.yaml.
 #        The caller MUST NOT push; leave the PR for a human.
@@ -158,8 +161,9 @@ MODE_PNPM_REGEN=(install --lockfile-only --ignore-scripts)
 # The pnpm select_pnpm picked for the lockfile being checked.
 PNPM_CMD=pnpm
 
-# The directory each pinned pnpm is installed under, one subdirectory
-# per version, made on first use and removed on exit.
+# The directory each pnpm this script installs is installed under, one
+# subdirectory per pinned version and `latest` for the latest pnpm, made
+# on first use and removed on exit.
 PINNED_PNPM_ROOT=""
 trap 'if [ -n "$PINNED_PNPM_ROOT" ]; then rm -rf "$PINNED_PNPM_ROOT"; fi' EXIT
 
@@ -275,14 +279,44 @@ install_pinned_pnpm() {
   PNPM_CMD="$prefix/bin/pnpm"
 }
 
+# install_latest_pnpm <lockfile>: set PNPM_CMD to the latest pnpm,
+# installed with npm under PINNED_PNPM_ROOT the first time a lockfile
+# needs it, from / as install_pinned_pnpm installs. On failure, or when
+# the installed pnpm reports no release version, print an error naming
+# <lockfile> and fail.
+install_latest_pnpm() {
+  local lockfile="$1" prefix reported
+  local release='^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$'
+  local failed="::error file=$lockfile::No pnpm could be run for $lockfile, no packageManager pins one for it, and the latest pnpm could not be installed; running no pnpm install for it. Leaving for a human."
+  if [ -z "$PINNED_PNPM_ROOT" ] && ! PINNED_PNPM_ROOT="$(mktemp -d)"; then
+    PINNED_PNPM_ROOT=""
+    echo "$failed"
+    return 1
+  fi
+  prefix="$PINNED_PNPM_ROOT/latest"
+  if [ ! -x "$prefix/bin/pnpm" ]; then
+    echo "No pnpm could be run for $lockfile, and no packageManager pins one for it; installing the latest pnpm."
+    if ! ( cd / && npm install --global --prefix "$prefix" "pnpm@latest" --ignore-scripts ); then
+      echo "$failed"
+      return 1
+    fi
+  fi
+  if ! reported="$( cd / && "$prefix/bin/pnpm" --version )" || ! [[ "$reported" =~ $release ]]; then
+    echo "$failed"
+    return 1
+  fi
+  PNPM_CMD="$prefix/bin/pnpm"
+}
+
 # select_pnpm <lockfile> <dir>: set PNPM_CMD to the pnpm that replays and
 # regenerates <lockfile>: the installed one when the nearest
-# `packageManager` for <dir> pins it or pins no pnpm, and otherwise the
-# pinned version, which install_pinned_pnpm installs. When
-# PNPM_ROOT_UNREADABLE says no pnpm was set up because of the root
-# package.json, the field cannot be read, no pnpm can be run and the
-# field pins none, or the pinned pnpm cannot be installed, print an error
-# naming <lockfile> and fail. The installed version is read outside the
+# `packageManager` for <dir> pins it or pins no pnpm, the pinned version,
+# which install_pinned_pnpm installs, when it pins another or no pnpm can
+# be run, and the latest pnpm, which install_latest_pnpm installs, when
+# it pins none and no pnpm can be run. When PNPM_ROOT_UNREADABLE says no
+# pnpm was set up because of the root package.json, the field cannot be
+# read, or the pnpm it needs cannot be installed, print an error naming
+# <lockfile> and fail. The installed version is read outside the
 # repo, so no project's `packageManager` can change which pnpm answers,
 # and from stdout alone, so a warning pnpm or Node writes to stderr is
 # never part of it.
@@ -302,8 +336,7 @@ select_pnpm() {
     pnpm@*) ;;
     *)
       if [ -z "$installed" ]; then
-        echo "::error file=$lockfile::No pnpm could be run for $lockfile, and no packageManager pins one for it; running no pnpm install for it. Leaving for a human."
-        return 1
+        install_latest_pnpm "$lockfile" || return 1
       fi
       return 0
       ;;
