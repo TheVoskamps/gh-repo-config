@@ -447,15 +447,13 @@ jobs:
       # checkout, before any pass checks out a PR head, so no PR chooses
       # the Node this App-token job runs. Skipped where the default branch
       # tracks no Node lockfile, so a Node version file never changes that
-      # repo's job. Only the lockfile regen needs the repo's Node, so a
-      # candidate in no accepted form is a warning here, never a failure:
+      # repo's job. A candidate in no accepted form is a warning, never a
+      # failure, and since only the lockfile regen needs the repo's Node,
       # `rejected` skips the regen, `Set up Node` installs Node 22, and
       # the rebase and REST-merge passes run.
       - name: Detect the Node version
         id: node-version
         if: ${{ steps.node-lockfile.outputs.present == 'true' }}
-        env:
-          REJECTED_CANDIDATE: warn
         run: |
           set -euo pipefail
           detected=""
@@ -466,7 +464,7 @@ jobs:
           # or an lts/ codename of a line below 22, it prints 22 and then, on a
           # second line, a warning naming the file, quoting its version and
           # naming the floor, which the step writes as a ::warning. When
-          # that candidate is in no accepted form, it prints an error
+          # that candidate is in no accepted form, it prints a message
           # naming the file, quoting what it found and listing the accepted
           # forms for its kind, encoded as a workflow command message, and
           # exits 1 without reading a later candidate.
@@ -639,15 +637,9 @@ jobs:
                   sys.exit(0)
           print(22)
           ')"; then
-            # REJECTED_CANDIDATE, which each workflow sets on this step,
-            # decides what a candidate in no accepted form does: `fail`
-            # fails the step with the message as an error, and `warn`
-            # writes it as a warning and reports `rejected=true`, leaving
-            # `version` unset.
-            if [ "${REJECTED_CANDIDATE}" != "warn" ]; then
-              echo "::error::${detected}"
-              exit 1
-            fi
+            # A candidate in no accepted form: the message is a warning, and
+            # the step reports `rejected=true` and leaves `version` unset,
+            # so `Set up Node` installs Node 22.
             echo "::warning::${detected}"
             echo "rejected=true" >> "${GITHUB_OUTPUT}"
             exit 0

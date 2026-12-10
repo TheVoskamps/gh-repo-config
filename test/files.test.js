@@ -532,24 +532,19 @@ test("the install gate and the lockfile regen take Node from the repo, falling b
   const rebase = content(".github/workflows/auto-rebase-prs.yml");
 
   // The detection passes the version itself, so setup-node never parses a
-  // repo file.
-  const setupNode = (output) =>
-    new RegExp(
-      `- name: Set up Node\\n(?:\\s+if: .+\\n)?\\s+uses: actions/setup-node@[0-9a-f]{40} # v\\S+\\n\\s+with:\\n` +
-        `\\s+node-version: \\$\\{\\{ ${output} \\}\\}\\n`,
-    );
-  assert.match(gate, setupNode("steps\\.node-version\\.outputs\\.version"));
-  assert.match(rebase, setupNode("steps\\.node-version\\.outputs\\.version \\|\\| '22'"));
+  // repo file, and where it sets none, setup-node installs Node 22.
+  const setupNode =
+    /- name: Set up Node\n(?:\s+if: .+\n)?\s+uses: actions\/setup-node@[0-9a-f]{40} # v\S+\n\s+with:\n\s+node-version: \$\{\{ steps\.node-version\.outputs\.version \|\| '22' \}\}\n/;
   for (const wf of [gate, rebase]) {
+    assert.match(wf, setupNode);
     assert.doesNotMatch(wf, /node-version-file/);
     assert.doesNotMatch(wf, /^\s+node-version: 22$/m);
   }
 
   // Both read the version with the same step, so they can never disagree
   // about it: every line of it, from its `- name:` to its last, but its
-  // `if:`, which guards it as its own job's `Set up Node` is, and the
-  // REJECTED_CANDIDATE value that says what a rejected candidate does.
-  const stepLines = (wf) => {
+  // `if:`, which guards it as its own job's `Set up Node` is.
+  const detection = (wf) => {
     const lines = wf.split("\n");
     const start = lines.findIndex((line) => /^ +- name: Detect the Node version$/.test(line));
     assert.ok(start >= 0, "a Detect the Node version step");
@@ -557,26 +552,9 @@ test("the install gate and the lockfile regen take Node from the repo, falling b
     let end = start + 1;
     while (end < lines.length && (lines[end] === "" || lines[end].startsWith(body))) end++;
     while (lines[end - 1] === "") end--;
-    return { lines: lines.slice(start, end), body };
-  };
-  const detection = (wf) => {
-    const { lines, body } = stepLines(wf);
-    return lines.filter(
-      (line) =>
-        !line.startsWith(`${body}if: `) && !line.startsWith(`${body}  REJECTED_CANDIDATE: `),
-    );
+    return lines.slice(start, end).filter((line) => !line.startsWith(`${body}if: `));
   };
   assert.deepEqual(detection(rebase), detection(gate));
-  // The install gate fails on a rejected candidate; the regen job, which
-  // needs the repo's Node only for the lockfile regen, warns.
-  const rejectedCandidate = (wf) => {
-    const { lines, body } = stepLines(wf);
-    const values = lines.filter((line) => line.startsWith(`${body}  REJECTED_CANDIDATE: `));
-    assert.equal(values.length, 1);
-    return values[0].trim();
-  };
-  assert.equal(rejectedCandidate(gate), "REJECTED_CANDIDATE: fail");
-  assert.equal(rejectedCandidate(rebase), "REJECTED_CANDIDATE: warn");
   const step = detection(gate);
   const run = step.findIndex((line) => /^ +run: \|$/.test(line));
   assert.ok(run > 0, "a run block");
@@ -587,10 +565,9 @@ test("the install gate and the lockfile regen take Node from the repo, falling b
     .join("\n");
 
   // Runs the detection step in a checkout holding `tree`, with `links`
-  // (path to symlink target) and `dirs` created beside it, under
-  // REJECTED_CANDIDATE `rejected`, and returns its exit status, stdout,
-  // stderr and what it wrote to $GITHUB_OUTPUT.
-  const detect = (tree, { links = {}, dirs = [], rejected = "fail" } = {}) => {
+  // (path to symlink target) and `dirs` created beside it, and returns its
+  // exit status, stdout, stderr and what it wrote to $GITHUB_OUTPUT.
+  const detect = (tree, { links = {}, dirs = [] } = {}) => {
     const dir = mkdtempSync(join(tmpdir(), "gh-repo-config-test-"));
     try {
       for (const [path, body] of Object.entries(tree)) {
@@ -607,7 +584,7 @@ test("the install gate and the lockfile regen take Node from the repo, falling b
       const run = spawnSync("bash", ["-c", script], {
         cwd: dir,
         encoding: "utf8",
-        env: { ...process.env, GITHUB_OUTPUT: output, REJECTED_CANDIDATE: rejected },
+        env: { ...process.env, GITHUB_OUTPUT: output },
       });
       return {
         status: run.status,
@@ -646,26 +623,20 @@ test("the install gate and the lockfile regen take Node from the repo, falling b
     mise: "TOML whose [tools] node is a version",
     "tool-versions": "exactly one node or nodejs line",
   };
-  // Under `fail`, the step fails naming the file, quoting what it found,
-  // and listing the accepted forms for its kind, with no traceback and no
-  // output. Under `warn`, it writes the same message as a warning, exits
-  // 0, and reports `rejected` with no version, so `Set up Node` falls back
-  // to Node 22.
+  // A rejected candidate never fails the step: it writes a warning naming
+  // the file, quoting what it found and listing the accepted forms for its
+  // kind, with no traceback, exits 0, and reports `rejected` with no
+  // version, so `Set up Node` falls back to Node 22.
   const fails = (file, kind, tree, found, opts) => {
     const run = detect(tree, opts);
-    assert.equal(run.status, 1, JSON.stringify(tree));
+    assert.equal(run.status, 0, JSON.stringify(tree) + run.stdout + run.stderr);
     assert.equal(run.stderr, "", run.stderr);
-    assert.equal(run.output, "");
-    const head = `::error::${file} specifies Node in no accepted form. Found: `;
+    assert.equal(run.output, "rejected=true\n");
+    const head = `::warning::${file} specifies Node in no accepted form. Found: `;
     assert.ok(run.stdout.startsWith(head), run.stdout);
     if (found !== undefined) assert.ok(run.stdout.startsWith(head + found), run.stdout);
     assert.ok(run.stdout.includes(`. Accepted for ${file}: ${FORMS[kind]}`), run.stdout);
     assert.ok(run.stdout.includes("MAJOR.MINOR.PATCH"), run.stdout);
-    const warned = detect(tree, { ...opts, rejected: "warn" });
-    assert.equal(warned.status, 0, warned.stdout + warned.stderr);
-    assert.equal(warned.stderr, "", warned.stderr);
-    assert.equal(warned.output, "rejected=true\n");
-    assert.equal(warned.stdout, run.stdout.replace(/^::error::/, "::warning::"));
   };
 
   // No candidate specifies Node: Node 22.
@@ -837,8 +808,8 @@ test("the install gate and the lockfile regen take Node from the repo, falling b
   fails(".nvmrc", "plain", {}, "no regular file", { dirs: [".nvmrc"] });
 
   // Candidates are taken in order, and the first that specifies Node
-  // decides: a later one is never read, and Node 22 is never used, when it
-  // is in no accepted form.
+  // decides: a later one is never read, even when it is in no accepted
+  // form.
   assert.equal(installs({ ".nvmrc": "22\n", ".tool-versions": "nodejs 24\n" }), "22");
   assert.equal(installs({ ".node-version": "23\n", "mise.toml": '[tools]\nnode = "24"\n' }), "23");
   assert.equal(
@@ -861,10 +832,10 @@ test("the install gate and the lockfile regen take Node from the repo, falling b
     assert.equal(installs({ [path]: "[tools\n" }), "22", path);
   }
 
-  // An error message is one workflow command line, its % and line ends
+  // A rejection message is one workflow command line, its % and line ends
   // encoded.
   const encoded = detect(mise('[tools]\nnode = "50%\\nx"\n'));
-  assert.equal(encoded.status, 1);
+  assert.equal(encoded.status, 0);
   assert.ok(encoded.stdout.includes('"50%25\\nx"'), encoded.stdout);
   assert.equal(encoded.stdout.trimEnd().split("\n").length, 1);
 
@@ -898,8 +869,16 @@ test("the install gate reads no Node version file unless a Node package manager 
   assert.deepEqual(reads, [step("Detect the Node version")]);
   assert.match(
     reads[0],
-    /^ {6}- name: Detect the Node version\n {8}id: node-version\n {8}if: \$\{\{ steps\.detect\.outputs\.node == 'true' \}\}\n {8}env:\n {10}REJECTED_CANDIDATE: fail\n {8}run: \|\n/,
+    /^ {6}- name: Detect the Node version\n {8}id: node-version\n {8}if: \$\{\{ steps\.detect\.outputs\.node == 'true' \}\}\n {8}run: \|\n/,
   );
+  // The install runs whatever the version file holds: `Set up Node` and the
+  // install are guarded on the Node package manager alone, and nothing in
+  // the gate reads `rejected`.
+  assert.match(
+    step("Set up Node"),
+    /^ {6}- name: Set up Node\n {8}if: \$\{\{ steps\.detect\.outputs\.node == 'true' \}\}\n/,
+  );
+  assert.doesNotMatch(gate, /outputs\.rejected/);
 
   // The detect step's script, run in a checkout whose `--present` reports
   // `present` and whose .nvmrc is in no accepted form: it exits 0, and sets
@@ -956,8 +935,7 @@ test("the regen job reads no Node version file unless the default branch tracks 
   assert.match(
     reads[0],
     new RegExp(
-      `^ {6}- name: Detect the Node version\\n {8}id: node-version\\n${guard}` +
-        ` {8}env:\\n {10}REJECTED_CANDIDATE: warn\\n {8}run: \\|\\n`,
+      `^ {6}- name: Detect the Node version\\n {8}id: node-version\\n${guard}` + ` {8}run: \\|\\n`,
     ),
   );
   // `Set up Node` runs unguarded, and the regen pass is skipped only on a
