@@ -102,9 +102,9 @@ export interface ConvergeResult {
   readonly bodyUpdateError?: string;
   /**
    * Under `dryRun`, the open PR whose branch a real run would move to a new
-   * commit, because its current head holds other files or is not based on
-   * the default branch's current head. That head's checks say nothing about
-   * the commit the real run would merge. `draft` is the state a real run
+   * converger commit, because the converger commit on it holds other files
+   * or is not based on the default branch's current head. The branch head's
+   * checks say nothing about the commit the real run would merge. `draft` is the state a real run
    * would leave the PR in.
    */
   readonly outdatedPullRequest?: {
@@ -320,9 +320,10 @@ async function attemptConverge(
 
   // Create a blob per changed file, then one tree overlaying them on the
   // default-branch head's tree, then — unless an open PR's branch already
-  // holds that tree on that base — a commit, then point the work branch
-  // at it. The git-data flow lets each tree entry carry an explicit mode,
-  // so scripts land 100755. A dry run creates none of them.
+  // holds that tree on that base — a commit with the other authors' commits
+  // replayed on it, then point the work branch at the last of them. The
+  // git-data flow lets each tree entry carry an explicit mode, so scripts
+  // land 100755. A dry run creates none of them.
   const changedPaths = changed.map((f) => f.path);
   const treeSha = dryRun
     ? undefined
