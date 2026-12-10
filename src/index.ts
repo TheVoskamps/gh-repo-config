@@ -97,9 +97,10 @@ export {
 export {
   ContentsClient,
   FILE_MODE,
+  GITLINK_MODE,
   type ContentsClientOptions,
   type TreeFile,
-  type ExistingBlob,
+  type ExistingEntry,
   type CommitInfo,
   type PullRequestResult,
   type OpenPullRequestRef,

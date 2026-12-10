@@ -18,7 +18,7 @@
  * REST surface used:
  * - Repo metadata (default branch): `GET /repos/{o}/{r}`.
  * - Branch head SHA: `GET /repos/{o}/{r}/git/ref/heads/{branch}`.
- * - Recursive tree read (existing path → blob sha + mode):
+ * - Recursive tree read (existing path → blob or gitlink sha + mode):
  *   `GET /repos/{o}/{r}/git/trees/{sha}?recursive=1`.
  * - Blob content read (compare existing vs desired):
  *   `GET /repos/{o}/{r}/git/blobs/{sha}`.
@@ -61,11 +61,17 @@ export interface TreeFile {
   readonly mode: string;
 }
 
+/**
+ * The mode of a gitlink, the tree entry that pins a submodule. Its SHA names
+ * a commit in the submodule's repo, so there is no blob to read for it.
+ */
+export const GITLINK_MODE = "160000";
+
 /** A target repo's current state of one path (from the recursive tree). */
-export interface ExistingBlob {
-  /** The blob SHA. */
+export interface ExistingEntry {
+  /** The blob SHA, or the pinned commit's for a gitlink. */
   readonly sha: string;
-  /** The tree-entry file mode (e.g. `100644` / `100755`). */
+  /** The tree-entry mode (e.g. `100644` / `100755`, or {@link GITLINK_MODE}). */
   readonly mode: string;
 }
 
@@ -235,9 +241,11 @@ export class ContentsClient {
 
   /**
    * Read a commit's full recursive tree as a `path → {sha, mode}` map,
-   * for exactly the blob (`type === "blob"`) entries. Used to compare
-   * the target's current file state (content via the blob SHA, mode via
-   * the tree entry) against the desired files.
+   * for every entry but the directories: blobs, and submodule gitlinks
+   * ({@link GITLINK_MODE}). Used to compare the target's current file
+   * state (content via the blob SHA, mode via the tree entry) against the
+   * desired files, and one commit's tree against another's, which can
+   * differ in a gitlink alone.
    *
    * A `truncated` tree (>100k entries or >7MB) throws rather than
    * silently comparing against a partial view — a converger must not
@@ -247,7 +255,7 @@ export class ContentsClient {
     owner: string,
     repo: string,
     commitSha: string,
-  ): Promise<Map<string, ExistingBlob>> {
+  ): Promise<Map<string, ExistingEntry>> {
     const res = await this.doFetch(
       `${this.apiBase}/repos/${owner}/${repo}/git/trees/${commitSha}?recursive=1`,
       { headers: this.headers() },
@@ -261,9 +269,9 @@ export class ContentsClient {
         `Tree ${commitSha} for ${owner}/${repo} is truncated; cannot converge against a partial tree`,
       );
     }
-    const map = new Map<string, ExistingBlob>();
+    const map = new Map<string, ExistingEntry>();
     for (const entry of body.tree) {
-      if (entry.type === "blob") {
+      if (entry.type !== "tree") {
         map.set(entry.path, { sha: entry.sha, mode: entry.mode });
       }
     }

@@ -58,7 +58,8 @@ import type { RepoContext } from "./render.js";
 import {
   ContentsClient,
   FILE_MODE,
-  type ExistingBlob,
+  GITLINK_MODE,
+  type ExistingEntry,
   type PullRequestResult,
 } from "../github/contents.js";
 
@@ -100,7 +101,7 @@ export interface ConvergeResult {
  */
 function fileDiffers(
   desired: DesiredFile,
-  existing: ExistingBlob | undefined,
+  existing: ExistingEntry | undefined,
   existingContent: string | undefined,
 ): boolean {
   if (!existing || existingContent === undefined) {
@@ -123,9 +124,9 @@ function fileDiffers(
  * entirely (issue #18: never overwrite, byte-different or not).
  *
  * The check is a case-sensitive path match against the target's full
- * recursive tree (every path the tree read returned, not just blobs
- * matching `desired.path`), which is why the caller passes the tree's
- * key set rather than a single `existing` lookup.
+ * recursive tree (every blob path in it, not just `desired.path`), which
+ * is why the caller passes the blobs' key set rather than a single
+ * `existing` lookup.
  */
 function hasOwnCopy(desired: DesiredFile, existingPaths: ReadonlySet<string>): boolean {
   if (existingPaths.has(desired.path)) {
@@ -186,7 +187,11 @@ export async function convergeRepoFiles(
   );
   const baseSha = await client.getBranchHeadSha(owner, repo, defaultBranch);
   const existingTree = await client.readTree(owner, repo, baseSha);
-  const existingPaths = new Set(existingTree.keys());
+  // A submodule at a desired file's path is not a copy of that file.
+  const existingBlobs = new Map(
+    [...existingTree].filter(([, entry]) => entry.mode !== GITLINK_MODE),
+  );
+  const existingPaths = new Set(existingBlobs.keys());
 
   // Determine which desired files differ. Read the existing blob content
   // only for paths that exist (so a large tree with no matching paths
@@ -199,7 +204,7 @@ export async function convergeRepoFiles(
     if (file.honoredLocations && hasOwnCopy(file, existingPaths)) {
       continue;
     }
-    const existing = existingTree.get(file.path);
+    const existing = existingBlobs.get(file.path);
     const existingContent = existing ? await client.readBlob(owner, repo, existing.sha) : undefined;
     if (fileDiffers(file, existing, existingContent)) {
       changed.push(file);
@@ -389,16 +394,16 @@ async function branchHeadHoldingTree(
 }
 
 /**
- * Whether a commit's files are exactly `baseTree` overlaid with `changed`.
- * This is how a dry run, which creates no tree to compare SHAs with, tells
- * a branch already holding this tick's files.
+ * Whether a commit's files and submodule gitlinks are exactly `baseTree`
+ * overlaid with `changed`. This is how a dry run, which creates no tree to
+ * compare SHAs with, tells a branch already holding this tick's files.
  */
 async function commitHoldsFiles(
   client: ContentsClient,
   owner: string,
   repo: string,
   commitSha: string,
-  baseTree: ReadonlyMap<string, ExistingBlob>,
+  baseTree: ReadonlyMap<string, ExistingEntry>,
   changed: readonly DesiredFile[],
 ): Promise<boolean> {
   const tree = await client.readTree(owner, repo, commitSha);
@@ -407,8 +412,8 @@ async function commitHoldsFiles(
   if (
     tree.size !== kept.length + changed.length ||
     kept.some(([path, { sha, mode }]) => {
-      const blob = tree.get(path);
-      return blob?.sha !== sha || blob.mode !== mode;
+      const entry = tree.get(path);
+      return entry?.sha !== sha || entry.mode !== mode;
     })
   ) {
     return false;

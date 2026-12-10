@@ -9,6 +9,7 @@ import {
   COMMUNITY_SOURCE_REPO,
   CONVERGE_BRANCH,
   FILE_MODE,
+  GITLINK_MODE,
   SWEEPER_WORKFLOW_PATH,
 } from "../dist/index.js";
 
@@ -79,15 +80,21 @@ function communityRoutes({ files = ORG_COMMUNITY, repoExists = true } = {}) {
   return routes;
 }
 
-// Routes that make the target repo report a given tree + blob contents.
-// `treeEntries` maps path -> { sha, mode }; `blobs` maps sha -> content.
-function readRoutes({ treeEntries = {}, blobs = {}, community = {} }) {
-  const tree = Object.entries(treeEntries).map(([path, e]) => ({
+// The trees API's entry list for a path -> { sha, mode, type } map.
+function rawTree(treeEntries) {
+  return Object.entries(treeEntries).map(([path, e]) => ({
     path,
     mode: e.mode,
-    type: "blob",
+    type: e.type ?? "blob",
     sha: e.sha,
   }));
+}
+
+// Routes that make the target repo report a given tree + blob contents.
+// `treeEntries` maps path -> { sha, mode, type }, `type` defaulting to
+// `blob`; `blobs` maps sha -> content.
+function readRoutes({ treeEntries = {}, blobs = {}, community = {} }) {
+  const tree = rawTree(treeEntries);
   return [
     ...communityRoutes(community),
     {
@@ -496,6 +503,72 @@ test("dryRun → diffs computed, nothing written", async () => {
     fetch.calls.some((c) => c.method !== "GET"),
     false,
   );
+});
+
+// A submodule's tree entry, pinned at commit `sha`.
+function gitlink(sha) {
+  return { sha, mode: GITLINK_MODE, type: "commit" };
+}
+
+test("a dry run takes a branch for current only when its submodule gitlinks match the base's too", async () => {
+  const files = {};
+  const blobs = {};
+  for (const f of buildDesiredFiles(CTX, { communityFiles: ORG_COMMUNITY })) {
+    const sha = "sha-" + f.path;
+    files[f.path] = { sha, mode: f.executable ? FILE_MODE.executable : FILE_MODE.regular };
+    blobs[sha] = f.content;
+  }
+  const base = { "vendor/lib": gitlink("pin1") };
+  for (const [label, branchLinks, current] of [
+    ["same gitlink", base, true],
+    ["moved gitlink", { "vendor/lib": gitlink("pin2") }, false],
+    ["removed gitlink", {}, false],
+    ["added gitlink", { ...base, "vendor/other": gitlink("pin1") }, false],
+  ]) {
+    const fetch = fakeFetch([
+      ...readRoutes({ treeEntries: base, blobs }),
+      {
+        match: "/git/trees/branchhead",
+        body: { tree: rawTree({ ...files, ...branchLinks }), truncated: false },
+      },
+      ...writeRoutes({ openPr: [OPEN_PR_7], branchHead: CONVERGED_HEAD }),
+    ]);
+    const client = new ContentsClient({ token: "t", fetch });
+    const { pullRequest, outdatedPullRequest } = await convergeRepoFiles(client, OWNER, REPO, true);
+
+    const pr = { number: 7, url: "https://example/pr/7" };
+    assert.deepEqual(
+      { pullRequest, outdatedPullRequest },
+      current
+        ? {
+            pullRequest: {
+              ...pr,
+              headSha: "branchhead",
+              updated: false,
+              unchanged: true,
+              draft: false,
+            },
+            outdatedPullRequest: undefined,
+          }
+        : { pullRequest: undefined, outdatedPullRequest: pr },
+      label,
+    );
+    assert.deepEqual(writes(fetch), [], label);
+  }
+});
+
+test("a submodule gitlink at a desired file's path counts as no file there, and is never read as a blob", async () => {
+  const desired = buildDesiredFiles(CTX, { communityFiles: ORG_COMMUNITY });
+  const treeEntries = Object.fromEntries(desired.map((f) => [f.path, gitlink("pin1")]));
+  const fetch = fakeFetch([...readRoutes({ treeEntries }), ...writeRoutes()]);
+  const client = new ContentsClient({ token: "t", fetch });
+  const result = await convergeRepoFiles(client, OWNER, REPO, true);
+
+  assert.deepEqual(
+    result.changed,
+    desired.map((f) => f.path),
+  );
+  assert.deepEqual(writes(fetch), []);
 });
 
 const COMMUNITY_PATHS = ["CONTRIBUTORS", "LICENSE", "PATENTS", "PRIOR_ART.md"];
