@@ -335,11 +335,12 @@ jobs:
           detected=""
           if ! detected="$(python3 -c '
           # Prints the Node version held by the first candidate at the repo
-          # root that specifies Node, or 22 when no candidate does, and exits
-          # 0. Node 22 is the floor: for a version below it, a MAJOR below 22
-          # or an lts/ codename of a line below 22, it prints 22 and then, on a
-          # second line, a warning naming the file, quoting its version and
-          # naming the floor, which the step writes as a ::warning. When
+          # root that specifies Node and, on a second line, the path of that
+          # candidate, or 22 alone when no candidate does, and exits 0. Node 22 is
+          # the floor: for a version below it, a MAJOR below 22 or an lts/
+          # codename of a line below 22, it prints 22 and the path and then,
+          # on a third line, a warning naming the file, quoting its version
+          # and naming the floor, which the step writes as a ::warning. When
           # that candidate is in no accepted form, it prints a message
           # naming the file, quoting what it found and listing the accepted
           # forms for its kind, encoded as a workflow command message, and
@@ -504,12 +505,14 @@ jobs:
               if version is not None:
                   if below_floor(version):
                       print(FLOOR)
+                      print(path)
                       print(
                           f"{path} sets Node {quote(version)}, below the Node {FLOOR} floor; "
                           f"setting up Node {FLOOR} instead."
                       )
                   else:
                       print(version)
+                      print(path)
                   sys.exit(0)
           print(22)
           ')"; then
@@ -520,21 +523,54 @@ jobs:
             echo "rejected=true" >> "${GITHUB_OUTPUT}"
             exit 0
           fi
+          # The version, then the file it came from, then any floor warning.
           node_version="${detected%%$'\n'*}"
+          version_file=""
           if [ "${detected}" != "${node_version}" ]; then
-            echo "::warning::${detected#*$'\n'}"
+            rest="${detected#*$'\n'}"
+            version_file="${rest%%$'\n'*}"
+            if [ "${rest}" != "${version_file}" ]; then
+              echo "::warning::${rest#*$'\n'}"
+            fi
           fi
           echo "Node version: ${node_version}"
-          echo "version=${node_version}" >> "${GITHUB_OUTPUT}"
+          {
+            echo "version=${node_version}"
+            if [ -n "${version_file}" ]; then
+              echo "file=${version_file}"
+            fi
+          } >> "${GITHUB_OUTPUT}"
 
+      # A version file never blocks the gate: where a version file sets a
+      # Node other than 22 and setup-node cannot install it, such as one
+      # no Node release matches, this step's failure is set aside and the
+      # two steps after it warn and install Node 22. Where it installs Node
+      # 22 itself, its failure fails the job.
       - name: Set up Node
         if: ${{ steps.detect.outputs.node == 'true' }}
+        id: setup-node
+        continue-on-error: ${{ steps.node-version.outputs.file != '' && steps.node-version.outputs.version != '22' }}
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ steps.node-version.outputs.version || '22' }}
           # setup-node otherwise restores an npm cache whenever package.json
           # names npm as its packageManager, which can fail the step when it
           # finds no lockfile.
+          package-manager-cache: false
+
+      - name: Warn that the version file's Node cannot be set up
+        if: ${{ steps.setup-node.outcome == 'failure' }}
+        env:
+          VERSION_FILE: ${{ steps.node-version.outputs.file }}
+          NODE_VERSION: ${{ steps.node-version.outputs.version }}
+        run: |
+          echo "::warning::${VERSION_FILE} sets Node \"${NODE_VERSION}\", which actions/setup-node could not set up; setting up Node 22 instead."
+
+      - name: Fall back to Node 22
+        if: ${{ steps.setup-node.outcome == 'failure' }}
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
           package-manager-cache: false
 
       # No `version` input: the action installs the pnpm the root

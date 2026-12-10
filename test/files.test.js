@@ -534,7 +534,7 @@ test("the install gate and the lockfile regen take Node from the repo, falling b
   // The detection passes the version itself, so setup-node never parses a
   // repo file, and where it sets none, setup-node installs Node 22.
   const setupNode =
-    /- name: Set up Node\n(?:\s+if: .+\n)?\s+uses: actions\/setup-node@[0-9a-f]{40} # v\S+\n\s+with:\n\s+node-version: \$\{\{ steps\.node-version\.outputs\.version \|\| '22' \}\}\n/;
+    /- name: Set up Node\n(?:\s+(?:if|id|continue-on-error): .+\n)*\s+uses: actions\/setup-node@[0-9a-f]{40} # v\S+\n\s+with:\n\s+node-version: \$\{\{ steps\.node-version\.outputs\.version \|\| '22' \}\}\n/;
   for (const wf of [gate, rebase]) {
     assert.match(wf, setupNode);
     assert.doesNotMatch(wf, /node-version-file/);
@@ -596,11 +596,12 @@ test("the install gate and the lockfile regen take Node from the repo, falling b
       rmSync(dir, { recursive: true, force: true });
     }
   };
-  // The step reports the version and publishes it as its `version` output.
+  // The step reports the version and publishes it as its `version` output,
+  // and the candidate it came from, if any, as its `file` output.
   const installs = (tree, opts) => {
     const run = detect(tree, opts);
     assert.equal(run.status, 0, run.stdout + run.stderr);
-    const version = /^version=(.*)\n$/.exec(run.output)?.[1];
+    const version = /^version=(.*)\n(?:file=.+\n)?$/.exec(run.output)?.[1];
     assert.ok(version !== undefined, run.output);
     assert.equal(run.stdout, `Node version: ${version}\n`);
     return version;
@@ -611,7 +612,7 @@ test("the install gate and the lockfile regen take Node from the repo, falling b
     const run = detect(tree);
     assert.equal(run.status, 0, run.stdout + run.stderr);
     assert.equal(run.stderr, "", run.stderr);
-    assert.equal(run.output, "version=22\n");
+    assert.equal(run.output, `version=22\nfile=${file}\n`);
     assert.equal(
       run.stdout,
       `::warning::${file} sets Node ${JSON.stringify(version)}, below the Node 22 floor; ` +
@@ -639,9 +640,21 @@ test("the install gate and the lockfile regen take Node from the repo, falling b
     assert.ok(run.stdout.includes("MAJOR.MINOR.PATCH"), run.stdout);
   };
 
-  // No candidate specifies Node: Node 22.
+  // No candidate specifies Node: Node 22, from no file.
   assert.equal(installs({}), "22");
   assert.equal(installs({ "package.json": JSON.stringify({ engines: { node: "20" } }) }), "22");
+  assert.equal(detect({}).output, "version=22\n");
+  assert.equal(detect({ "mise.toml": '[tools]\npython = "3.12"\n' }).output, "version=22\n");
+  // A candidate that specifies Node is named as the version's file.
+  assert.equal(detect({ ".nvmrc": "24\n" }).output, "version=24\nfile=.nvmrc\n");
+  assert.equal(
+    detect({ "mise.toml": '[tools]\npython = "3.12"\n', ".tool-versions": "nodejs 30\n" }).output,
+    "version=30\nfile=.tool-versions\n",
+  );
+  assert.equal(
+    detect({ ".config/mise/config.toml": '[tools]\nnode = "lts/*"\n' }).output,
+    "version=lts/*\nfile=.config/mise/config.toml\n",
+  );
 
   // .nvmrc and .node-version: one version line, nothing else but
   // surrounding whitespace.
@@ -888,6 +901,49 @@ test("the install gate reads no Node version file unless a Node package manager 
   );
   assert.doesNotMatch(gate, /outputs\.rejected/);
 
+  // A version file never blocks the gate: where a file sets a Node other
+  // than 22 that setup-node cannot install, `Set up Node`'s failure is set
+  // aside, a warning names the file and the version, and Node 22 is
+  // installed in its place. Where `Set up Node` installs Node 22 itself,
+  // its failure is not set aside.
+  assert.match(
+    step("Set up Node"),
+    /\n {8}id: setup-node\n {8}continue-on-error: \$\{\{ steps\.node-version\.outputs\.file != '' && steps\.node-version\.outputs\.version != '22' \}\}\n/,
+  );
+  const warn = "Warn that the version file's Node cannot be set up";
+  const fallback = "Fall back to Node 22";
+  const failed = " {8}if: \\$\\{\\{ steps\\.setup-node\\.outcome == 'failure' \\}\\}\\n";
+  assert.match(step(warn), new RegExp(`^ {6}- name: ${warn}\\n${failed}`));
+  assert.match(
+    step(fallback),
+    new RegExp(
+      `^ {6}- name: ${fallback}\\n${failed}` +
+        " {8}uses: actions/setup-node@[0-9a-f]{40} # v\\S+\\n {8}with:\\n" +
+        ' {10}node-version: "22"\\n {10}package-manager-cache: false\\n',
+    ),
+  );
+  const gateAt = (name) => gate.indexOf(`      - name: ${name}\n`);
+  assert.ok(gateAt("Set up Node") < gateAt(warn));
+  assert.ok(gateAt(warn) < gateAt(fallback));
+  for (const later of ["Set up pnpm", "Set up Corepack", "Authenticate against CodeArtifact"]) {
+    assert.ok(gateAt(fallback) < gateAt(later), later);
+  }
+  const warning = runStep(
+    step(warn)
+      .split(/\n {8}run: \|\n/)[1]
+      .split("\n")
+      .map((line) => line.replace(/^ {10}/, ""))
+      .join("\n"),
+    {},
+    { env: { VERSION_FILE: ".nvmrc", NODE_VERSION: "30" } },
+  );
+  assert.equal(warning.status, 0, warning.stdout + warning.stderr);
+  assert.equal(
+    warning.stdout,
+    '::warning::.nvmrc sets Node "30", which actions/setup-node could not set up; ' +
+      "setting up Node 22 instead.\n",
+  );
+
   // The detect step's script, run in a checkout whose `--present` reports
   // `present` and whose .nvmrc is in no accepted form: it exits 0, and sets
   // `node` true exactly when a Node package manager is present.
@@ -946,21 +1002,32 @@ test("the regen job reads no Node version file unless the default branch tracks 
       `^ {6}- name: Detect the Node version\\n {8}id: node-version\\n${guard}` + ` {8}run: \\|\\n`,
     ),
   );
-  // `Set up Node` runs unguarded, and the regen pass is skipped only on a
-  // rejected candidate: where the detection was skipped, `Set up Node`
-  // installs Node 22 and the regen runs, so a PR head adding the repo's
-  // first lockfile still gets the regen pass.
+  // `Set up Node` runs unguarded, and continues on error, and the regen
+  // pass is skipped on a rejected candidate or a failed Node or pnpm
+  // setup: where the detection was skipped, `Set up Node` installs Node 22
+  // and the regen runs, so a PR head adding the repo's first lockfile
+  // still gets the regen pass.
   assert.match(
     step("Set up Node"),
     new RegExp(
-      "^ {6}- name: Set up Node\\n {8}uses: actions/setup-node@[0-9a-f]{40} # v\\S+\\n {8}with:\\n" +
+      "^ {6}- name: Set up Node\\n {8}id: setup-node\\n {8}continue-on-error: true\\n" +
+        " {8}uses: actions/setup-node@[0-9a-f]{40} # v\\S+\\n {8}with:\\n" +
         " {10}node-version: \\$\\{\\{ steps\\.node-version\\.outputs\\.version \\|\\| '22' \\}\\}\\n",
     ),
   );
   assert.match(
     step("Regenerate desynced lockfiles on gate-red PRs"),
-    /^ {6}- name: Regenerate desynced lockfiles on gate-red PRs\n {8}if: \$\{\{ steps\.node-version\.outputs\.rejected != 'true' \}\}\n {8}env:\n/,
+    new RegExp(
+      "^ {6}- name: Regenerate desynced lockfiles on gate-red PRs\\n {8}if: >-\\n" +
+        " {10}steps\\.node-version\\.outputs\\.rejected != 'true' &&\\n" +
+        " {10}steps\\.setup-node\\.outcome == 'success' &&\\n" +
+        " {10}steps\\.setup-pnpm\\.outcome != 'failure' &&\\n" +
+        " {10}steps\\.setup-pnpm-latest\\.outcome != 'failure'\\n {8}env:\\n",
+    ),
   );
+  // No other step reads a setup step's outcome, so a failed Node or pnpm
+  // setup never stops the rebase and REST-merge passes.
+  assert.equal((rebase.match(/steps\.setup-[\w-]+\.outcome/g) ?? []).length, 3);
   // No other step reads `rejected`, so the rebase and REST-merge passes
   // run whatever the version file holds.
   assert.equal((rebase.match(/outputs\.rejected/g) ?? []).length, 1);
@@ -1082,27 +1149,33 @@ test("the install gate and the lockfile regen install pnpm with a SHA-pinned pnp
   const gate = content(".github/workflows/dependency-install-gate.yml");
   const rebase = content(".github/workflows/auto-rebase-prs.yml");
 
-  // The step's whole body is its name, its guard, and the pinned `uses:`:
-  // a following `with:` would carry a `version` input, which would
-  // override the repo's own `packageManager` pin.
-  const step = (guard) =>
+  // The step's whole body is its name, its guard, and the pinned `uses:`,
+  // with, in the regen job, an id and `continue-on-error`, so a failure
+  // skips only the regen pass: a following `with:` would carry a
+  // `version` input, which would override the repo's own `packageManager`
+  // pin.
+  const regenOnly = (id) => (id ? ` {8}id: ${id}\\n` : "");
+  const continues = (id) => (id ? " {8}continue-on-error: true\\n" : "");
+  const step = (guard, id) =>
     new RegExp(
-      `- name: Set up pnpm\\n\\s+if: \\$\\{\\{ ${guard} == 'true' \\}\\}\\n` +
-        "\\s+uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v\\S+\\n\\n",
+      `\\n {6}- name: Set up pnpm\\n${regenOnly(id)} {8}if: \\$\\{\\{ ${guard} == 'true' \\}\\}\\n` +
+        continues(id) +
+        " {8}uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v\\S+\\n\\n",
     );
   assert.match(gate, step("steps\\.detect\\.outputs\\.pnpm"));
-  assert.match(rebase, step("steps\\.pnpm-present\\.outputs\\.pnpm"));
+  assert.match(rebase, step("steps\\.pnpm-present\\.outputs\\.pnpm", "setup-pnpm"));
 
   // The latest pnpm's step is the same action with a `version` input
   // naming the latest release, armed where the root pins no pnpm.
-  const latest = (guard) =>
+  const latest = (guard, id) =>
     new RegExp(
-      `- name: Set up the latest pnpm\\n\\s+if: \\$\\{\\{ ${guard} == 'true' \\}\\}\\n` +
-        "\\s+uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v\\S+\\n" +
-        "\\s+with:\\n\\s+version: latest\\n\\n",
+      `\\n {6}- name: Set up the latest pnpm\\n${regenOnly(id)} {8}if: \\$\\{\\{ ${guard} == 'true' \\}\\}\\n` +
+        continues(id) +
+        " {8}uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v\\S+\\n" +
+        " {8}with:\\n {10}version: latest\\n\\n",
     );
   assert.match(gate, latest("steps\\.detect\\.outputs\\.pnpm_latest"));
-  assert.match(rebase, latest("steps\\.pnpm-present\\.outputs\\.pnpm_latest"));
+  assert.match(rebase, latest("steps\\.pnpm-present\\.outputs\\.pnpm_latest", "setup-pnpm-latest"));
 
   for (const wf of [gate, rebase]) {
     assert.equal((wf.match(/uses: pnpm\/action-setup@/g) ?? []).length, 2);
@@ -1659,7 +1732,16 @@ test("the lockfile-regen pass authenticates against CodeArtifact and starts the 
     rebase,
     /- name: Authenticate against CodeArtifact\n\s+if: \$\{\{ steps\.node-lockfile\.outputs\.present == 'true' \}\}\n\s+uses: \.\/\.github\/actions\/codeartifact-auth\n\s+with:\n\s+role: \$\{\{ vars\.CODEARTIFACT_ROLE \}\}\n\n/,
   );
-  assert.doesNotMatch(rebase, /^\s*continue-on-error:/m);
+  // Only the Node and pnpm setups continue on error, each skipping just
+  // the regen pass.
+  assert.deepEqual(
+    rebase
+      .split(/\n(?= {6}- name: )/)
+      .slice(1)
+      .filter((s) => /^\s*continue-on-error:/m.test(s))
+      .map((s) => /^ {6}- name: (.+)$/m.exec(s)[1]),
+    ["Set up Node", "Set up pnpm", "Set up the latest pnpm"],
+  );
   assert.ok(at("- name: Checkout") < at("- name: Detect a tracked Node lockfile"));
   assert.ok(at("- name: Set up Node") < at("- name: Authenticate against CodeArtifact"));
   assert.ok(

@@ -219,7 +219,8 @@ on:
 #   (`npm install --package-lock-only --ignore-scripts`, or
 #   `pnpm install --lockfile-only --ignore-scripts`
 #   with the pnpm the lockfile's nearest `packageManager` pins, else the
-#   one this job installed) and verifies the result replays under
+#   one this job installed, else the latest, which the script installs)
+#   and verifies the result replays under
 #   `npm ci --ignore-scripts` or
 #   `pnpm install --frozen-lockfile --ignore-scripts`.
 #   If a regen succeeds, this workflow commits the lockfile(s) and
@@ -241,7 +242,9 @@ on:
 #   under Node 22, with no pnpm set up and no CodeArtifact step. Where
 #   the default branch's Node version file is in no accepted form, the
 #   job warns, sets up Node 22 and skips this pass; the rebase and
-#   REST-merge passes still run.
+#   REST-merge passes still run. So they do where `Set up Node`,
+#   `Set up pnpm` or `Set up the latest pnpm` fails: each continues on
+#   error, and a failure in any of them skips only this pass.
 #
 # CodeArtifact, for the lockfile-regen pass: a regen resolves packages
 # as the install gate's replay does, so in a repo whose packages come
@@ -459,11 +462,12 @@ jobs:
           detected=""
           if ! detected="$(python3 -c '
           # Prints the Node version held by the first candidate at the repo
-          # root that specifies Node, or 22 when no candidate does, and exits
-          # 0. Node 22 is the floor: for a version below it, a MAJOR below 22
-          # or an lts/ codename of a line below 22, it prints 22 and then, on a
-          # second line, a warning naming the file, quoting its version and
-          # naming the floor, which the step writes as a ::warning. When
+          # root that specifies Node and, on a second line, the path of that
+          # candidate, or 22 alone when no candidate does, and exits 0. Node 22 is
+          # the floor: for a version below it, a MAJOR below 22 or an lts/
+          # codename of a line below 22, it prints 22 and the path and then,
+          # on a third line, a warning naming the file, quoting its version
+          # and naming the floor, which the step writes as a ::warning. When
           # that candidate is in no accepted form, it prints a message
           # naming the file, quoting what it found and listing the accepted
           # forms for its kind, encoded as a workflow command message, and
@@ -628,12 +632,14 @@ jobs:
               if version is not None:
                   if below_floor(version):
                       print(FLOOR)
+                      print(path)
                       print(
                           f"{path} sets Node {quote(version)}, below the Node {FLOOR} floor; "
                           f"setting up Node {FLOOR} instead."
                       )
                   else:
                       print(version)
+                      print(path)
                   sys.exit(0)
           print(22)
           ')"; then
@@ -644,12 +650,23 @@ jobs:
             echo "rejected=true" >> "${GITHUB_OUTPUT}"
             exit 0
           fi
+          # The version, then the file it came from, then any floor warning.
           node_version="${detected%%$'\n'*}"
+          version_file=""
           if [ "${detected}" != "${node_version}" ]; then
-            echo "::warning::${detected#*$'\n'}"
+            rest="${detected#*$'\n'}"
+            version_file="${rest%%$'\n'*}"
+            if [ "${rest}" != "${version_file}" ]; then
+              echo "::warning::${rest#*$'\n'}"
+            fi
           fi
           echo "Node version: ${node_version}"
-          echo "version=${node_version}" >> "${GITHUB_OUTPUT}"
+          {
+            echo "version=${node_version}"
+            if [ -n "${version_file}" ]; then
+              echo "file=${version_file}"
+            fi
+          } >> "${GITHUB_OUTPUT}"
 
       # Needed by the lockfile-regen pass below (`npm ci` / `npm install
       # --package-lock-only`, the regen script's `packageManager` read, and
@@ -662,8 +679,13 @@ jobs:
       # version` is skipped and this installs Node 22, reading no version
       # file, so a PR head adding the repo's first lockfile still gets the
       # lockfile-regen pass. Where that step rejects the version file, it
-      # sets no version and this installs Node 22 too.
+      # sets no version and this installs Node 22 too. A failure here,
+      # such as a version no Node release matches, skips only the
+      # lockfile-regen pass, which reads this step's outcome; the rebase
+      # and REST-merge passes need no Node of the repo's.
       - name: Set up Node
+        id: setup-node
+        continue-on-error: true
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ steps.node-version.outputs.version || '22' }}
@@ -736,15 +758,22 @@ jobs:
       # The pnpm the lockfile-regen pass replays and regenerates with, at
       # the version the root package.json's `packageManager` pins. The
       # regen script installs the pinned pnpm for any lockfile whose
-      # nearest `packageManager` pins a different version.
+      # nearest `packageManager` pins a different version. Like
+      # `Set up Node`, a failure here, such as a pin no registry resolves,
+      # skips only the lockfile-regen pass.
       - name: Set up pnpm
+        id: setup-pnpm
         if: ${{ steps.pnpm-present.outputs.pnpm == 'true' }}
+        continue-on-error: true
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
       # Where a pnpm lockfile is tracked and the root pins no pnpm, the
-      # regen still has a pnpm to run.
+      # regen still has a pnpm to run. A failure here skips only the
+      # lockfile-regen pass.
       - name: Set up the latest pnpm
+        id: setup-pnpm-latest
         if: ${{ steps.pnpm-present.outputs.pnpm_latest == 'true' }}
+        continue-on-error: true
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           version: latest
@@ -980,10 +1009,16 @@ jobs:
       # on a DIFFERENT trigger (the dependency-install-gate's
       # `__INSTALL_GATE_CHECK__` check failing) and on a DIFFERENT
       # candidate set (any author, including Dependabot). See the header
-      # comment.
+      # comment. Skipped where the Node version file was rejected, or
+      # where `Set up Node`, `Set up pnpm` or `Set up the latest pnpm`
+      # failed; the REST-merge pass after it runs either way.
       # ---------------------------------------------------------------
       - name: Regenerate desynced lockfiles on gate-red PRs
-        if: ${{ steps.node-version.outputs.rejected != 'true' }}
+        if: >-
+          steps.node-version.outputs.rejected != 'true' &&
+          steps.setup-node.outcome == 'success' &&
+          steps.setup-pnpm.outcome != 'failure' &&
+          steps.setup-pnpm-latest.outcome != 'failure'
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           REPO: ${{ github.repository }}
@@ -1135,11 +1170,12 @@ jobs:
             #        commit + force-push.
             #   1 -- a lockfile is unfixable: its replay failed without
             #        the desync signature, its regen failed or left the
-            #        replay red, no pnpm can be run and its nearest
-            #        `packageManager` pins none, that field cannot be read
-            #        or pins a pnpm version the script cannot install, it
-            #        is a pnpm lockfile and PNPM_ROOT_UNREADABLE is `true`,
-            #        or its directory tracks both package-lock.json and
+            #        replay red, no pnpm can be run, its nearest
+            #        `packageManager` pins none and the latest pnpm cannot
+            #        be installed, that field cannot be read or pins a pnpm
+            #        version the script cannot install, it is a pnpm
+            #        lockfile and PNPM_ROOT_UNREADABLE is `true`, or its
+            #        directory tracks both package-lock.json and
             #        pnpm-lock.yaml; leave for a human.
             #   3 -- nothing to do (no desync); leave alone.
             #
