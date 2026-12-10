@@ -324,12 +324,12 @@ jobs:
       # job checked out, with the lockfile regen's detection text. Guarded
       # as `Set up Node` is, so a Node version file never fails or changes
       # the job of a repo with no Node package manager present. A
-      # candidate in no accepted form fails the job.
+      # candidate in no accepted form is a warning, never a failure, since
+      # a version file its own tool accepts must not block the gate:
+      # `Set up Node` installs Node 22 and the install runs under it.
       - name: Detect the Node version
         id: node-version
         if: ${{ steps.detect.outputs.node == 'true' }}
-        env:
-          REJECTED_CANDIDATE: fail
         run: |
           set -euo pipefail
           detected=""
@@ -340,7 +340,7 @@ jobs:
           # or an lts/ codename of a line below 22, it prints 22 and then, on a
           # second line, a warning naming the file, quoting its version and
           # naming the floor, which the step writes as a ::warning. When
-          # that candidate is in no accepted form, it prints an error
+          # that candidate is in no accepted form, it prints a message
           # naming the file, quoting what it found and listing the accepted
           # forms for its kind, encoded as a workflow command message, and
           # exits 1 without reading a later candidate.
@@ -513,15 +513,9 @@ jobs:
                   sys.exit(0)
           print(22)
           ')"; then
-            # REJECTED_CANDIDATE, which each workflow sets on this step,
-            # decides what a candidate in no accepted form does: `fail`
-            # fails the step with the message as an error, and `warn`
-            # writes it as a warning and reports `rejected=true`, leaving
-            # `version` unset.
-            if [ "${REJECTED_CANDIDATE}" != "warn" ]; then
-              echo "::error::${detected}"
-              exit 1
-            fi
+            # A candidate in no accepted form: the message is a warning, and
+            # the step reports `rejected=true` and leaves `version` unset,
+            # so `Set up Node` installs Node 22.
             echo "::warning::${detected}"
             echo "rejected=true" >> "${GITHUB_OUTPUT}"
             exit 0
@@ -537,7 +531,7 @@ jobs:
         if: ${{ steps.detect.outputs.node == 'true' }}
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: ${{ steps.node-version.outputs.version }}
+          node-version: ${{ steps.node-version.outputs.version || '22' }}
           # setup-node otherwise restores an npm cache whenever package.json
           # names npm as its packageManager, which can fail the step when it
           # finds no lockfile.
