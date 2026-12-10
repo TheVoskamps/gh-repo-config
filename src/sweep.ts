@@ -403,10 +403,12 @@ export function describeConvergeResult(result: ConvergeResult, dryRun: boolean):
 
 /**
  * Settle one listed PR of a repo in the merge pass, merging it when it is
- * green and its listed head is one the sweep may merge. A head not known to
- * be this tick's commit is never merged: its checks may be green while it
- * holds files this tick did not converge the repo to. Such a PR is still
- * reported as held for a human when it is, since no later tick merges it.
+ * green and its listed head is one the sweep may merge. The PR file
+ * convergence reported on, or the one on {@link CONVERGE_BRANCH} when that
+ * step failed, is never merged at a head not known to be this tick's commit:
+ * its checks may be green while it holds files this tick did not converge
+ * the repo to. Such a PR is still reported as held for a human when it is,
+ * since no later tick merges it. Any other PR may be merged at its listed head.
  *
  * A dry run settles the PR file convergence reported on as the real run
  * would leave it: with that run's draft state and, when its branch would
@@ -708,9 +710,11 @@ export interface SweepOptions {
    * {@link SweepReport.convergeResults}, and the merge pass skips the PR
    * it reports closed, merges the PR it reports written only at that
    * result's `headSha`, and counts only that PR's merge as these files
-   * reaching the default branch. When it throws, the merge pass leaves the
-   * PR on {@link CONVERGE_BRANCH} open. A stub that returns nothing (the
-   * common case in tests that don't care about file convergence) simply
+   * reaching the default branch. Under `dryRun`, a PR it reports outdated
+   * counts the same way, settled as the commit the real run would move it
+   * to. When it throws, the merge pass leaves the PR on
+   * {@link CONVERGE_BRANCH} open. A stub that returns nothing (the common
+   * case in tests that don't care about file convergence) simply
    * contributes no `convergeResults` entry, and any merge counts.
    */
   readonly converge?: (repo: string) => Promise<ConvergeResult | void> | ConvergeResult | void;

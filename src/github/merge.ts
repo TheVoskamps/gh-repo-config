@@ -38,7 +38,8 @@ export interface OpenPullRequest {
   readonly authorType: string;
   /**
    * GitHub's own draft flag, as the list endpoint reports it. Nothing
-   * merges a draft PR, so {@link MergeClient.evaluateHold} settles one without ever reaching the merge call.
+   * merges a draft PR, so {@link MergeClient.evaluateHold} settles one
+   * without ever reaching the merge call.
    */
   readonly draft: boolean;
 }
@@ -127,10 +128,10 @@ export type MergeOutcome =
    * Checks were green and mergeable at read time, but the merge call
    * itself got a 405/409 (head moved past the evaluated SHA, or
    * no-longer-mergeable) between the read and the merge attempt, or the
-   * sweep did not read the checks of a PR nothing holds: it was listed at a head other than the
-   * commit the converge step left on the branch, or that step did not
-   * complete and so may have left an outdated PR open. Retry next tick, not
-   * a failure.
+   * sweep did not read the checks of a PR nothing holds: it was listed at a
+   * head other than the commit the converge step left on the branch, or
+   * that step did not complete and so may have left an outdated PR open.
+   * Retry next tick, not a failure.
    */
   | "awaiting-retry";
 

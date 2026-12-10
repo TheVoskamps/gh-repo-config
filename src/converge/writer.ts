@@ -222,8 +222,8 @@ export async function convergeRepoFiles(
     if (prBeforeRead === undefined) {
       return { changed: [], noop: true };
     }
-    // A PR that merged before the close put its files on the default branch
-    // after the read above, so the no-op no longer holds.
+    // A PR that merged before the close may have put its files on the default
+    // branch after the read above, so the no-op may no longer hold.
     if (!dryRun && !(await client.closePullRequest(owner, repo, prBeforeRead.number))) {
       return convergeRepoFiles(client, owner, repo, dryRun, { ...options, communityFiles });
     }
