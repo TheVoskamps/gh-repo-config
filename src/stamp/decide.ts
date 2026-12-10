@@ -3,9 +3,8 @@
  * (managed-or-not) with the version and config-hash skip check into a
  * single decision the sweep acts on.
  *
- * This is the whole control plane of the walking skeleton, expressed as a
- * pure function so the sweep's I/O (reading properties, stub-converging,
- * stamping) is trivially testable around it.
+ * The decision is a pure function, so it is testable without the sweep's
+ * I/O (reading properties, converging, stamping).
  */
 import {
   normalizeDefaultMode,
