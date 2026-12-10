@@ -72,13 +72,20 @@ pull request an earlier run left open: it was rendered from an earlier
 config or release, and merging it would undo the state that run found
 converged.
 
-Each sweep replaces a pull request description that is not the one it
-renders, a hand edit included. The description therefore lists the
-files the pull request changes now, and explains the draft hold exactly
-while the pull request changes the sweeper repo's own sweep workflow
-under `sweeper-update-policy: manual`, the hold the sweep itself places.
-The description of a pull request a maintainer converted to a draft by
-hand explains nothing.
+A converge that finds its pull request open, and still has files to
+change, replaces a description that is not the one it renders, a hand
+edit included. The description it renders lists the files the pull
+request changes, and explains the draft hold exactly while the pull
+request changes the sweeper repo's own sweep workflow under
+`sweeper-update-policy: manual`, the hold the sweep itself places. For a
+pull request a maintainer converted to a draft by hand it explains
+nothing.
+
+The description is not what a converge delivers, so an update of it that
+fails does not fail the repo. The sweep names the error after the pull
+request, on the repo's log line and in its closing summary, the pull
+request still merges on its checks with the description it had, and the
+next converge that finds it open tries the update again.
 
 A pull request can merge or be closed while the sweep is comparing a
 repo's files with it, which leaves that comparison out of date, so the
@@ -94,6 +101,14 @@ repo; re-reviewing its mechanical fan-out once per repo per release
 would add toil, not scrutiny. The required checks on each converger
 pull request are what still bind: a red check leaves the pull request
 open, which is the escalation to a human.
+
+On a repo stamped current, green checks do not merge a pull request on
+the work branch. No converge runs there, so the sweep leaves that pull
+request open, whatever its checks say, until the repo is next converged,
+when the converge closes it or brings it to that run's files. The stamp
+says the default branch already holds the current files, so such a
+pull request, an obsolete one someone reopened for instance, could only
+replace them, and the stamp would keep every later sweep from noticing.
 
 ### The applied version and config are an org custom property
 
@@ -180,8 +195,8 @@ Where the property is not defined on the org, or is defined with no
 `default_value`, every private repo with no value of its own gets
 `leave-as-is`, so nothing is billed on a guess. Those repos are left
 unstamped and the sweep exits non-zero naming the property and the org,
-so the tick after the property is provisioned converges them instead of
-the next release.
+so the tick after the property is provisioned converges them, where a
+stamped repo would wait for the next release or config edit.
 
 ### `protect-main` is a repo-level ruleset
 

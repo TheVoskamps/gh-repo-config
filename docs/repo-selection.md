@@ -185,9 +185,14 @@ branch, on the commit it would move it to.
 - `awaiting-human` — the PR is a draft, or changes the sweeper repo's
   own sweep workflow under `sweeper-update-policy: manual`. A draft the
   real run would mark ready is read on its checks instead.
-- `awaiting-retry` — the repo's converge failed, so the PR may be one it
-  would have closed or replaced, or the PR is listed at another head
-  than the one the converge read.
+- `awaiting-retry` — the real run would leave the PR open without
+  reading its checks:
+  - the repo's converge failed, so the PR may be one it would have
+    closed or replaced;
+  - the repo is stamped current, so no converge ran, and the PR is on
+    the converger's branch, `gh-repo-config/converge`. It stays open
+    until the repo is next converged;
+  - the PR is listed at another head than the one the converge read.
 
 Let the next scheduled tick run, or dispatch the workflow without
 `dry-run`.
