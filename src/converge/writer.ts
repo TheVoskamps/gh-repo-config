@@ -103,10 +103,11 @@ export interface ConvergeResult {
   readonly bodyUpdateError?: string;
   /**
    * Under `dryRun`, the open PR whose branch a real run would move to a new
-   * converger commit, because the converger commit on it holds other files
-   * or is not based on the default branch's current head. The branch head's
-   * checks say nothing about the commit the real run would merge. `draft` is the state a real run
-   * would leave the PR in.
+   * converger commit, because the branch does not hold a converger commit
+   * with this tick's files on the default branch's current head, followed by
+   * nothing but other authors' commits. The branch head's checks say nothing
+   * about the commit the real run would merge. `draft` is the state a real
+   * run would leave the PR in.
    */
   readonly outdatedPullRequest?: {
     readonly number: number;
@@ -136,7 +137,8 @@ export interface ConvergeOptions extends DesiredFilesOptions {
    * The converger App's slug. A commit on {@link CONVERGE_BRANCH} is the
    * converger's own only when GitHub attributes its author to
    * `<appSlug>[bot]`, the identity the merge pass matches the converger's
-   * PRs by; every other commit is another author's, and is kept.
+   * PRs by; every other commit is another author's, kept on an open PR's
+   * branch as {@link convergeRepoFiles} describes.
    */
   readonly appSlug: string;
 }
@@ -605,8 +607,9 @@ async function pathsChangedBy(
 
 /**
  * Replay `commits` onto `ontoSha` in order, each as a new commit with the
- * original's author and message, and return the last commit created and the
- * paths the replayed commits change.
+ * original's author and message, and return the branch's new head (the last
+ * commit replayed, or `ontoSha` when none was) and the paths the replayed
+ * commits change.
  *
  * A non-merge commit is replayed by laying the files it changed over the
  * tree it lands on, and applies only when each of those files holds there
