@@ -72,6 +72,13 @@ pull request an earlier run left open: it was rendered from an earlier
 config or release, and merging it would undo the state that run found
 converged.
 
+Whether the work branch exists decides whether a converge creates or
+moves it, not whether a pull request is open on it. Closing a converger
+pull request without merging is an ordinary way to reject one, and it
+leaves the branch behind. The next converge with files to change moves
+that branch to its own commit, keeping none of the commits on it, and
+opens a new pull request.
+
 A converge that finds its pull request open, and still has files to
 change, replaces a description that is not the one it renders, a hand
 edit included. The description it renders lists the files the pull
@@ -93,6 +100,61 @@ converge starts over on the default branch as it then stands. After a
 few attempts that each end that way the sweep fails the repo, naming the
 pull request, and leaves it unstamped for the next run, so no sweep
 stays on one repo without end.
+
+### Other authors' commits stay on an open pull request
+
+A repo's own automation can add a commit to every pull request, a
+changeset file for instance. A converge that reset the work branch to
+its own commit alone would drop that commit on every run, the automation
+would add it again, and the required checks would restart each time, so
+the pull request would never merge. On an open pull request the converge
+therefore replaces only its own commits and keeps every other.
+
+A commit is the converger's when GitHub attributes its author to the
+converger App's bot account. A commit by any other author is kept, the
+PR-automation App's included. Where the converger's commit already holds
+this run's files on the default branch's current head, the branch is
+left as it stands, the other commits on top of it. Otherwise the
+converge writes a new commit and replays each kept commit onto it, in
+order, under its original author and message, so a later run still
+takes it for another author's.
+
+A commit is replayed by laying the files it changed over the tree it
+lands on, and it applies only where each of those files holds there what
+it held in the commit's parent. A commit that does not apply is dropped,
+the commits after it are still replayed where they apply, and the repo's
+log line names the SHA of each dropped commit. A merge commit is never
+replayed: one that merged only what the default branch already holds is
+dropped without being named, and any other is dropped and named. The
+converger wins over a commit it cannot replay, and the pull request is
+not held for a person, since the sweep converges every managed repo
+with nobody attending it.
+
+A kept commit merges with the pull request, on the same checks. On the
+sweeper repo under `sweeper-update-policy: manual`, one that changes the
+sweep workflow holds the pull request as a draft, as the converger's own
+change to that file does.
+
+### A newer action pin in a repo is never moved back
+
+A managed repo's own Dependabot moves the `uses:` pins in its files
+forward as actions release, and the payload's pins follow later. Writing
+the payload's pin over a newer one would downgrade the action, in a pull
+request that merges unattended. So before a converge compares a rendered
+file with the repo's copy of it, it reads the pin lines in both, each of
+the form `uses: <action>[/<subpath>]@<sha> # vX.Y.Z`. Where the repo's
+copy pins the same action and subpath at a higher version, the rendered
+line takes the repo's SHA and version comment; where the copy pins it at
+several versions, the highest counts. One action at two subpaths is
+reconciled as two.
+
+The versions compared are the ones in the comments, so a pin without a
+full three-part version comment, on either side, is written as the
+payload has it, and so is a pin of an action the repo's copy does not
+pin. Every rendered file is reconciled, not workflows alone. A file that
+differs from the repo's copy only in pins the repo holds newer counts as
+unchanged: it is not written, and a repo with no other difference gets
+no pull request.
 
 ### Converger pull requests merge unattended
 
