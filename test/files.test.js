@@ -1682,8 +1682,8 @@ test("the lockfile-regen pass authenticates against CodeArtifact and starts the 
   assert.ok(at("- name: Authenticate against CodeArtifact") < at("- name: Rebase eligible PRs"));
 
   // The regen script is the one process that runs package managers on a
-  // PR head's manifests, so it starts with every credential but the
-  // package-manager configuration removed.
+  // PR head's manifests, so it starts with every credential in its
+  // environment but the package-manager configuration removed.
   const launch =
     /set \+e\n\s+env \\\n((?:\s+-u \w+ \\\n)+)\s+bash <\(printf '%s\\n' "\$REGEN_SCRIPT"\)\n/.exec(
       rebase,
