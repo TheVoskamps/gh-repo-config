@@ -221,8 +221,17 @@ jobs:
 
           # `--present` emits a JSON array of the PMs whose manifest is
           # in the tracked tree, e.g. ["npm","pip"], or `[]` when none
-          # are.
-          present="$(bash .github/scripts/dependency-install-gate.sh --present)"
+          # are. It starts without the AWS session and the OIDC request
+          # variables, as the install loop's starts do.
+          present="$(env \
+            -u AWS_ACCESS_KEY_ID \
+            -u AWS_SECRET_ACCESS_KEY \
+            -u AWS_SESSION_TOKEN \
+            -u AWS_REGION \
+            -u AWS_DEFAULT_REGION \
+            -u ACTIONS_ID_TOKEN_REQUEST_TOKEN \
+            -u ACTIONS_ID_TOKEN_REQUEST_URL \
+            bash .github/scripts/dependency-install-gate.sh --present)"
           csv="$(printf '%s' "${present}" | tr -d '[]" ')"
           echo "Present package managers: ${present}"
 
