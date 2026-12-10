@@ -82,6 +82,8 @@
 #   (w) no pnpm can be run, and            -> exit 0, the pinned pnpm is
 #       packageManager pins one                installed and runs the
 #                                              replay and the regen
+#   (x) desynced files whose names only    -> exit 3, neither rewritten,
+#       end in a lockfile name                 no npm or pnpm run
 #
 # Exit codes:
 #   0 -- all cases pass
@@ -646,6 +648,30 @@ check_lacks "w: no pnpm install ran without the pinned version" \
   ' pnpm install .*(version )$' "$FAKE_CALL_LOG"
 check "w: pnpm lockfile regenerated" \
   grep -q '^sentinel: fixed$' "$REPO_W/apps/web/pnpm-lock.yaml"
+
+# ---------------------------------------------------------------
+# Case (x): desynced files whose names only end in a lockfile name ->
+# exit 3, neither rewritten, no npm or pnpm run
+# ---------------------------------------------------------------
+REPO_X="$TMP/case-x"
+git_init_repo "$REPO_X"
+mkdir -p "$REPO_X/apps/web"
+printf '{ "name": "x", "version": "1.0.0" }\n' > "$REPO_X/package.json"
+printf '{ "lockfileVersion": 3, "sentinel": "desync" }\n' \
+  > "$REPO_X/old-package-lock.json"
+printf '{ "name": "x", "version": "1.0.0" }\n' > "$REPO_X/apps/web/package.json"
+printf "lockfileVersion: '9.0'\nsentinel: desync\n" \
+  > "$REPO_X/apps/web/old-pnpm-lock.yaml"
+git -C "$REPO_X" add package.json old-package-lock.json \
+  apps/web/package.json apps/web/old-pnpm-lock.yaml
+git -C "$REPO_X" commit -q -m "add files that only end in a lockfile name"
+run_case "x: names that only end in a lockfile name" 3 "$REPO_X"
+check "x: npm-named file not rewritten" \
+  grep -q '"sentinel": "desync"' "$REPO_X/old-package-lock.json"
+check "x: pnpm-named file not rewritten" \
+  grep -q '^sentinel: desync$' "$REPO_X/apps/web/old-pnpm-lock.yaml"
+check_lacks "x: no npm ran" ' npm ' "$FAKE_CALL_LOG"
+check_lacks "x: no pnpm ran" ' pnpm ' "$FAKE_CALL_LOG"
 
 # ---------------------------------------------------------------
 # Summary

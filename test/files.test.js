@@ -1406,6 +1406,48 @@ test("the install gate installs each pnpm manifest with the pnpm its nearest pac
   assert.doesNotMatch(noneUnpinned.calls, / npm install/);
 });
 
+test("the install gate discovers a lockfile by its exact name at any depth, never by a name that only ends in one", () => {
+  // Runs the gate's --present mode over `tree` and returns the package
+  // managers it reports.
+  const present = (tree) => {
+    const dir = mkdtempSync(join(tmpdir(), "gh-repo-config-test-"));
+    try {
+      const repo = join(dir, "repo");
+      for (const [path, body] of Object.entries(tree)) {
+        mkdirSync(dirname(join(repo, path)), { recursive: true });
+        writeFileSync(join(repo, path), body);
+      }
+      gitTrack(repo);
+      writeFileSync(join(dir, "gate.sh"), readAssetText("dependency-install-gate.sh"));
+      const run = spawnSync("bash", [join(dir, "gate.sh"), "--present"], {
+        cwd: repo,
+        encoding: "utf8",
+      });
+      assert.equal(run.status, 0, run.stdout + run.stderr);
+      return JSON.parse(run.stdout);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+
+  assert.deepEqual(
+    present({
+      "old-package-lock.json": "{}",
+      "apps/web/old-pnpm-lock.yaml": "",
+      "apps/api/old-yarn.lock": "",
+    }),
+    [],
+  );
+  assert.deepEqual(
+    present({
+      "package-lock.json": "{}",
+      "apps/web/pnpm-lock.yaml": "",
+      "apps/api/yarn.lock": "",
+    }),
+    ["npm", "pnpm", "yarn"],
+  );
+});
+
 test("the gate and the regen run every pnpm install with --ignore-scripts and without --ignore-pnpmfile, and read pnpm's version from stdout alone", () => {
   for (const name of ["dependency-install-gate.sh", "auto-rebase-lockfile-regen.sh"]) {
     const script = readAssetText(name);

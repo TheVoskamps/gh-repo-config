@@ -110,19 +110,21 @@ esac
 # `git ls-files` lists only tracked files, so gitignored generated
 # manifests (cdk.out/, .build/, node_modules/) never appear; the
 # greps below are belt-and-suspenders in case any such path is ever
-# force-added.
+# force-added. A lockfile matches by its exact name at any depth, so a
+# file whose name only ends in one, such as old-package-lock.json, is
+# not a lockfile.
 discover() {
   case "$MODE" in
     npm)
-      git ls-files '*package-lock.json' \
+      git ls-files ':(glob)**/package-lock.json' \
         | grep -vE '(^|/)(node_modules|cdk\.out|\.build)/' || true
       ;;
     pnpm)
-      git ls-files '*pnpm-lock.yaml' \
+      git ls-files ':(glob)**/pnpm-lock.yaml' \
         | grep -vE '(^|/)(node_modules|cdk\.out|\.build)/' || true
       ;;
     yarn)
-      git ls-files '*yarn.lock' \
+      git ls-files ':(glob)**/yarn.lock' \
         | grep -vE '(^|/)(node_modules|cdk\.out|\.build)/' || true
       ;;
     *)
@@ -198,15 +200,12 @@ if [ "$MODE" = "--present" ]; then
     fi
   done
   json="[$entries]"
-  # STDOUT IS THE WHOLE INTERFACE. This mode used to ALSO write
-  # `pms=$json` into `$GITHUB_OUTPUT`, which the retired `detect` job
-  # re-exported as a job output for its `gate` matrix to consume. The
-  # issue-#77 collapse removed that job, and the detect STEP that
-  # replaced it captures this stdout and derives its OWN outputs
-  # (`pm_csv`, `node`, `pnpm`, `pnpm_latest`, `pnpm_root_unreadable`,
-  # `yarn`, `pip`) from it, the pnpm ones together with the root
-  # package.json's `packageManager`. Nothing reads a `pms` output any
-  # more, so writing one back would be dead code. Do not reinstate it.
+  # STDOUT IS THE WHOLE INTERFACE. The workflow's detect step captures
+  # it and derives its own outputs (`pm_csv`, `node`, `pnpm`,
+  # `pnpm_latest`, `pnpm_root_unreadable`, `yarn`, `pip`) from it, the
+  # pnpm ones together with the root package.json's `packageManager`.
+  # Nothing reads a `pms` output, so this mode writes nothing to
+  # `$GITHUB_OUTPUT`.
   echo "$json"
   exit 0
 fi
