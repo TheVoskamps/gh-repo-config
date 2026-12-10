@@ -1139,8 +1139,9 @@ jobs:
             #        the desync signature, its regen failed or left the
             #        replay red, no pnpm can be run and its nearest
             #        `packageManager` pins none, that field cannot be read
-            #        or pins a pnpm version the script cannot install, or
-            #        its directory tracks both package-lock.json and
+            #        or pins a pnpm version the script cannot install, it
+            #        is a pnpm lockfile and PNPM_ROOT_UNREADABLE is `true`,
+            #        or its directory tracks both package-lock.json and
             #        pnpm-lock.yaml; leave for a human.
             #   3 -- nothing to do (no desync); leave alone.
             #
