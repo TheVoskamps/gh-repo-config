@@ -37,6 +37,9 @@
 #   because pnpm/action-setup cannot read the root package.json; pnpm
 #   mode then fails each pnpm manifest naming that file as the cause.
 #
+#   `npm`, `pnpm`, and `node` run by name from PATH, but for a pinned
+#   pnpm this script installs, which runs by its own path.
+#
 # Behavior:
 #   - Discovers every relevant manifest via `git ls-files` (tracked
 #     files only), excluding generated/vendored trees. Each Node package
@@ -52,12 +55,15 @@
 #     `pnpm install --frozen-lockfile --ignore-scripts`
 #     (--frozen-lockfile fails on any package.json/pnpm-lock.yaml drift;
 #     a PR head's `.pnpmfile.cjs` still runs, and can read the
-#     CodeArtifact token and the AWS session credentials)
+#     CodeArtifact token)
 #     with the pnpm the workflow installed: the root package.json's
 #     pinned pnpm, or the latest where it pins none. A manifest whose
-#     nearest `packageManager` pins a different pnpm version fails its
-#     check, naming both versions, and runs no install. So does every
-#     pnpm manifest when no pnpm can be run.
+#     nearest `packageManager` pins a different pnpm version, or pins one
+#     where no pnpm can be run, is installed with the pinned version,
+#     which this script installs for it with npm; where that install
+#     fails, the manifest fails its check, naming the pinned version, and
+#     runs no install. So does a manifest that pins no pnpm where no pnpm
+#     can be run.
 #   - yarn: replays yarn.lock and fails on any package.json/yarn.lock
 #     drift, blocking install/build lifecycle scripts to the same ACE
 #     standard as npm/pnpm. The flag surface is version-aware: yarn v1
@@ -241,42 +247,95 @@ nearest_package_manager() {
   done
 }
 
-# check_pnpm_version <manifest> <dir>: succeed when a pnpm is installed
-# and it is the version the nearest `packageManager` pins for <dir>, or
-# that field pins no pnpm. The workflow installs the version the ROOT
-# package.json pins, or the latest where the root pins none, so a nested
-# package that pins another version would otherwise be checked by a pnpm
-# the project does not use. On a mismatch, when either version cannot be
-# read, or when PNPM_ROOT_UNREADABLE says no pnpm was set up because of
-# the root package.json, it prints an error naming <manifest> and returns
-# non-zero, so the caller runs no install. The installed version is read
-# outside the repo, so no project's `packageManager` can change which
-# pnpm answers, and from stdout alone, so a warning pnpm or Node writes
-# to stderr is never part of it.
-check_pnpm_version() {
-  local manifest="$1" dir="$2" pm pinned installed
-  if [ "${PNPM_ROOT_UNREADABLE:-}" = "true" ]; then
-    echo "::error file=$manifest::pnpm/action-setup cannot read the root package.json (it cannot be read, does not parse as JSON, or is null), so no pnpm was set up; running no pnpm install for $manifest."
+# The pnpm select_pnpm picked for the manifest being checked.
+PNPM_CMD=pnpm
+
+# The directory each pinned pnpm is installed under, one subdirectory
+# per version, made on first use and removed on exit.
+PINNED_PNPM_ROOT=""
+trap 'if [ -n "$PINNED_PNPM_ROOT" ]; then rm -rf "$PINNED_PNPM_ROOT"; fi' EXIT
+
+# install_pinned_pnpm <manifest> <version>: set PNPM_CMD to a pnpm at
+# <version>, installed with npm under PINNED_PNPM_ROOT the first time a
+# manifest pins it. npm runs from /, so no project's .npmrc chooses the
+# registry, and only a release version (MAJOR.MINOR.PATCH with an
+# optional prerelease) is installed, so a pin naming a URL, a path or a
+# dist-tag never fetches anything but a pnpm release. On failure, or
+# when the installed pnpm reports another version, print an error naming
+# <manifest> and <version> and fail.
+install_pinned_pnpm() {
+  local manifest="$1" version="$2" prefix reported
+  local release='^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$'
+  local failed="::error file=$manifest::Could not install pnpm $version, which packageManager pins for $manifest; running no pnpm install for it."
+  if ! [[ "$version" =~ $release ]]; then
+    echo "$failed"
     return 1
   fi
-  if ! installed="$( cd / && pnpm --version )"; then
-    echo "::error file=$manifest::No pnpm could be run for $manifest; running no pnpm install for it."
+  if [ -z "$PINNED_PNPM_ROOT" ] && ! PINNED_PNPM_ROOT="$(mktemp -d)"; then
+    PINNED_PNPM_ROOT=""
+    echo "$failed"
+    return 1
+  fi
+  prefix="$PINNED_PNPM_ROOT/$version"
+  if [ ! -x "$prefix/bin/pnpm" ]; then
+    echo "Installing pnpm $version, which packageManager pins for $manifest."
+    if ! ( cd / && npm install --global --prefix "$prefix" "pnpm@$version" --ignore-scripts ); then
+      echo "$failed"
+      return 1
+    fi
+  fi
+  if ! reported="$( cd / && "$prefix/bin/pnpm" --version )" || [ "$reported" != "$version" ]; then
+    echo "$failed"
+    return 1
+  fi
+  PNPM_CMD="$prefix/bin/pnpm"
+}
+
+# select_pnpm <manifest> <dir>: set PNPM_CMD to the pnpm that installs
+# <manifest>: the installed one when the nearest `packageManager` for
+# <dir> pins it or pins no pnpm, and otherwise the pinned version, which
+# install_pinned_pnpm installs. The workflow installs the version the
+# ROOT package.json pins, or the latest where the root pins none, so a
+# nested package that pins another version would otherwise be checked by
+# a pnpm the project does not use. When PNPM_ROOT_UNREADABLE says no pnpm
+# was set up because of the root package.json, the field cannot be read,
+# no pnpm can be run and the field pins none, or the pinned pnpm cannot
+# be installed, print an error naming <manifest> and fail, so the caller
+# runs no install. The installed version is read outside the repo, so no
+# project's `packageManager` can change which pnpm answers, and from
+# stdout alone, so a warning pnpm or Node writes to stderr is never part
+# of it.
+select_pnpm() {
+  local manifest="$1" dir="$2" pm pinned installed
+  PNPM_CMD=pnpm
+  if [ "${PNPM_ROOT_UNREADABLE:-}" = "true" ]; then
+    echo "::error file=$manifest::pnpm/action-setup cannot read the root package.json (it cannot be read, does not parse as JSON, is null, or its packageManager names pnpm with no version), so no pnpm was set up; running no pnpm install for $manifest."
     return 1
   fi
   if ! pm="$(nearest_package_manager "$dir")"; then
     echo "::error file=$manifest::Could not read the packageManager field for $manifest; running no pnpm install for it."
     return 1
   fi
+  installed="$( cd / && pnpm --version )" || installed=""
   case "$pm" in
     pnpm@*) ;;
-    *) return 0 ;;
+    *)
+      if [ -z "$installed" ]; then
+        echo "::error file=$manifest::No pnpm could be run for $manifest, and no packageManager pins one for it; running no pnpm install for it."
+        return 1
+      fi
+      return 0
+      ;;
   esac
   # `packageManager` is `pnpm@<version>[+<integrity>]`.
   pinned="${pm#pnpm@}"
   pinned="${pinned%%+*}"
-  if [ "$installed" != "$pinned" ]; then
-    echo "::error file=$manifest::$manifest is pinned to pnpm $pinned by packageManager, but the installed pnpm is $installed; running no pnpm install for it."
-    return 1
+  if [ -z "$installed" ]; then
+    echo "No pnpm could be run for $manifest; using pnpm $pinned, which packageManager pins for it."
+    install_pinned_pnpm "$manifest" "$pinned" || return 1
+  elif [ "$installed" != "$pinned" ]; then
+    echo "$manifest is pinned to pnpm $pinned by packageManager, but the installed pnpm is $installed; using pnpm $pinned for it."
+    install_pinned_pnpm "$manifest" "$pinned" || return 1
   fi
 }
 
@@ -299,17 +358,16 @@ install_one() {
     # fails on any drift between package.json and pnpm-lock.yaml.
     # --ignore-scripts blocks lifecycle scripts (same ACE rationale as
     # npm above), but not a PR head's `.pnpmfile.cjs`, whose hooks run
-    # here and can read the CodeArtifact token and the AWS session
-    # credentials the CodeArtifact step exports. Skipping the pnpmfile
+    # here and can read the CodeArtifact token. Skipping the pnpmfile
     # would leave the lockfile's `pnpmfileChecksum` uncomputed on pnpm 9
     # and 10, failing every in-sync lockfile in a repo with a pnpmfile
-    # with ERR_PNPM_LOCKFILE_CONFIG_MISMATCH. The version check makes the
-    # gate run the same pnpm the project pins, or fail the manifest saying
-    # it cannot.
+    # with ERR_PNPM_LOCKFILE_CONFIG_MISMATCH. select_pnpm makes the gate
+    # run the same pnpm the project pins, or fail the manifest saying it
+    # cannot.
     local dir
     dir="$(dirname "$manifest")"
-    check_pnpm_version "$manifest" "$dir" || return 1
-    ( cd "$dir" && pnpm install --frozen-lockfile --ignore-scripts )
+    select_pnpm "$manifest" "$dir" || return 1
+    ( cd "$dir" && "$PNPM_CMD" install --frozen-lockfile --ignore-scripts )
   elif [ "$MODE" = "yarn" ]; then
     # Replay yarn.lock exactly (drift check) AND block install/build
     # lifecycle scripts -- the same ACE rationale as npm/pnpm above: the

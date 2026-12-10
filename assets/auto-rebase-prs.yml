@@ -211,8 +211,10 @@ on:
 #   widened action.
 #   This pass detects a PR whose
 #   `__INSTALL_GATE_WORKFLOW__ / __INSTALL_GATE_CHECK__` check is
-#   FAILING, checks out its head, and runs
-#   `.github/scripts/auto-rebase-lockfile-regen.sh`, which acts ONLY when
+#   FAILING, checks out its head, and runs the default branch's copy of
+#   `.github/scripts/auto-rebase-lockfile-regen.sh`, taken before any
+#   pass checks out a PR head, so a PR head's copy never runs with the
+#   App token or the CodeArtifact configuration. The script acts ONLY when
 #   the desync is lockfile-only: it regenerates each desynced lockfile
 #   (`npm install --package-lock-only --ignore-scripts`, or
 #   `pnpm install --lockfile-only --ignore-scripts`
@@ -236,7 +238,10 @@ on:
 #   pip and yarn are out of scope (a pip gate failure is an unresolvable
 #   pin set, not a lockfile-only desync -- see the script header).
 #   Where the default branch tracks no Node lockfile, the pass runs
-#   under Node 22, with no pnpm set up and no CodeArtifact step.
+#   under Node 22, with no pnpm set up and no CodeArtifact step. Where
+#   the default branch's Node version file is in no accepted form, the
+#   job warns, sets up Node 22 and skips this pass; the rebase and
+#   REST-merge passes still run.
 #
 # CodeArtifact, for the lockfile-regen pass: a regen resolves packages
 # as the install gate's replay does, so in a repo whose packages come
@@ -261,13 +266,11 @@ on:
 #     variables). The action also exports the AWS session to every later
 #     step, the grant puts the OIDC request variables in the job's
 #     environment, and the regen step's own `env:` holds the App token.
-#     The regen step starts auto-rebase-lockfile-regen.sh without any of
-#     these variables:
-#       AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_SESSION_TOKEN,
-#       AWS_REGION, AWS_DEFAULT_REGION, ACTIONS_ID_TOKEN_REQUEST_TOKEN,
-#       ACTIONS_ID_TOKEN_REQUEST_URL, GH_TOKEN
-#     so the npm and pnpm it runs over a PR head's manifests resolve from
-#     CodeArtifact while their environment holds no other credential.
+#     The regen step starts auto-rebase-lockfile-regen.sh without the AWS
+#     session, the OIDC request variables or the App token's environment
+#     variable, so the npm and pnpm it runs over a PR head's manifests
+#     resolve from CodeArtifact while their environment holds no other
+#     credential.
 #   - The CHECKOUT CREDENTIAL. The App token actions/checkout persists in
 #     .git/config stays readable to the regen process. That exposure
 #     predates the CodeArtifact step and is unchanged by it. Every regen
@@ -411,13 +414,28 @@ jobs:
           git config user.name "__BOT_SLUG__"
           git config user.email "__BOT_SLUG__@users.noreply.github.com"
 
+      # The lockfile-regen pass runs this copy, taken from the
+      # default-branch checkout before any pass checks out a PR head, so
+      # a PR head that rewrites the script never changes what runs with
+      # the App token and the CodeArtifact configuration.
+      - name: Take the default branch's lockfile-regen script
+        id: regen-script
+        run: |
+          set -euo pipefail
+          cp .github/scripts/auto-rebase-lockfile-regen.sh "${RUNNER_TEMP}/auto-rebase-lockfile-regen.sh"
+          echo "path=${RUNNER_TEMP}/auto-rebase-lockfile-regen.sh" >> "$GITHUB_OUTPUT"
+
       # Arms the Node version read and the CodeArtifact step. Reads the
-      # default-branch checkout, before any pass checks out a PR head.
+      # default-branch checkout, before any pass checks out a PR head,
+      # skipping the trees the install gate's own lockfile discovery
+      # skips.
       - name: Detect a tracked Node lockfile
         id: node-lockfile
         run: |
           set -euo pipefail
-          if [ -n "$(git ls-files '*package-lock.json' '*pnpm-lock.yaml' '*yarn.lock')" ]; then
+          tracked="$(git ls-files '*package-lock.json' '*pnpm-lock.yaml' '*yarn.lock' \
+            | grep -vE '(^|/)(node_modules|cdk\.out|\.build)/' || true)"
+          if [ -n "${tracked}" ]; then
             echo "present=true" >> "$GITHUB_OUTPUT"
           else
             echo "present=false" >> "$GITHUB_OUTPUT"
@@ -427,11 +445,16 @@ jobs:
       # gate's detection text. Read here, from the default-branch
       # checkout, before any pass checks out a PR head, so no PR chooses
       # the Node this App-token job runs. Skipped where the default branch
-      # tracks no Node lockfile, so a Node version file never fails or
-      # changes that repo's job.
+      # tracks no Node lockfile, so a Node version file never changes that
+      # repo's job. Only the lockfile regen needs the repo's Node, so a
+      # candidate in no accepted form is a warning here, never a failure:
+      # `rejected` skips the regen, `Set up Node` installs Node 22, and
+      # the rebase and REST-merge passes run.
       - name: Detect the Node version
         id: node-version
         if: ${{ steps.node-lockfile.outputs.present == 'true' }}
+        env:
+          REJECTED_CANDIDATE: warn
         run: |
           set -euo pipefail
           detected=""
@@ -615,8 +638,18 @@ jobs:
                   sys.exit(0)
           print(22)
           ')"; then
-            echo "::error::${detected}"
-            exit 1
+            # REJECTED_CANDIDATE, which each workflow sets on this step,
+            # decides what a candidate in no accepted form does: `fail`
+            # fails the step with the message as an error, and `warn`
+            # writes it as a warning and reports `rejected=true`, leaving
+            # `version` unset.
+            if [ "${REJECTED_CANDIDATE}" != "warn" ]; then
+              echo "::error::${detected}"
+              exit 1
+            fi
+            echo "::warning::${detected}"
+            echo "rejected=true" >> "${GITHUB_OUTPUT}"
+            exit 0
           fi
           node_version="${detected%%$'\n'*}"
           if [ "${detected}" != "${node_version}" ]; then
@@ -635,7 +668,8 @@ jobs:
       # job the default branch. Where it tracks none, `Detect the Node
       # version` is skipped and this installs Node 22, reading no version
       # file, so a PR head adding the repo's first lockfile still gets the
-      # lockfile-regen pass.
+      # lockfile-regen pass. Where that step rejects the version file, it
+      # sets no version and this installs Node 22 too.
       - name: Set up Node
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -651,7 +685,7 @@ jobs:
       # pnpm, and `pnpm_latest` arms `Set up the latest pnpm` when it pins
       # none. `Set up pnpm` takes no `version` input and fails where that
       # field names no pnpm version, which would end every pass of this
-      # job. Neither runs where pnpm/action-setup throws on the root
+      # job. Neither runs where pnpm/action-setup cannot read the root
       # package.json, and `pnpm_root_unreadable` then tells the regen to
       # leave each pnpm lockfile for a human, naming that file as the
       # cause.
@@ -667,11 +701,11 @@ jobs:
           if [ -n "${tracked}" ]; then
             root_pm="$(node -e '
           // The root package.json as pnpm/action-setup@73e46992 reads it:
-          // "unreadable" where the action throws on it, which is when it
-          // exists and cannot be read, does not parse as JSON, or is null;
-          // "pinned" where its packageManager is a string starting
-          // "pnpm@" with a version before any "+"; and "none" otherwise,
-          // a missing file included.
+          // "unreadable" where the action cannot read it, which is when it
+          // exists and cannot be read, does not parse as JSON, is null, or
+          // has a packageManager string starting "pnpm@" with no version
+          // before any "+"; "pinned" where that string has a version there;
+          // and "none" otherwise, a missing file included.
           const fs = require("fs");
           let manifest = {};
           try {
@@ -679,12 +713,13 @@ jobs:
           } catch (error) {
             if (error.code !== "ENOENT") manifest = null;
           }
+          const pm = manifest === null ? undefined : manifest.packageManager;
           if (manifest === null) {
             console.log("unreadable");
+          } else if (typeof pm === "string" && pm.startsWith("pnpm@")) {
+            console.log(pm.slice(5).split("+")[0] === "" ? "unreadable" : "pinned");
           } else {
-            const pm = manifest.packageManager;
-            const pinned = typeof pm === "string" && pm.startsWith("pnpm@") && pm.slice(5).split("+")[0] !== "";
-            console.log(pinned ? "pinned" : "none");
+            console.log("none");
           }
           ')"
             case "${root_pm}" in
@@ -955,6 +990,7 @@ jobs:
       # comment.
       # ---------------------------------------------------------------
       - name: Regenerate desynced lockfiles on gate-red PRs
+        if: ${{ steps.node-version.outputs.rejected != 'true' }}
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           REPO: ${{ github.repository }}
@@ -969,12 +1005,13 @@ jobs:
           # lockfile for a human naming that file as the reason no pnpm
           # was set up.
           PNPM_ROOT_UNREADABLE: ${{ steps.pnpm-present.outputs.pnpm_root_unreadable }}
+          # The default branch's copy of the regen script.
+          REGEN: ${{ steps.regen-script.outputs.path }}
         run: |
           set -euo pipefail
 
           OWNER="${REPO%/*}"
           NAME="${REPO#*/}"
-          REGEN="$GITHUB_WORKSPACE/.github/scripts/auto-rebase-lockfile-regen.sh"
 
           git fetch origin "$BASE_BRANCH"
 
@@ -1100,11 +1137,11 @@ jobs:
             #        commit + force-push.
             #   1 -- a lockfile is unfixable: its replay failed without
             #        the desync signature, its regen failed or left the
-            #        replay red, no pnpm is installed, its nearest
-            #        `packageManager` cannot be read or pins a pnpm version
-            #        the script cannot install, or its directory tracks
-            #        both package-lock.json and pnpm-lock.yaml; leave for
-            #        a human.
+            #        replay red, no pnpm can be run and its nearest
+            #        `packageManager` pins none, that field cannot be read
+            #        or pins a pnpm version the script cannot install, or
+            #        its directory tracks both package-lock.json and
+            #        pnpm-lock.yaml; leave for a human.
             #   3 -- nothing to do (no desync); leave alone.
             #
             # The script runs npm and pnpm over the PR head's manifests,

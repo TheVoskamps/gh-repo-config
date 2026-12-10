@@ -547,8 +547,9 @@ test("the install gate and the lockfile regen take Node from the repo, falling b
 
   // Both read the version with the same step, so they can never disagree
   // about it: every line of it, from its `- name:` to its last, but its
-  // `if:`, which guards it as its own job's `Set up Node` is.
-  const detection = (wf) => {
+  // `if:`, which guards it as its own job's `Set up Node` is, and the
+  // REJECTED_CANDIDATE value that says what a rejected candidate does.
+  const stepLines = (wf) => {
     const lines = wf.split("\n");
     const start = lines.findIndex((line) => /^ +- name: Detect the Node version$/.test(line));
     assert.ok(start >= 0, "a Detect the Node version step");
@@ -556,9 +557,26 @@ test("the install gate and the lockfile regen take Node from the repo, falling b
     let end = start + 1;
     while (end < lines.length && (lines[end] === "" || lines[end].startsWith(body))) end++;
     while (lines[end - 1] === "") end--;
-    return lines.slice(start, end).filter((line) => !line.startsWith(`${body}if: `));
+    return { lines: lines.slice(start, end), body };
+  };
+  const detection = (wf) => {
+    const { lines, body } = stepLines(wf);
+    return lines.filter(
+      (line) =>
+        !line.startsWith(`${body}if: `) && !line.startsWith(`${body}  REJECTED_CANDIDATE: `),
+    );
   };
   assert.deepEqual(detection(rebase), detection(gate));
+  // The install gate fails on a rejected candidate; the regen job, which
+  // needs the repo's Node only for the lockfile regen, warns.
+  const rejectedCandidate = (wf) => {
+    const { lines, body } = stepLines(wf);
+    const values = lines.filter((line) => line.startsWith(`${body}  REJECTED_CANDIDATE: `));
+    assert.equal(values.length, 1);
+    return values[0].trim();
+  };
+  assert.equal(rejectedCandidate(gate), "REJECTED_CANDIDATE: fail");
+  assert.equal(rejectedCandidate(rebase), "REJECTED_CANDIDATE: warn");
   const step = detection(gate);
   const run = step.findIndex((line) => /^ +run: \|$/.test(line));
   assert.ok(run > 0, "a run block");
@@ -569,9 +587,10 @@ test("the install gate and the lockfile regen take Node from the repo, falling b
     .join("\n");
 
   // Runs the detection step in a checkout holding `tree`, with `links`
-  // (path to symlink target) and `dirs` created beside it, and returns its
-  // exit status, stdout, stderr and what it wrote to $GITHUB_OUTPUT.
-  const detect = (tree, { links = {}, dirs = [] } = {}) => {
+  // (path to symlink target) and `dirs` created beside it, under
+  // REJECTED_CANDIDATE `rejected`, and returns its exit status, stdout,
+  // stderr and what it wrote to $GITHUB_OUTPUT.
+  const detect = (tree, { links = {}, dirs = [], rejected = "fail" } = {}) => {
     const dir = mkdtempSync(join(tmpdir(), "gh-repo-config-test-"));
     try {
       for (const [path, body] of Object.entries(tree)) {
@@ -588,7 +607,7 @@ test("the install gate and the lockfile regen take Node from the repo, falling b
       const run = spawnSync("bash", ["-c", script], {
         cwd: dir,
         encoding: "utf8",
-        env: { ...process.env, GITHUB_OUTPUT: output },
+        env: { ...process.env, GITHUB_OUTPUT: output, REJECTED_CANDIDATE: rejected },
       });
       return {
         status: run.status,
@@ -627,8 +646,11 @@ test("the install gate and the lockfile regen take Node from the repo, falling b
     mise: "TOML whose [tools] node is a version",
     "tool-versions": "exactly one node or nodejs line",
   };
-  // The step fails naming the file, quoting what it found, and listing the
-  // accepted forms for its kind, with no traceback and no output.
+  // Under `fail`, the step fails naming the file, quoting what it found,
+  // and listing the accepted forms for its kind, with no traceback and no
+  // output. Under `warn`, it writes the same message as a warning, exits
+  // 0, and reports `rejected` with no version, so `Set up Node` falls back
+  // to Node 22.
   const fails = (file, kind, tree, found, opts) => {
     const run = detect(tree, opts);
     assert.equal(run.status, 1, JSON.stringify(tree));
@@ -639,6 +661,11 @@ test("the install gate and the lockfile regen take Node from the repo, falling b
     if (found !== undefined) assert.ok(run.stdout.startsWith(head + found), run.stdout);
     assert.ok(run.stdout.includes(`. Accepted for ${file}: ${FORMS[kind]}`), run.stdout);
     assert.ok(run.stdout.includes("MAJOR.MINOR.PATCH"), run.stdout);
+    const warned = detect(tree, { ...opts, rejected: "warn" });
+    assert.equal(warned.status, 0, warned.stdout + warned.stderr);
+    assert.equal(warned.stderr, "", warned.stderr);
+    assert.equal(warned.output, "rejected=true\n");
+    assert.equal(warned.stdout, run.stdout.replace(/^::error::/, "::warning::"));
   };
 
   // No candidate specifies Node: Node 22.
@@ -871,7 +898,7 @@ test("the install gate reads no Node version file unless a Node package manager 
   assert.deepEqual(reads, [step("Detect the Node version")]);
   assert.match(
     reads[0],
-    /^ {6}- name: Detect the Node version\n {8}id: node-version\n {8}if: \$\{\{ steps\.detect\.outputs\.node == 'true' \}\}\n {8}run: \|\n/,
+    /^ {6}- name: Detect the Node version\n {8}id: node-version\n {8}if: \$\{\{ steps\.detect\.outputs\.node == 'true' \}\}\n {8}env:\n {10}REJECTED_CANDIDATE: fail\n {8}run: \|\n/,
   );
 
   // The detect step's script, run in a checkout whose `--present` reports
@@ -929,12 +956,14 @@ test("the regen job reads no Node version file unless the default branch tracks 
   assert.match(
     reads[0],
     new RegExp(
-      `^ {6}- name: Detect the Node version\\n {8}id: node-version\\n${guard} {8}run: \\|\\n`,
+      `^ {6}- name: Detect the Node version\\n {8}id: node-version\\n${guard}` +
+        ` {8}env:\\n {10}REJECTED_CANDIDATE: warn\\n {8}run: \\|\\n`,
     ),
   );
-  // `Set up Node` and the regen pass run unguarded: where the detection
-  // was skipped, `Set up Node` installs Node 22, so a PR head adding the
-  // repo's first lockfile still gets the regen pass.
+  // `Set up Node` runs unguarded, and the regen pass is skipped only on a
+  // rejected candidate: where the detection was skipped, `Set up Node`
+  // installs Node 22 and the regen runs, so a PR head adding the repo's
+  // first lockfile still gets the regen pass.
   assert.match(
     step("Set up Node"),
     new RegExp(
@@ -944,8 +973,11 @@ test("the regen job reads no Node version file unless the default branch tracks 
   );
   assert.match(
     step("Regenerate desynced lockfiles on gate-red PRs"),
-    /^ {6}- name: Regenerate desynced lockfiles on gate-red PRs\n {8}env:\n/,
+    /^ {6}- name: Regenerate desynced lockfiles on gate-red PRs\n {8}if: \$\{\{ steps\.node-version\.outputs\.rejected != 'true' \}\}\n {8}env:\n/,
   );
+  // No other step reads `rejected`, so the rebase and REST-merge passes
+  // run whatever the version file holds.
+  assert.equal((rebase.match(/outputs\.rejected/g) ?? []).length, 1);
   assert.ok(at("Set up Node") < at("Regenerate desynced lockfiles on gate-red PRs"));
   assert.ok(at("Checkout") < at("Detect a tracked Node lockfile"));
   assert.ok(at("Detect a tracked Node lockfile") < at("Detect the Node version"));
@@ -970,6 +1002,22 @@ test("the regen job reads no Node version file unless the default branch tracks 
   for (const lockfile of ["package-lock.json", "apps/web/pnpm-lock.yaml", "yarn.lock"]) {
     assert.equal(present({ [lockfile]: "" }), "true", lockfile);
   }
+  // A lockfile under node_modules, cdk.out or .build, the trees the
+  // install gate's own discovery skips, is not counted.
+  for (const lockfile of [
+    "node_modules/left-pad/package-lock.json",
+    "apps/web/node_modules/x/yarn.lock",
+    "cdk.out/pnpm-lock.yaml",
+    "infra/cdk.out/asset/package-lock.json",
+    ".build/yarn.lock",
+    "apps/.build/web/pnpm-lock.yaml",
+  ]) {
+    assert.equal(present({ [lockfile]: "" }), "false", lockfile);
+  }
+  assert.equal(
+    present({ ".build/package-lock.json": "", "apps/api/package-lock.json": "" }),
+    "true",
+  );
 });
 
 // The step `- name: <name>` in a rendered workflow, from its `- name:`
@@ -1079,9 +1127,10 @@ test("the install gate and the lockfile regen install pnpm with a SHA-pinned pnp
 
   // The read exits 0 and names one of three classes, as
   // pnpm/action-setup@73e46992 reads the file: "unreadable" where the
-  // action throws on it (it exists and cannot be read, does not parse as
-  // JSON, or is null), "pinned" where its packageManager is a string
-  // starting "pnpm@" with a version before any "+", and "none" otherwise.
+  // action cannot read it (it exists and cannot be read, does not parse as
+  // JSON, is null, or has a packageManager string starting "pnpm@" with no
+  // version before any "+"), "pinned" where that string has a version
+  // there, and "none" otherwise.
   // `undefined` writes no file and `null` a directory in its place.
   const read = classification(gate);
   const rootPm = (packageJson) => {
@@ -1104,8 +1153,10 @@ test("the install gate and the lockfile regen install pnpm with a SHA-pinned pnp
     // JSON the action parses that Python's json module refuses.
     [`{"a":${"[".repeat(deep)}${"]".repeat(deep)},"packageManager":"pnpm@9.15.0"}`, "pinned"],
     [`{"a":${"9".repeat(5000)},"packageManager":"pnpm@9.15.0"}`, "pinned"],
-    ['{"packageManager":"pnpm@"}', "none"],
-    ['{"packageManager":"pnpm@+sha512.0123abcd"}', "none"],
+    // A pnpm packageManager naming no version.
+    ['{"packageManager":"pnpm@"}', "unreadable"],
+    ['{"packageManager":"pnpm@+sha512.0123abcd"}', "unreadable"],
+    ['{"packageManager":"pnpm"}', "none"],
     ['{"packageManager":5}', "none"],
     ['{"packageManager":"npm@10.0.0"}', "none"],
     ["{}", "none"],
@@ -1143,6 +1194,7 @@ test("the install gate and the lockfile regen install pnpm with a SHA-pinned pnp
   const array = { "package.json": '["pnpm@9.15.0"]' };
   const unparsable = { "package.json": "{" };
   const nullRoot = { "package.json": "null" };
+  const noVersion = { "package.json": '{"packageManager":"pnpm@+sha512.0123abcd"}' };
   for (const [present, tree, pnpm, pnpmLatest, unreadable] of [
     [["pnpm"], pinned, "true", "false", "false"],
     [["pnpm"], nonAscii, "true", "false", "false"],
@@ -1151,6 +1203,7 @@ test("the install gate and the lockfile regen install pnpm with a SHA-pinned pnp
     [["pnpm"], array, "false", "true", "false"],
     [["pnpm"], unparsable, "false", "false", "true"],
     [["pnpm"], nullRoot, "false", "false", "true"],
+    [["pnpm"], noVersion, "false", "false", "true"],
     [["npm"], pinned, "false", "false", "false"],
     [["npm"], unparsable, "false", "false", "false"],
     [[], {}, "false", "false", "false"],
@@ -1178,6 +1231,7 @@ test("the install gate and the lockfile regen install pnpm with a SHA-pinned pnp
     [{ ...lock, ...array }, "false", "true", "false"],
     [{ ...lock, ...unparsable }, "false", "false", "true"],
     [{ ...lock, ...nullRoot }, "false", "false", "true"],
+    [{ ...lock, ...noVersion }, "false", "false", "true"],
     [pinned, "false", "false", "false"],
     [unparsable, "false", "false", "false"],
     [{ ...pinned, ".build/pnpm-lock.yaml": "" }, "false", "false", "false"],
@@ -1231,6 +1285,120 @@ test("the install gate and the lockfile regen install pnpm with a SHA-pinned pnp
 
   // The regen job never provisions pnpm through Corepack.
   assert.doesNotMatch(rebase, /corepack/i);
+});
+
+test("the install gate installs each pnpm manifest with the pnpm its nearest packageManager pins, installing that pnpm with npm where it differs or none can be run", () => {
+  // A fake pnpm that logs each call with its version and fails every call,
+  // as a missing pnpm would, when FAKE_PNPM_VERSION is empty, and a fake
+  // npm whose `install --global --prefix <dir> pnpm@<version>` writes a
+  // pnpm into <dir>/bin that runs the fake as <version>, or fails when
+  // FAKE_NPM_INSTALL_FAILS is set.
+  const fakePnpm =
+    "#!/usr/bin/env bash\n" +
+    'echo "$PWD pnpm $* (version $FAKE_PNPM_VERSION)" >> "$FAKE_CALL_LOG"\n' +
+    '[ -n "$FAKE_PNPM_VERSION" ] || exit 127\n' +
+    'if [ "$1" = "--version" ]; then echo "$FAKE_PNPM_VERSION"; fi\n';
+  const fakeNpm =
+    "#!/usr/bin/env bash\n" +
+    'echo "$PWD npm $*" >> "$FAKE_CALL_LOG"\n' +
+    '[ -z "${FAKE_NPM_INSTALL_FAILS:-}" ] || exit 1\n' +
+    'mkdir -p "$4/bin"\n' +
+    'printf "#!/usr/bin/env bash\\nFAKE_PNPM_VERSION=%s exec %s \\"\\$@\\"\\n" ' +
+    '"${5#pnpm@}" "$(dirname "$0")/pnpm" > "$4/bin/pnpm"\n' +
+    'chmod +x "$4/bin/pnpm"\n';
+
+  // Runs the gate's pnpm mode over `tree` with `installed` as the pnpm the
+  // workflow set up ("" for none), and returns its status, stdout and the
+  // calls the fakes logged.
+  const gatePnpm = (tree, { installed = "10.4.1", npmFails = false } = {}) => {
+    const dir = mkdtempSync(join(tmpdir(), "gh-repo-config-test-"));
+    try {
+      const repo = join(dir, "repo");
+      for (const [path, body] of Object.entries(tree)) {
+        mkdirSync(dirname(join(repo, path)), { recursive: true });
+        writeFileSync(join(repo, path), body);
+      }
+      gitTrack(repo);
+      const bin = join(dir, "bin");
+      mkdirSync(bin);
+      writeFileSync(join(bin, "pnpm"), fakePnpm, { mode: 0o755 });
+      writeFileSync(join(bin, "npm"), fakeNpm, { mode: 0o755 });
+      const log = join(dir, "calls");
+      writeFileSync(log, "");
+      writeFileSync(join(dir, "gate.sh"), readAssetText("dependency-install-gate.sh"));
+      const run = spawnSync("bash", [join(dir, "gate.sh"), "pnpm"], {
+        cwd: repo,
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          PWD: repo,
+          PATH: `${bin}:${process.env.PATH}`,
+          FAKE_CALL_LOG: log,
+          FAKE_PNPM_VERSION: installed,
+          ...(npmFails ? { FAKE_NPM_INSTALL_FAILS: "1" } : {}),
+        },
+      });
+      const calls = readFileSync(log, "utf8").replaceAll(`${repo}/`, "").replaceAll(repo, ".");
+      return { status: run.status, stdout: run.stdout + run.stderr, calls };
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+  const lock = "lockfileVersion: '9.0'\n";
+  const nested = (packageManager) => ({
+    "package.json": "{}",
+    "apps/web/package.json": JSON.stringify(packageManager ? { packageManager } : {}),
+    "apps/web/pnpm-lock.yaml": lock,
+  });
+  const installedPinned =
+    /^\/ npm install --global --prefix \S+\/9\.15\.0 pnpm@9\.15\.0 --ignore-scripts$/m;
+  const ranPinned =
+    /^apps\/web pnpm install --frozen-lockfile --ignore-scripts \(version 9\.15\.0\)$/m;
+
+  // The root pins no pnpm, and a nested package.json pins another: the
+  // manifest is installed with the pinned pnpm, which npm installs.
+  const mismatch = gatePnpm(nested("pnpm@9.15.0+sha512.0123abcd"));
+  assert.equal(mismatch.status, 0, mismatch.stdout);
+  assert.match(mismatch.calls, installedPinned);
+  assert.match(mismatch.calls, ranPinned);
+  assert.doesNotMatch(mismatch.calls, / pnpm install .*\(version 10\.4\.1\)/);
+
+  // The pin matches the installed pnpm: nothing is installed.
+  const match = gatePnpm(nested("pnpm@10.4.1"));
+  assert.equal(match.status, 0, match.stdout);
+  assert.doesNotMatch(match.calls, / npm install/);
+  assert.match(
+    match.calls,
+    /^apps\/web pnpm install --frozen-lockfile --ignore-scripts \(version 10\.4\.1\)$/m,
+  );
+
+  // The pinned pnpm cannot be installed: the manifest fails naming itself
+  // and the pinned version, and no pnpm install runs.
+  const failed = gatePnpm(nested("pnpm@9.15.0"), { npmFails: true });
+  assert.equal(failed.status, 1, failed.stdout);
+  assert.match(
+    failed.stdout,
+    /^::error file=apps\/web\/pnpm-lock\.yaml::Could not install pnpm 9\.15\.0, which packageManager pins for apps\/web\/pnpm-lock\.yaml\b/m,
+  );
+  assert.doesNotMatch(failed.calls, / pnpm install/);
+
+  // No pnpm can be run, and the manifest pins one: it is installed with the
+  // pinned pnpm.
+  const nonePinned = gatePnpm(nested("pnpm@9.15.0"), { installed: "" });
+  assert.equal(nonePinned.status, 0, nonePinned.stdout);
+  assert.match(nonePinned.calls, installedPinned);
+  assert.match(nonePinned.calls, ranPinned);
+
+  // No pnpm can be run, and nothing pins one: the manifest fails naming
+  // itself, and no pnpm install runs.
+  const noneUnpinned = gatePnpm(nested(undefined), { installed: "" });
+  assert.equal(noneUnpinned.status, 1, noneUnpinned.stdout);
+  assert.match(
+    noneUnpinned.stdout,
+    /^::error file=apps\/web\/pnpm-lock\.yaml::No pnpm could be run for apps\/web\/pnpm-lock\.yaml\b/m,
+  );
+  assert.doesNotMatch(noneUnpinned.calls, / pnpm install/);
+  assert.doesNotMatch(noneUnpinned.calls, / npm install/);
 });
 
 test("the gate and the regen run every pnpm install with --ignore-scripts and without --ignore-pnpmfile, and read pnpm's version from stdout alone", () => {
@@ -1385,7 +1553,46 @@ test("the lockfile-regen pass authenticates against CodeArtifact and starts the 
   assert.equal((rebase.match(/bash "\$REGEN"/g) ?? []).length, 1);
 });
 
-test("the install gate starts its script without the OIDC token-request variables", () => {
+test("the lockfile-regen pass runs the default branch's copy of its script, taken before any PR head is checked out", () => {
+  const files = buildDesiredFiles(CTX);
+  const rebase = files.find((f) => f.path === ".github/workflows/auto-rebase-prs.yml").content;
+  const at = (name) => rebase.indexOf(`      - name: ${name}\n`);
+  const take = "Take the default branch's lockfile-regen script";
+
+  // The copy is taken after the checkout and before the first pass that
+  // checks out a PR head.
+  assert.ok(at("Checkout") < at(take));
+  assert.ok(at(take) < at("Rebase eligible PRs"));
+  assert.ok(at("Rebase eligible PRs") < at("Regenerate desynced lockfiles on gate-red PRs"));
+
+  // The regen runs that copy and never the working tree's.
+  const regen = stepBlock(rebase, "Regenerate desynced lockfiles on gate-red PRs");
+  assert.match(regen, /\n {10}REGEN: \$\{\{ steps\.regen-script\.outputs\.path \}\}\n/);
+  assert.doesNotMatch(regen, /REGEN=/);
+  assert.doesNotMatch(rebase, /GITHUB_WORKSPACE/);
+
+  // Run in a checkout, the step copies the script out of the working tree
+  // and reports the copy's path; a later change to the working tree's
+  // script leaves the copy as it was.
+  const runnerTemp = mkdtempSync(join(tmpdir(), "gh-repo-config-test-"));
+  try {
+    const script = ".github/scripts/auto-rebase-lockfile-regen.sh";
+    const run = runStep(
+      stepScript(rebase, take),
+      { [script]: "echo default-branch\n" },
+      {
+        env: { RUNNER_TEMP: runnerTemp },
+      },
+    );
+    assert.equal(run.status, 0, run.stdout + run.stderr);
+    assert.equal(run.outputs.path, join(runnerTemp, "auto-rebase-lockfile-regen.sh"));
+    assert.equal(readFileSync(run.outputs.path, "utf8"), "echo default-branch\n");
+  } finally {
+    rmSync(runnerTemp, { recursive: true, force: true });
+  }
+});
+
+test("the install gate starts its script without the AWS session or the OIDC request variables", () => {
   const files = buildDesiredFiles(CTX);
   const gate = files.find(
     (f) => f.path === ".github/workflows/dependency-install-gate.yml",
@@ -1393,10 +1600,21 @@ test("the install gate starts its script without the OIDC token-request variable
   const script = stepScript(gate, "Strict install over every present package manager");
   assert.equal((gate.match(/dependency-install-gate\.sh "\$\{pm\}"/g) ?? []).length, 1);
 
-  // A gate script that reports the OIDC variables it was started with.
-  const fake =
-    'printf "%s token=%s url=%s\\n" "$1" "${ACTIONS_ID_TOKEN_REQUEST_TOKEN-unset}" ' +
-    '"${ACTIONS_ID_TOKEN_REQUEST_URL-unset}"\n';
+  // A gate script that reports the credential variables it was started
+  // with, and the package-manager configuration it keeps.
+  const stripped = [
+    "AWS_ACCESS_KEY_ID",
+    "AWS_SECRET_ACCESS_KEY",
+    "AWS_SESSION_TOKEN",
+    "AWS_REGION",
+    "AWS_DEFAULT_REGION",
+    "ACTIONS_ID_TOKEN_REQUEST_TOKEN",
+    "ACTIONS_ID_TOKEN_REQUEST_URL",
+  ];
+  const kept = ["NPM_CONFIG_USERCONFIG", "YARN_NPM_AUTH_TOKEN"];
+  const fake = `printf '%s' "$1"\n${[...stripped, ...kept]
+    .map((name) => `printf ' ${name}=%s' "\${${name}-unset}"\n`)
+    .join("")}echo\n`;
   const run = runStep(
     script,
     { ".github/scripts/dependency-install-gate.sh": fake },
@@ -1404,16 +1622,17 @@ test("the install gate starts its script without the OIDC token-request variable
       env: {
         PM_CSV: "npm,pnpm",
         PNPM_ROOT_UNREADABLE: "false",
-        ACTIONS_ID_TOKEN_REQUEST_TOKEN: "oidc-request-token",
-        ACTIONS_ID_TOKEN_REQUEST_URL: "https://oidc.example/token",
+        ...Object.fromEntries([...stripped, ...kept].map((name) => [name, "secret"])),
         GITHUB_STEP_SUMMARY: "/dev/null",
       },
     },
   );
   assert.equal(run.status, 0, run.stdout + run.stderr);
-  assert.match(run.stdout, /^npm token=unset url=unset$/m);
-  assert.match(run.stdout, /^pnpm token=unset url=unset$/m);
-  assert.doesNotMatch(run.stdout, /oidc/);
+  const expected = `${stripped.map((name) => ` ${name}=unset`).join("")}${kept
+    .map((name) => ` ${name}=secret`)
+    .join("")}`;
+  assert.match(run.stdout, new RegExp(`^npm${expected}$`, "m"));
+  assert.match(run.stdout, new RegExp(`^pnpm${expected}$`, "m"));
 });
 
 test("the sweeper workflow is a payload under manual and auto, and under neither off nor a non-sweeper repo (issue #92)", () => {

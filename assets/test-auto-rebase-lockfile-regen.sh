@@ -20,8 +20,9 @@
 #     after a regen it still fails (an unsatisfiable manifest); OR the
 #     replay fails for a reason that is NOT the desync signature; OR
 #     the nearest `packageManager` pins a pnpm version other than the
-#     installed one that cannot be installed; OR no pnpm can be run; OR
-#     one directory tracks both package-lock.json and pnpm-lock.yaml.
+#     installed one that cannot be installed; OR no pnpm can be run and
+#     no `packageManager` pins one; OR one directory tracks both
+#     package-lock.json and pnpm-lock.yaml.
 #
 # Each fake keys its behavior off a sentinel string in its lockfile so
 # each case is deterministic. The regen step writes a "fixed" sentinel
@@ -66,8 +67,8 @@
 #                                              is found by walking up)
 #   (q) a nearer package.json pins the     -> exit 3 (the nearest pin
 #       installed pnpm, the root another       wins)
-#   (r) no pnpm can be run                 -> exit 1, error names the
-#                                              lockfile, no pnpm install
+#   (r) no pnpm can be run, and no         -> exit 1, error names the
+#       packageManager pins one                lockfile, no pnpm install
 #   (s) the pinned pnpm cannot be          -> exit 1, error names the
 #       installed                              lockfile and the pinned
 #                                              version, no pnpm install
@@ -78,6 +79,9 @@
 #   (v) the workflow set up no pnpm        -> exit 1, error names the
 #       because pnpm/action-setup cannot       lockfile and the root
 #       read the root package.json             package.json, no pnpm run
+#   (w) no pnpm can be run, and            -> exit 0, the pinned pnpm is
+#       packageManager pins one                installed and runs the
+#                                              replay and the regen
 #
 # Exit codes:
 #   0 -- all cases pass
@@ -558,7 +562,8 @@ make_pnpm_manifest "$REPO_Q" "apps/web" "insync" "pnpm@10.4.1"
 run_case "q: the nearest pin wins" 3 "$REPO_Q"
 
 # ---------------------------------------------------------------
-# Case (r): no pnpm can be run -> exit 1, no pnpm install run
+# Case (r): no pnpm can be run, and no packageManager pins one -> exit 1,
+# no pnpm install run
 # ---------------------------------------------------------------
 REPO_R="$TMP/case-r"
 git_init_repo "$REPO_R"
@@ -622,6 +627,25 @@ check "v: the error names the lockfile and the root package.json" \
 check_lacks "v: no pnpm ran" ' pnpm ' "$FAKE_CALL_LOG"
 check "v: pnpm lockfile not regenerated" \
   grep -q '^sentinel: desync$' "$REPO_V/apps/web/pnpm-lock.yaml"
+
+# ---------------------------------------------------------------
+# Case (w): no pnpm can be run, and packageManager pins one -> exit 0,
+# the pinned pnpm is installed and replays and regenerates
+# ---------------------------------------------------------------
+REPO_W="$TMP/case-w"
+git_init_repo "$REPO_W"
+make_pnpm_manifest "$REPO_W" "apps/web" "desync" "pnpm@9.15.0"
+FAKE_PNPM_VERSION="" run_case "w: no pnpm can be run, and the lockfile pins one" 0 "$REPO_W"
+check "w: the pinned pnpm was installed, ignoring scripts" \
+  grep -qE '^/ npm install --global --prefix [^ ]+/9\.15\.0 pnpm@9\.15\.0 --ignore-scripts$' "$FAKE_CALL_LOG"
+check "w: the replay ran with the pinned pnpm" \
+  grep -qF 'pnpm install --frozen-lockfile --ignore-scripts (version 9.15.0)' "$FAKE_CALL_LOG"
+check "w: the regen ran with the pinned pnpm" \
+  grep -qF 'pnpm install --lockfile-only --ignore-scripts (version 9.15.0)' "$FAKE_CALL_LOG"
+check_lacks "w: no pnpm install ran without the pinned version" \
+  ' pnpm install .*(version )$' "$FAKE_CALL_LOG"
+check "w: pnpm lockfile regenerated" \
+  grep -q '^sentinel: fixed$' "$REPO_W/apps/web/pnpm-lock.yaml"
 
 # ---------------------------------------------------------------
 # Summary
