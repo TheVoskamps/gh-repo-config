@@ -328,7 +328,7 @@ memory before the first regen, so nothing a regen runs can rewrite the
 script a later PR's regen runs.
 
 A PR head still supplies the manifests the regen resolves, and its
-`.pnpmfile.cjs`, whose hooks run in the regen's pnpm process.
+pnpmfile, whose hooks run in the regen's pnpm process.
 
 Where the default branch tracks none of those lockfiles, the job skips
 the action and the lockfile-regen pass still runs. A PR that adds the
@@ -368,11 +368,11 @@ CodeArtifact step and is unchanged by it. Every regen and replay runs
 with `--ignore-scripts`, so no package script runs to read it or the
 CodeArtifact token.
 
-### A PR head's `.pnpmfile.cjs` still runs
+### A PR head's pnpmfile still runs
 
-`--ignore-scripts` does not stop pnpm loading a PR head's
-`.pnpmfile.cjs`. Its hooks run inside the pnpm process, in the regen and
-in the install gate alike, and can read whatever that process can:
+`--ignore-scripts` does not stop pnpm loading a PR head's pnpmfile. Its
+hooks run inside the pnpm process, in the regen and in the install gate
+alike, and can read whatever that process can:
 
 | Credential | Install gate | Regen |
 | --- | --- | --- |
@@ -381,10 +381,19 @@ in the install gate alike, and can read whatever that process can:
 | OIDC request variables | not in the environment | not in the environment |
 | App token | absent: the gate's checkout persists no credential | readable in `.git/config` |
 
-So a `.pnpmfile.cjs` on a PR head can read the persisted App token in
-the regen, and the CodeArtifact token in both. The exposure is bounded
-by who can open a PR on the repo, and the regen skips a PR whose head is
-a fork.
+So a pnpmfile on a PR head can read the persisted App token in the
+regen, and the CodeArtifact token in both. The exposure is bounded by
+who can open a PR on the repo, and the regen skips a PR whose head is a
+fork.
+
+The pnpmfile is whichever file the pnpm that runs loads as one, not
+`.pnpmfile.cjs` alone. pnpm's `pnpmfile` setting names the local
+pnpmfiles, and its default differs by version: pnpm 10's documentation
+gives `.pnpmfile.cjs`, and pnpm's current documentation gives
+`.pnpmfile.mjs`, or `.pnpmfile.cjs` where there is no `.pnpmfile.mjs`.
+pnpm 10's documentation lists the project's `pnpm-workspace.yaml` among
+the places pnpm reads its settings from, so a PR head that tracks one
+can set `pnpmfile` there.
 
 Neither script passes `--ignore-pnpmfile`. With that flag pnpm 9 and 10
 leave the lockfile's `pnpmfileChecksum` uncomputed, so the frozen replay
