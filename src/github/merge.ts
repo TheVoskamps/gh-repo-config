@@ -37,9 +37,11 @@ export interface OpenPullRequest {
   readonly authorLogin: string;
   readonly authorType: string;
   /**
-   * GitHub's own draft flag, as the list endpoint reports it. Nothing
-   * merges a draft PR, so {@link MergeClient.evaluateHold} settles one
-   * without ever reaching the merge call.
+   * GitHub's own draft flag, as the list endpoint reports it, except where
+   * the sweep replaces it with the state its file convergence leaves the PR
+   * in, or would. Nothing merges a draft PR, so
+   * {@link MergeClient.evaluateHold} settles one without ever reaching the
+   * merge call.
    */
   readonly draft: boolean;
 }

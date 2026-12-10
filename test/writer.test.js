@@ -111,10 +111,11 @@ function readRoutes({ treeEntries = {}, blobs = {}, community = {} }) {
   ];
 }
 
-// Write routes: blob/tree/commit creation, ref set, PR list/create, and
-// the draft-state GraphQL mutations (issue #92). `branchHead` is the
-// work branch's head commit an open PR reports; its default differs from
-// the tree and parent this converge writes, so the branch is reset.
+// Write routes: blob/tree/commit creation, ref set, PR list/create, the
+// close and body update of `OPEN_PR_7`, and the draft-state GraphQL
+// mutations. `branchHead` is the work branch's head commit an open PR
+// reports; its default differs from the tree and parent this converge
+// writes, so the branch is reset.
 function writeRoutes({ openPr = [], branchHead = { tree: "oldtree", parents: ["oldbase"] } } = {}) {
   return [
     { match: `/git/ref/heads/${CONVERGE_BRANCH}`, body: { object: { sha: "branchhead" } } },
