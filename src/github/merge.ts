@@ -467,7 +467,7 @@ export class MergeClient {
    * is both. The file listing it costs is one request, and only on a repo
    * that reserves paths at all.
    *
-   * @param reserved the paths reserved for a human (issue #92), as
+   * @param reserved the paths reserved for a human, as
    *   {@link EvaluateAndMergeOptions.humanApprovalPaths}.
    * @param changedPaths the paths the PR changes, when the caller knows
    *   them better than the PR's current head does. Absent means they are
