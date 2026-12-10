@@ -132,8 +132,9 @@ export type MergeOutcome =
    * no-longer-mergeable) between the read and the merge attempt, or the
    * sweep did not read the checks of a PR nothing holds: it was listed at a
    * head other than the commit the converge step left on the branch, or
-   * that step did not complete and so may have left an outdated PR open.
-   * Retry next tick, not a failure.
+   * that step did not complete, or did not run because the repo was not due,
+   * and so may have left an outdated PR open. Retried next tick, or on a repo
+   * that was not due, when it is next converged. Not a failure.
    */
   | "awaiting-retry";
 

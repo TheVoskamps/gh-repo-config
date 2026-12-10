@@ -382,6 +382,41 @@ test("a PR the sweep failed to close or replace is left open, not merged", async
   }
 });
 
+test("an obsolete PR reopened on a repo stamped current is left open, and the next converge closes it", async () => {
+  for (const [draft, outcome] of [
+    [false, "awaiting-retry"],
+    [true, "awaiting-human"],
+  ]) {
+    const repo = fakeRepo();
+    await repo.tick("B");
+    await repo.tick("A");
+    assert.equal(repo.state.pr, null);
+    assert.equal(repo.stampedWith(), "A");
+
+    repo.state.pr = 1;
+    repo.state.draft = draft;
+    const before = { ...repo.state };
+    for (const dryRun of [true, false]) {
+      const label = JSON.stringify({ draft, dryRun });
+      const report = await repo.tick("A", { green: true, dryRun });
+      assert.equal(report.results[0].action, "skip-current", label);
+      assert.deepEqual(report.merged, [], label);
+      assert.deepEqual(
+        report.awaitingChecks.map((a) => [a.pr.number, a.outcome]),
+        [[1, outcome]],
+        label,
+      );
+      assert.deepEqual(report.failed, [], label);
+      assert.deepEqual(repo.state, before, label);
+      assert.deepEqual(repo.holds(), ["A", "C"], label);
+    }
+
+    await repo.tick("C", { green: true });
+    assert.equal(repo.state.pr, null);
+    assert.equal(repo.stampedWith(), "C");
+  }
+});
+
 test("a dry run reports an open PR it would update as awaiting its checks, and one it would not as merged", async () => {
   for (const [config, updated] of [
     ["D", true],
@@ -499,11 +534,29 @@ test("an updated PR's body lists the files it now changes, also after a failed b
     await repo.tick("B");
     assert.deepEqual(listedPaths(repo.state.body), [".github/workflows/auto-rebase-prs.yml"]);
     const report = await repo.tick("E", { fail });
-    assert.deepEqual(report.failed, fail ? [REPO] : []);
+    assert.deepEqual(report.failed, []);
     if (fail) await repo.tick("E");
     assert.equal(repo.state.pr, 1);
     assert.deepEqual(listedPaths(repo.state.body), [".github/dependabot.yml"], fail);
   }
+});
+
+test("a green PR whose description cannot be updated is merged, and the failed update reported", async () => {
+  const repo = fakeRepo();
+  await repo.tick("B");
+  repo.state.body = "edited by a maintainer";
+  const report = await repo.tick("B", { green: true, fail: "updatePullRequestBody" });
+  assert.deepEqual(report.failed, []);
+  assert.deepEqual(
+    report.merged.map((a) => a.pr.number),
+    [1],
+  );
+  assert.equal(
+    describeConvergeResult(report.convergeResults[0].result, false),
+    "PR #1 unchanged (u); description not updated — simulated updatePullRequestBody failure",
+  );
+  assert.deepEqual(repo.holds(), ["B"]);
+  assert.equal(repo.stampedWith(), "B");
 });
 
 test("an open PR's body explains the draft exactly while the sweeper workflow is held", async () => {

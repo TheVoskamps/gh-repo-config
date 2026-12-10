@@ -86,6 +86,12 @@ export interface ConvergeResult {
    */
   readonly pullRequest?: PullRequestResult;
   /**
+   * Why {@link pullRequest}'s description could not be updated. Absent when
+   * it was updated or needed no update. The PR's branch and draft state are
+   * this tick's either way, so the PR can still merge.
+   */
+  readonly bodyUpdateError?: string;
+  /**
    * Under `dryRun`, the open PR whose branch a real run would move to a new
    * commit, because its current head holds other files or is not based on
    * the default branch's current head. That head's checks say nothing about
@@ -362,11 +368,17 @@ async function attemptConverge(
       await client.markPullRequestReadyForReview(owner, repo, existingPr.number, existingPr.nodeId);
     }
     // Compared rather than tied to the branch moving: a policy change alters
-    // the body on an unchanged branch, and an update that failed after the
-    // branch moved is retried by the next tick. It comes after the hold, so
-    // its failure never leaves the anchor unheld.
+    // the body on an unchanged branch, and an update that failed is retried
+    // by the next converge that finds the PR open. It comes after the hold,
+    // so its failure never leaves the anchor unheld, and that failure is
+    // returned rather than thrown, since the files do not depend on it.
+    let bodyUpdateError: string | undefined;
     if (existingPr.body !== body) {
-      await client.updatePullRequestBody(owner, repo, existingPr.number, body);
+      try {
+        await client.updatePullRequestBody(owner, repo, existingPr.number, body);
+      } catch (err) {
+        bodyUpdateError = err instanceof Error ? err.message : String(err);
+      }
     }
     return {
       changed: changedPaths,
@@ -378,6 +390,7 @@ async function attemptConverge(
         unchanged,
         draft,
       },
+      ...(bodyUpdateError !== undefined ? { bodyUpdateError } : {}),
       noop: false,
     };
   }
