@@ -73,13 +73,15 @@ export interface ConvergeResult {
   /**
    * The PR that carries the changes, or `undefined` when nothing
    * differed (no branch, no PR). Under `dryRun`, present only when an open
-   * PR already carries them, so a real run would leave its branch alone.
+   * PR already carries them on the default branch's current head, so a real
+   * run would leave its branch alone.
    */
   readonly pullRequest?: PullRequestResult;
   /**
-   * Under `dryRun`, the open PR whose branch a real run would move to this
-   * tick's files. Its current head holds others, so that head's checks say
-   * nothing about what the real run would merge.
+   * Under `dryRun`, the open PR whose branch a real run would move to a new
+   * commit, because its current head holds other files or is not based on
+   * the default branch's current head. That head's checks say nothing about
+   * the commit the real run would merge.
    */
   readonly outdatedPullRequest?: { readonly number: number; readonly url: string };
   /** `true` when nothing differed, so there is no PR to wait on. */

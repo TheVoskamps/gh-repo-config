@@ -101,8 +101,8 @@ export type MergeOutcome =
   | "blocked"
   /**
    * No required check is red but at least one is still pending, or a dry
-   * run found that the real run would first move the PR's branch to other
-   * files, which restarts its checks.
+   * run found that the real run would first move the PR's branch to a new
+   * commit, which restarts its checks.
    */
   | "pending"
   /**

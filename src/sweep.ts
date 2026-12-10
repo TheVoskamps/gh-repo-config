@@ -312,7 +312,7 @@ export interface SweepReport {
    * (also retried next tick), the PR is on the converge branch of a repo
    * whose file convergence failed or never started (also retried next
    * tick), a dry run found that the real run would move the PR's branch to
-   * other files first, or the PR is held for
+   * a new commit first, or the PR is held for
    * a person (issue #92's `awaiting-human` — it changes a reserved path
    * or it is a draft; a human resolves that one, except where the
    * reservation is withdrawn and the converge pass releases its own
@@ -398,8 +398,8 @@ export function describeConvergeResult(result: ConvergeResult, dryRun: boolean):
 /**
  * The merge pass's outcome for a PR it must leave open without evaluating,
  * or `undefined` when the PR's listed head is one it may merge. Each case
- * is a head holding files this tick did not converge the repo to, whose
- * checks may well be green.
+ * is a head that is not known to be this tick's commit: its checks may be
+ * green while it holds files this tick did not converge the repo to.
  *
  * @param written the repo's file-convergence result, if it returned one.
  * @param convergeFailed whether the repo was due and its file convergence
