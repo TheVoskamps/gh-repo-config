@@ -19,7 +19,10 @@
  *   checks and holds off the merge pass for nothing. A branch whose PR was
  *   closed without merging is reset the same way, and a new PR opened on it.
  * - **Whole-file compare.** A file differs when its content differs OR
- *   (for a script) its content matches but its mode is not `100755`.
+ *   (for a script) its content matches but its mode is not `100755`. The
+ *   content compared and written is the desired content with every
+ *   `uses:` pin the target holds at a newer release kept at the target's
+ *   pin ({@link reconcilePins}), so the sweep never moves a pin backwards.
  * - **No diff → no branch, no PR.** An already-converged repo gets no
  *   commit, and an open PR left on the work branch is closed: it was
  *   rendered from an earlier config or release, and merging it would undo
@@ -55,6 +58,7 @@ import {
   type DesiredFilesOptions,
 } from "./files.js";
 import { readOrgCommunityFiles } from "./community.js";
+import { reconcilePins } from "./pin-reconcile.js";
 import type { RepoContext } from "./render.js";
 import {
   ContentsClient,
@@ -259,8 +263,11 @@ async function attemptConverge(
     }
     const existing = existingBlobs.get(file.path);
     const existingContent = existing ? await client.readBlob(owner, repo, existing.sha) : undefined;
-    if (fileDiffers(file, existing, existingContent)) {
-      changed.push(file);
+    // A pin the repo holds at a newer release than the payload stays, so a
+    // file that differs only in such pins is not written at all.
+    const reconciled = { ...file, content: reconcilePins(file.content, existingContent) };
+    if (fileDiffers(reconciled, existing, existingContent)) {
+      changed.push(reconciled);
     }
   }
 

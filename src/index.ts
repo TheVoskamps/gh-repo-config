@@ -150,6 +150,8 @@ export { ASSETS_DIR, readAssetText } from "./converge/assets.js";
 
 export { convergeRepoFiles, CONVERGE_BRANCH, type ConvergeResult } from "./converge/writer.js";
 
+export { reconcilePins } from "./converge/pin-reconcile.js";
+
 export {
   RepoSettingsClient,
   type RepoSettingsClientOptions,

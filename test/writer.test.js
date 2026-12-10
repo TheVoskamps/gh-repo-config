@@ -250,6 +250,52 @@ function convergedRoutes() {
   return readRoutes({ treeEntries, blobs });
 }
 
+test("a repo differing from the payload only in pins it holds newer is a no-op, with no branch write and no PR", async () => {
+  const pin = /uses: ([^\s@]+)@[0-9a-f]{40} # v\d+\.\d+\.\d+/g;
+  const treeEntries = {};
+  const blobs = {};
+  let repinned = 0;
+  for (const f of buildDesiredFiles(CTX, { communityFiles: ORG_COMMUNITY })) {
+    const sha = "sha-" + f.path;
+    treeEntries[f.path] = { sha, mode: f.executable ? FILE_MODE.executable : FILE_MODE.regular };
+    // Every pin of every workflow and of the composite action, a release
+    // ahead of the payload's.
+    const own = f.path.endsWith(".yml")
+      ? f.content.replace(pin, (_, action) => `uses: ${action}@${"f".repeat(40)} # v99.0.0`)
+      : f.content;
+    if (own !== f.content) repinned += 1;
+    blobs[sha] = own;
+  }
+  assert.ok(repinned > 1);
+  for (const dryRun of [false, true]) {
+    const fetch = fakeFetch([...readRoutes({ treeEntries, blobs }), ...writeRoutes()]);
+    const client = new ContentsClient({ token: "t", fetch });
+    assert.deepEqual(await convergeRepoFiles(client, OWNER, REPO, dryRun), {
+      changed: [],
+      noop: true,
+    });
+    assert.deepEqual(writes(fetch), []);
+  }
+});
+
+test("a repo pinning an action older than the payload gets the payload's pin", async () => {
+  const pin = /uses: ([^\s@]+)@[0-9a-f]{40} # v\d+\.\d+\.\d+/g;
+  const desired = buildDesiredFiles(CTX, { communityFiles: ORG_COMMUNITY });
+  const file = desired.find((f) => f.path === ".github/workflows/codeql.yml");
+  const treeEntries = { [file.path]: { sha: "own-codeql", mode: FILE_MODE.regular } };
+  const blobs = {
+    "own-codeql": file.content.replace(pin, (_, a) => `uses: ${a}@${"0".repeat(40)} # v0.0.1`),
+  };
+  const fetch = fakeFetch([...readRoutes({ treeEntries, blobs }), ...writeRoutes()]);
+  const client = new ContentsClient({ token: "t", fetch });
+  const result = await convergeRepoFiles(client, OWNER, REPO, false);
+  assert.ok(result.changed.includes(file.path));
+  const written = fetch.calls
+    .filter((c) => c.method === "POST" && c.url.endsWith("/git/blobs"))
+    .map((c) => Buffer.from(c.body.content, "base64").toString("utf8"));
+  assert.ok(written.includes(file.content));
+});
+
 test("no diff closes the PR an earlier tick left open, and a dry run only reports it", async () => {
   for (const dryRun of [false, true]) {
     const fetch = fakeFetch([...convergedRoutes(), ...writeRoutes({ openPr: [OPEN_PR_7] })]);
