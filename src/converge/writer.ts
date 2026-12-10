@@ -471,9 +471,10 @@ async function attemptConverge(
     if (holdForHuman && !existingPr.draft) {
       await client.convertPullRequestToDraft(owner, repo, existingPr.number, existingPr.nodeId);
     }
-    // The hold is lifted only here, once the branch holds this tick's tree
-    // — by the reset above, or because it already did — because under
-    // `off` that tree is what drops the anchor from the branch.
+    // The hold is lifted only here, once the branch holds this tick's
+    // converger commit — by the reset above, or because it already did —
+    // because under `off` that commit's tree is what drops the anchor from
+    // the branch.
     if (releaseHold) {
       await client.markPullRequestReadyForReview(owner, repo, existingPr.number, existingPr.nodeId);
     }
