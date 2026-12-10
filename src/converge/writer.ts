@@ -42,9 +42,9 @@
  *   the sweeper repo under `sweeper-update-policy: manual`, a PR that
  *   changes the org's trust-anchor workflow is opened as a draft, and an
  *   already-open non-draft PR is converted to one on any tick whose
- *   changed paths include that workflow, or that leaves on the branch
- *   another author's commit changing it, whether or not the tick lands a
- *   commit on its branch. Draft state is the hold itself: nothing merges a draft
+ *   changed paths include that workflow, or that leaves a branch head
+ *   differing from the default branch at it, whether or not the tick lands
+ *   a commit on its branch. Draft state is the hold itself: nothing merges a draft
  *   PR, so the reservation does not rest on a ruleset that a first-tick
  *   sweeper repo does not have yet, nor on any workflow's cooperation.
  *   The hold is re-asserted on every tick with a diff, so marking such
@@ -343,12 +343,13 @@ async function attemptConverge(
   }
 
   // The paths the branch's head changes decide the hold: this tick's changed
-  // paths, and those of each commit another author has on top of the
-  // converger's. This tick's are diffed against the DEFAULT branch, so the
-  // anchor is in every tick's changed set for as long as the PR is unmerged,
-  // and the hold is therefore re-asserted each tick, an unchanged branch
-  // included: a maintainer who marks the held PR ready and then waits has it
-  // drafted again on the next one. Landing it means marking it ready and
+  // paths, and every path at which the head the tick leaves on the branch, or
+  // that a dry run predicts, differs from the default branch's head, however
+  // another author's commit put it there, a merge included. This tick's are
+  // diffed against the DEFAULT branch, so the anchor is in every tick's
+  // changed set for as long as the PR is unmerged, and the hold is therefore
+  // re-asserted each tick, an unchanged branch included: a maintainer who
+  // marks the held PR ready and then waits has it drafted again on the next one. Landing it means marking it ready and
   // merging it in one sitting. The failure direction is deliberate — more
   // holding, never an unattended merge.
   const reserved = sweeperHumanApprovalPaths(owner, repo, options);
@@ -364,17 +365,28 @@ async function attemptConverge(
 
   const convergerLogin = `${options.appSlug}[bot]`;
   const isConvergers = (commit: BranchCommit): boolean => commit.authorLogin === convergerLogin;
-  // Whether a commit of another author's among `commits` changes a reserved
-  // path. Its trees are read only on a repo that reserves any.
-  const othersTouchReserved = async (commits: readonly BranchCommit[]): Promise<boolean> =>
+  // Whether a branch head left as it stands, on top of `commits`, differs
+  // from the default branch's head at a reserved path. Its tree is read only
+  // on a repo that reserves any, and only when another author's commit is
+  // among `commits`: the converger's commit alone differs only at this
+  // tick's changed paths.
+  const headTouchesReserved = async (
+    headSha: string,
+    commits: readonly BranchCommit[],
+  ): Promise<boolean> =>
     reserved.length > 0 &&
-    touchesReserved(
-      await pathsChangedBy(
-        client,
-        owner,
-        repo,
-        commits.filter((c) => !isConvergers(c)),
-      ),
+    !commits.every(isConvergers) &&
+    touchesReserved(pathsBetween(existingTree, await client.readTree(owner, repo, headSha)));
+  // The replay of the other authors' among `commits` onto a new converger commit.
+  const planFor = (commits: readonly BranchCommit[]): Promise<ReplayPlan> =>
+    planReplay(
+      client,
+      owner,
+      repo,
+      existingTree,
+      changed,
+      commits.filter((c) => !isConvergers(c)),
+      new Set(commits.map((c) => c.sha)),
     );
 
   if (treeSha === undefined) {
@@ -392,12 +404,14 @@ async function attemptConverge(
       (await branchHoldsTree(branchCommits, baseSha, isConvergers, (commit) =>
         commitHoldsFiles(client, owner, repo, commit.sha, existingTree, changed),
       ));
-    // A real run replays these commits onto its own when the branch moves.
-    // One that would no longer apply is counted all the same: the failure
-    // direction is more holding.
-    const draft = draftFor(
-      touchesReserved(changedPaths) || (await othersTouchReserved(branchCommits)),
-    );
+    // The head a real run would leave: the branch as it stands, or a new
+    // converger commit with the commits that would apply replayed on it.
+    const othersHold =
+      reserved.length > 0 &&
+      (held
+        ? await headTouchesReserved(branchHead, branchCommits)
+        : touchesReserved((await planFor(branchCommits)).pathsOffBase));
+    const draft = draftFor(touchesReserved(changedPaths) || othersHold);
     return branchHead === undefined || !held
       ? { changed: changedPaths, noop: false, outdatedPullRequest: { number, url, draft } }
       : {
@@ -431,7 +445,7 @@ async function attemptConverge(
   let othersHold: boolean;
   if (unchanged && branchHead !== undefined) {
     headSha = branchHead;
-    othersHold = await othersTouchReserved(branchCommits);
+    othersHold = await headTouchesReserved(branchHead, branchCommits);
   } else {
     const convergerSha = await client.createCommit(
       owner,
@@ -440,16 +454,10 @@ async function attemptConverge(
       treeSha,
       baseSha,
     );
-    let replayedPaths: readonly string[];
-    ({ headSha, droppedCommits, replayedPaths } = await replayCommits(
-      client,
-      owner,
-      repo,
-      convergerSha,
-      branchCommits.filter((c) => !isConvergers(c)),
-      new Set(branchCommits.map((c) => c.sha)),
-    ));
-    othersHold = touchesReserved(replayedPaths);
+    const plan = await planFor(branchCommits);
+    headSha = await replayCommits(client, owner, repo, convergerSha, plan);
+    droppedCommits = plan.droppedCommits;
+    othersHold = touchesReserved(plan.pathsOffBase);
     await client.setBranchRef(owner, repo, CONVERGE_BRANCH, headSha, branchHead !== undefined);
   }
   const dropped = droppedCommits.length > 0 ? { droppedCommits } : {};
@@ -582,68 +590,68 @@ function pathsBetween(
   );
 }
 
-/**
- * The paths any of `commits` changes against its first parent, a merge
- * commit's included. A commit with no parent changes every path it holds.
- */
-async function pathsChangedBy(
-  client: ContentsClient,
-  owner: string,
-  repo: string,
-  commits: readonly BranchCommit[],
-): Promise<string[]> {
-  const paths = new Set<string>();
-  for (const commit of commits) {
-    const before =
-      commit.parentShas.length === 0
-        ? new Map<string, ExistingEntry>()
-        : await client.readTree(owner, repo, commit.parentShas[0]);
-    for (const path of pathsBetween(before, await client.readTree(owner, repo, commit.sha))) {
-      paths.add(path);
-    }
-  }
-  return [...paths];
+/** How {@link planReplay} would replay other authors' commits onto a converger commit. */
+interface ReplayPlan {
+  /** The commits that apply, oldest first, each with the tree entries it lays down. */
+  readonly steps: readonly {
+    readonly commit: BranchCommit;
+    readonly entries: readonly { path: string; mode: string; sha: string | null }[];
+  }[];
+  /** The commits that do not apply and are named as dropped, oldest first. */
+  readonly droppedCommits: readonly string[];
+  /** The paths the replayed commits leave differing from the default branch head's tree. */
+  readonly pathsOffBase: readonly string[];
 }
 
 /**
- * Replay `commits` onto `ontoSha` in order, each as a new commit with the
- * original's author and message, and return the branch's new head (the last
- * commit replayed, or `ontoSha` when none was) and the paths the replayed
- * commits change.
+ * Plan the replay of `commits` onto the converger commit that lays
+ * `changed` over `baseTree`, in order, without writing anything, so a dry
+ * run predicts the very head a real run builds.
  *
  * A non-merge commit is replayed by laying the files it changed over the
  * tree it lands on, and applies only when each of those files holds there
- * exactly what it held in the commit's parent. A merge commit is never
- * replayed: one whose merged parents are all reachable from the default
- * branch's head is dropped silently, since the new base holds what it
- * merged. Every other commit that does not apply is dropped and named in
- * `droppedCommits`, and the commits after it are still replayed.
+ * exactly what it held in the commit's parent. A converger file is compared
+ * by content and mode, since a dry run has no blob SHA for it. A merge
+ * commit is never replayed: one whose merged parents are all reachable from
+ * the default branch's head is dropped silently, since the new base holds
+ * what it merged. Every other commit that does not apply is dropped and
+ * named in `droppedCommits`, and the commits after it are still replayed.
  *
+ * @param baseTree the default branch head's tree.
  * @param branchShas every commit on the branch that the default branch's
  *   head lacks. A parent of a branch commit that is not among them is
  *   reachable from that head.
  */
-async function replayCommits(
+async function planReplay(
   client: ContentsClient,
   owner: string,
   repo: string,
-  ontoSha: string,
+  baseTree: ReadonlyMap<string, ExistingEntry>,
+  changed: readonly DesiredFile[],
   commits: readonly BranchCommit[],
   branchShas: ReadonlySet<string>,
-): Promise<{ headSha: string; droppedCommits: string[]; replayedPaths: string[] }> {
-  let headSha = ontoSha;
+): Promise<ReplayPlan> {
+  const steps: ReplayPlan["steps"][number][] = [];
   const droppedCommits: string[] = [];
-  const replayedPaths = new Set<string>();
-  if (commits.length === 0) {
-    return { headSha, droppedCommits, replayedPaths: [] };
-  }
+  const landing = new Map(baseTree);
+  // The converger's files no replayed commit has overwritten yet.
+  const pending = new Map(changed.map((f) => [f.path, f]));
   const trees = new Map<string, Map<string, ExistingEntry>>();
   const treeOf = async (sha: string): Promise<Map<string, ExistingEntry>> => {
     const tree = trees.get(sha) ?? (await client.readTree(owner, repo, sha));
     trees.set(sha, tree);
     return tree;
   };
-  const landing = new Map(await client.readTree(owner, repo, ontoSha));
+  const landsOn = async (path: string, entry: ExistingEntry | undefined): Promise<boolean> => {
+    const file = pending.get(path);
+    if (file === undefined) {
+      return sameEntry(landing.get(path), entry);
+    }
+    return (
+      entry?.mode === fileMode(file) &&
+      (await client.readBlob(owner, repo, entry.sha)) === file.content
+    );
+  };
   for (const commit of commits) {
     if (commit.parentShas.length > 1) {
       if (commit.parentShas.slice(1).some((sha) => branchShas.has(sha))) {
@@ -657,16 +665,53 @@ async function replayCommits(
         : await treeOf(commit.parentShas[0]);
     const after = await treeOf(commit.sha);
     const paths = pathsBetween(before, after);
-    if (paths.some((path) => !sameEntry(landing.get(path), before.get(path)))) {
+    let applies = true;
+    for (const path of paths) {
+      if (!(await landsOn(path, before.get(path)))) {
+        applies = false;
+        break;
+      }
+    }
+    if (!applies) {
       droppedCommits.push(commit.sha);
       continue;
     }
-    const entries = paths.map((path) => {
-      const entry = after.get(path);
-      return entry
-        ? { path, mode: entry.mode, sha: entry.sha }
-        : { path, mode: before.get(path)?.mode ?? FILE_MODE.regular, sha: null };
+    steps.push({
+      commit,
+      entries: paths.map((path) => {
+        const entry = after.get(path);
+        return entry
+          ? { path, mode: entry.mode, sha: entry.sha }
+          : { path, mode: before.get(path)?.mode ?? FILE_MODE.regular, sha: null };
+      }),
     });
+    for (const path of paths) {
+      pending.delete(path);
+      const entry = after.get(path);
+      if (entry) {
+        landing.set(path, entry);
+      } else {
+        landing.delete(path);
+      }
+    }
+  }
+  return { steps, droppedCommits, pathsOffBase: pathsBetween(baseTree, landing) };
+}
+
+/**
+ * Write `plan`'s commits onto `ontoSha`, each as a new commit with the
+ * original's author and message, and return the branch's new head: the
+ * last commit written, or `ontoSha` when the plan has none.
+ */
+async function replayCommits(
+  client: ContentsClient,
+  owner: string,
+  repo: string,
+  ontoSha: string,
+  plan: ReplayPlan,
+): Promise<string> {
+  let headSha = ontoSha;
+  for (const { commit, entries } of plan.steps) {
     const treeSha = await client.createTree(owner, repo, headSha, entries);
     headSha = await client.createCommit(
       owner,
@@ -676,17 +721,8 @@ async function replayCommits(
       headSha,
       commit.author,
     );
-    for (const path of paths) {
-      replayedPaths.add(path);
-      const entry = after.get(path);
-      if (entry) {
-        landing.set(path, entry);
-      } else {
-        landing.delete(path);
-      }
-    }
   }
-  return { headSha, droppedCommits, replayedPaths: [...replayedPaths] };
+  return headSha;
 }
 
 /**

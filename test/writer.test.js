@@ -1549,6 +1549,16 @@ function gitRepo() {
       state.branch = commit(tree, [state.branch, other], `Merge ${other}`, authorOf(login));
       return state.branch;
     },
+    /** A merge of the work branch into `first`, resolved to the branch's tree with `files`. */
+    mergeInto(login, first, files) {
+      state.branch = commit(
+        withFiles(state.branch, files),
+        [first, state.branch],
+        "Merge the work branch",
+        authorOf(login),
+      );
+      return state.branch;
+    },
     /** A commit of `files` on the default branch, or with `aside` off it. */
     advanceMain(files, { aside = false } = {}) {
       const sha = commit(withFiles(state.main, files), [state.main], "Main work", authorOf("dev"));
@@ -1733,4 +1743,110 @@ test("another author's commit changing the trust anchor drafts the sweeper-repo 
     "setBranchRef",
     "convertPullRequestToDraft",
   ]);
+});
+
+/**
+ * A sweeper repo whose default branch holds the anchor as rendered and then
+ * at a newer `actions/checkout` pin, which the converger keeps, with an open
+ * PR for EDITED that leaves the anchor alone. Returns the repo, the options,
+ * and the default branch's commit from before the pin moved.
+ */
+async function sweeperRepoWithNewerAnchorPin() {
+  const repo = gitRepo();
+  await repo.converge(SWEEPER_OPTIONS);
+  repo.state.main = repo.state.branch;
+  repo.state.pr = undefined;
+  const older = repo.state.main;
+  const rendered = repo.fileAt(older, SWEEPER_WORKFLOW_PATH);
+  const newer = rendered.replace(
+    /actions\/checkout@[0-9a-f]{40} # v\d+\.\d+\.\d+/,
+    `actions/checkout@${"a".repeat(40)} # v99.0.0`,
+  );
+  assert.notEqual(newer, rendered);
+  repo.advanceMain({ [SWEEPER_WORKFLOW_PATH]: newer });
+  const options = { ...SWEEPER_OPTIONS, ...EDITED };
+  const opened = await repo.converge(options);
+  assert.deepEqual(opened.changed, [AUTO_REBASE_PATH]);
+  assert.equal(opened.pullRequest.draft, false);
+  return { repo, options, older, rendered };
+}
+
+test("a merge on an unchanged sweeper-repo branch that keeps an older trust anchor drafts the PR, as a dry run reports (issue #92)", async () => {
+  const { repo, options, older, rendered } = await sweeperRepoWithNewerAnchorPin();
+  // The merge's first parent holds the anchor it keeps, so against that
+  // parent it changes nothing; against the default branch it moves the
+  // anchor back.
+  repo.mergeInto("alice", older, { [SWEEPER_WORKFLOW_PATH]: rendered });
+
+  const dry = await repo.converge(options, true);
+  assert.equal(dry.pullRequest.unchanged, true);
+  assert.equal(dry.pullRequest.draft, true);
+  repo.calls.length = 0;
+  const real = await repo.converge(options);
+  assert.equal(real.pullRequest.unchanged, true);
+  assert.equal(real.pullRequest.draft, true);
+  assert.deepEqual(repo.calls, ["convertPullRequestToDraft"]);
+});
+
+test("a dry run reports a sweeper-repo PR ready when the anchor commit a real run would drop is the only hold (issue #92)", async () => {
+  const repo = gitRepo();
+  await repo.converge(SWEEPER_OPTIONS);
+  repo.state.main = repo.state.branch;
+  repo.state.pr = undefined;
+  const rendered = repo.fileAt(repo.state.main, SWEEPER_WORKFLOW_PATH);
+  const options = { ...SWEEPER_OPTIONS, ...EDITED };
+  await repo.converge(options);
+  const clash = repo.push("alice", "Edit the sweeper", { [SWEEPER_WORKFLOW_PATH]: "mine\n" });
+  // The default branch moves the anchor to a newer pin the converger keeps,
+  // so alice's edit no longer applies and the new branch leaves the anchor
+  // as the default branch has it.
+  repo.advanceMain({
+    [SWEEPER_WORKFLOW_PATH]: rendered.replace(
+      /actions\/checkout@[0-9a-f]{40} # v\d+\.\d+\.\d+/,
+      `actions/checkout@${"a".repeat(40)} # v99.0.0`,
+    ),
+  });
+
+  const dry = await repo.converge(options, true);
+  assert.deepEqual(dry.changed, [AUTO_REBASE_PATH]);
+  assert.equal(dry.outdatedPullRequest.draft, false);
+  repo.calls.length = 0;
+  const real = await repo.converge(options);
+  assert.deepEqual(real.droppedCommits, [clash]);
+  assert.equal(real.pullRequest.draft, false);
+  assert.deepEqual(repo.calls, ["createCommit", "setBranchRef"]);
+});
+
+test("a merge carrying an older trust anchor is not replayed, so a rebuilt sweeper-repo branch is not held for it, as a dry run reports (issue #92)", async () => {
+  const { repo, options, older, rendered } = await sweeperRepoWithNewerAnchorPin();
+  repo.mergeInto("alice", older, { [SWEEPER_WORKFLOW_PATH]: rendered });
+  repo.advanceMain({ "README.md": "hello again\n" });
+
+  const dry = await repo.converge(options, true);
+  assert.equal(dry.outdatedPullRequest.draft, false);
+  const real = await repo.converge(options);
+  assert.equal(real.pullRequest.updated, true);
+  assert.equal(real.pullRequest.draft, false);
+  assert.notEqual(repo.fileAt(repo.state.branch, SWEEPER_WORKFLOW_PATH), rendered);
+});
+
+test("another author's commit on the converger's own changed file is replayed by a real run and predicted by a dry run", async () => {
+  const repo = gitRepo();
+  await repo.converge(SWEEPER_OPTIONS);
+  repo.state.main = repo.state.branch;
+  repo.state.pr = undefined;
+  const options = { ...SWEEPER_OPTIONS, ...EDITED };
+  await repo.converge(options);
+  // bob's commit changes a file the converger's own commit writes, so it
+  // applies only when the dry run compares that file by content.
+  repo.push("alice", "Edit the sweeper", { [SWEEPER_WORKFLOW_PATH]: "mine\n" });
+  repo.push("bob", "Edit auto-rebase", { [AUTO_REBASE_PATH]: "bob\n" });
+  repo.advanceMain({ "README.md": "hello again\n" });
+
+  const dry = await repo.converge(options, true);
+  assert.equal(dry.outdatedPullRequest.draft, true);
+  const real = await repo.converge(options);
+  assert.equal(real.droppedCommits, undefined);
+  assert.equal(real.pullRequest.draft, true);
+  assert.equal(repo.fileAt(repo.state.branch, AUTO_REBASE_PATH), "bob\n");
 });
