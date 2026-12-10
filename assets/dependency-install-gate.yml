@@ -209,11 +209,10 @@ jobs:
 
       # Runs BEFORE the toolchain setup steps because they are gated on
       # its outputs. `--present` itself needs no toolchain beyond what
-      # the runner image already ships (it is `git ls-files` discovery
-      # plus stdlib python3 for pyproject parsing) — the same
-      # arrangement the `detect` job this step replaces relied on. The
-      # root package.json read runs on the runner image's own Node, and
-      # parses with Node's JSON.parse, as pnpm/action-setup does.
+      # the runner image already ships: it is `git ls-files` discovery
+      # plus stdlib python3 for pyproject parsing. The root package.json
+      # read runs on the runner image's own Node, and parses with Node's
+      # JSON.parse, as pnpm/action-setup does.
       - name: Detect present package managers
         id: detect
         run: |
