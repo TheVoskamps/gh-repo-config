@@ -64,6 +64,7 @@ import {
   renderAutoRebaseSchedule,
   renderDependabotYml,
   renderPrAutomationTemplate,
+  renderSweepSchedule,
   renderTemplate,
   type OrgRenderOptions,
   type RepoContext,
@@ -158,7 +159,9 @@ const RENDERED_PR_AUTOMATION_WORKFLOWS: readonly string[] = [
  * plain three-token {@link renderTemplate} path even though it carries
  * no placeholder today: a zero-placeholder template renders
  * byte-identical and trivially passes the unresolved-token assertion,
- * so adding a per-repo value later needs no plumbing change.
+ * so adding a per-repo value later needs no plumbing change. Its
+ * `schedule:` block is the one part an org replaces, through
+ * {@link OrgRenderOptions.sweepSchedule}.
  */
 const SWEEPER_WORKFLOW_ASSET = "sweeper-sweep.yml";
 
@@ -273,12 +276,12 @@ export const COMMUNITY_FILE_PATHS: readonly string[] = COMMUNITY_FILES.map((f) =
 export type CommunityFileContent = Readonly<Record<string, string>>;
 
 /**
- * Everything {@link buildDesiredFiles} takes besides the per-repo
- * context: the per-org render inputs ({@link OrgRenderOptions}, each
- * with a baked default) plus the community-file content, which has NO
- * baked default — its source is the target org's `.github` repo, read
- * at sweep time (`community.ts`), and an absent or empty map simply
- * seeds nothing.
+ * Which repo is the org's sweeper, and the org's policy for updating the
+ * sweeper workflow there. Separate from {@link DesiredFilesOptions}
+ * because {@link sweeperHumanApprovalPaths} and
+ * {@link sweeperPolicyReleasesHold} decide the hold on a converger PR
+ * without the render inputs or the community-file content. Pass them the
+ * values {@link buildDesiredFiles} gets, so the hold matches the payload.
  */
 export interface SweeperOptions {
   /**
@@ -301,6 +304,14 @@ export interface SweeperOptions {
   readonly sweeperUpdatePolicy?: SweeperUpdatePolicy;
 }
 
+/**
+ * Everything {@link buildDesiredFiles} takes besides the per-repo
+ * context: the per-org render inputs ({@link OrgRenderOptions}, each
+ * with a baked default), the sweeper inputs ({@link SweeperOptions}),
+ * and the community-file content, which has NO baked default — its
+ * source is the target org's `.github` repo, read at sweep time
+ * (`community.ts`), and an absent or empty map simply seeds nothing.
+ */
 export interface DesiredFilesOptions extends OrgRenderOptions, SweeperOptions {
   /**
    * The org's community-file content by path (issue #90). Only the
@@ -391,8 +402,7 @@ export function sweeperHumanApprovalPaths(
  * whether a fresh commit reset it there or it already held it, so
  * marking a PR ready before then would offer an unattended merge exactly
  * the anchor the org just switched off. A tick with no diff against the
- * default branch builds no such tree, and therefore leaves the draft
- * standing.
+ * default branch builds no such tree, and closes the PR instead.
  *
  * The consequence a human must know: on the sweeper repo under `auto`
  * or `off`, hand-drafting a converger PR does not hold it — the next
@@ -492,13 +502,22 @@ export function buildDesiredFiles(
   }
 
   // The sweeper workflow (issue #92): a payload for the org's sweeper
-  // repo only, and only when the policy is `manual` or `auto`.
+  // repo only, and only when the policy is `manual` or `auto`. It takes
+  // the org's own schedule entries, when it sets any, held out of the
+  // token pass as auto-rebase-prs.yml's are.
   if (shipsSweeperWorkflow(ctx, options)) {
-    const rendered = renderTemplate(readAssetText(SWEEPER_WORKFLOW_ASSET), ctx);
-    assertNoUnresolvedTokens(rendered, SWEEPER_WORKFLOW_PATH);
+    const render = (text: string): string => {
+      const rendered = renderTemplate(text, ctx);
+      assertNoUnresolvedTokens(rendered, SWEEPER_WORKFLOW_PATH);
+      return rendered;
+    };
+    const template = readAssetText(SWEEPER_WORKFLOW_ASSET);
     files.push({
       path: SWEEPER_WORKFLOW_PATH,
-      content: rendered,
+      content:
+        options.sweepSchedule !== undefined
+          ? renderSweepSchedule(template, options.sweepSchedule, render)
+          : render(template),
       executable: false,
     });
   }

@@ -51,19 +51,48 @@ for one.
 
 ### Each org sweeps itself from its own private repo
 
-The scheduled sweep runs in the org's own private sweeper repo, as a
-GitHub App the org registers and installs itself, with secrets the org
-holds. Every credential and all authority over the org stay in the
-org; what this repo ships is code, verified at the point of use. The
-sweep is the one trigger: a newly created repo is an unstamped repo the
-next tick picks up, so no on-create path exists beside it.
+The sweep runs in the org's own private sweeper repo, as a GitHub App
+the org registers and installs itself, with secrets the org holds.
+Every credential and all authority over the org stay in the org; what
+this repo ships is code, verified at the point of use. A run starts on
+a schedule, on a manual dispatch, and on a push to the sweeper repo's
+default branch that changes the org's `gh-repo-config.json`, so a
+merged config change is acted on without waiting for the schedule. The
+sweep is the one path to a repo: a newly created repo is an unstamped
+repo the next run picks up, so no on-create path exists beside it.
 
 ### Every change reaches a repo as a pull request
 
 The converger never pushes to a default branch. It commits onto one
 fixed work branch per repo and opens or updates one pull request, which
 is the same path on a repo's first convergence and on every later one,
-since a protected default branch admits nothing else.
+since a protected default branch admits nothing else. A converge that
+finds the default branch already holding every rendered file closes the
+pull request an earlier run left open: it was rendered from an earlier
+config or release, and merging it would undo the state that run found
+converged.
+
+A converge that finds its pull request open, and still has files to
+change, replaces a description that is not the one it renders, a hand
+edit included. The description it renders lists the files the pull
+request changes, and explains the draft hold exactly while the pull
+request changes the sweeper repo's own sweep workflow under
+`sweeper-update-policy: manual`, the hold the sweep itself places. For a
+pull request a maintainer converted to a draft by hand it explains
+nothing.
+
+The description is not what a converge delivers, so an update of it that
+fails does not fail the repo. The sweep names the error after the pull
+request, on the repo's log line and in its closing summary, the pull
+request still merges on its checks with the description it had, and the
+next converge that finds it open tries the update again.
+
+A pull request can merge or be closed while the sweep is comparing a
+repo's files with it, which leaves that comparison out of date, so the
+converge starts over on the default branch as it then stands. After a
+few attempts that each end that way the sweep fails the repo, naming the
+pull request, and leaves it unstamped for the next run, so no sweep
+stays on one repo without end.
 
 ### Converger pull requests merge unattended
 
@@ -73,15 +102,56 @@ would add toil, not scrutiny. The required checks on each converger
 pull request are what still bind: a red check leaves the pull request
 open, which is the escalation to a human.
 
-### The applied version is an org custom property
+On a repo stamped current, the sweep does not merge a pull request on
+the work branch, whatever its checks say. No converge runs there, so the
+sweep leaves that pull request open until the repo is next converged,
+when the converge closes it or brings it to that run's files. The stamp
+says the default branch already holds the current files, so such a
+pull request, an obsolete one someone reopened for instance, could only
+replace them, and the stamp would keep every later sweep from noticing.
 
-Each converged repo is stamped with the converger version that was
-applied, in the org custom property `gh-repo-config-version`, and the
-sweep skips every repo stamped at or past the running version. A custom
-property is queryable across the org in one paginated call and
+That hold is the sweep's alone. The `auto-enable-automerge` workflow
+each managed repo carries enables GitHub's native auto-merge on a pull
+request when it is reopened, unless it is a draft or carries the
+`do-not-merge` label, and native auto-merge merges it once the rules on
+the default branch are met. Under `protect-main` those include an
+approving review and a code-owner review, so green checks alone do not
+merge it: approving a reopened obsolete pull request is what lets it
+replace the current files.
+
+### The applied version and config are an org custom property
+
+Each converged repo is stamped, in the org custom property
+`gh-repo-config-version`, with the converger version that was applied
+and a hash of the org's `gh-repo-config.json` as that run read it:
+`<version>+cfg.<hash>`, the hash being the first 8 hex digits of the
+SHA-256 of the file's bytes. A sweep that runs with no config file
+stamps the bare version. The sweep skips a repo whose stamp is at or
+past the running version and, where there is a config file, carries its
+current hash, so a new release
+and a config edit each make every managed repo due, and an org's config
+change needs no converger release to take effect.
+
+The hash sits in semver build metadata, which the version comparison
+ignores, so a release that knows nothing of the hash still reads the
+stamp's version. A differing hash converges a repo stamped by a newer
+release too: the config edit that moves `version-pin` back to an older
+release has to reach every managed repo when that release runs.
+
+The sweep clears a due repo's stamp before the converge's first write
+and writes the new one only once that converge has finished, so a repo
+carries a stamp only for a converge that completed. An unset stamp
+therefore means a repo never converged or one whose converge is
+unfinished, such as one whose pull request is still open. Left in place,
+the old stamp would match again once a config edit is reverted, and the
+sweep would skip a repo holding some of the reverted config's files. A
+repo whose stamp cannot be cleared is failed and not converged in that
+run, and a dry run clears no stamp.
+
+A custom property is queryable across the org in one paginated call and
 survives churn in the repo's own tree, which a per-repo file is not and
-does not. There is one stamp per release, not one per concern, since
-every concern ships from the same release.
+does not. There is one stamp per repo, not one per concern, since every
+concern ships from the same release and reads the same config file.
 
 ### A failed concern does not stop the others
 
@@ -95,7 +165,8 @@ The exception is a private repo whose
 422 on enabling Code Security, or a 403 on the default-setup read once
 Code Security is on, fails the repo rather than being skipped. The
 operator asked for a state the sweep could not reach, and a stamp would
-hide that until the next release. When the same pass turned Code
+hide that until the next release or config edit. When the same pass
+turned Code
 Security on, the sweep re-reads that 403 a few times, seconds apart,
 before failing the repo, so a single 403 on the read that follows its
 own enable does not cost the repo a tick.
@@ -133,8 +204,8 @@ Where the property is not defined on the org, or is defined with no
 `default_value`, every private repo with no value of its own gets
 `leave-as-is`, so nothing is billed on a guess. Those repos are left
 unstamped and the sweep exits non-zero naming the property and the org,
-so the tick after the property is provisioned converges them instead of
-the next release.
+so the tick after the property is provisioned converges them, where a
+stamped repo would wait for the next release or config edit.
 
 ### `protect-main` is a repo-level ruleset
 
@@ -180,9 +251,9 @@ sweep already started a deletion from, another round would make no
 progress: the sweep stops deleting there, reports the category, and
 leaves the repo unstamped without failing it, so the next tick tries
 again. The sweep's closing summary counts those repos and names each
-one: where GitHub keeps listing that analysis, the repo stays at its
-old version tick after tick, and a run that exits zero would otherwise
-read as clean.
+one: where GitHub keeps listing that analysis, the repo stays unstamped
+tick after tick, and a run that exits zero would otherwise read as
+clean.
 
 ### Community files are the org's own, seeded once
 

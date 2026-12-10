@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { decideRepo, decideRepoFromRaw } from "../dist/index.js";
+import { decideRepo, decideRepoFromRaw, formatStamp } from "../dist/index.js";
 
 // Fixture "current version" the decision is taken against, 9.9.9 by
 // the same convention test/sweep.test.js's V follows: never equal to
@@ -60,4 +60,45 @@ test("a repo still carrying the retired 'process' token follows the default", ()
 test("decideRepoFromRaw normalizes a garbage default to opt-out", () => {
   const d = decideRepoFromRaw({ mode: undefined, version: undefined }, "garbage", V);
   assert.equal(d.action, "skip-unmanaged");
+});
+
+const HASH = "0123abcd";
+
+test("formatStamp appends the config hash as build metadata, and is the bare version without one", () => {
+  assert.equal(formatStamp(V, HASH), "9.9.9+cfg.0123abcd");
+  assert.equal(formatStamp(V), "9.9.9");
+});
+
+test("a current version converges unless the stamp carries the current config hash", () => {
+  const action = (version) => decideRepo({ mode: "opt-in", version }, "opt-out", V, HASH).action;
+  assert.equal(action(formatStamp(V, HASH)), "skip-current");
+  assert.equal(action(formatStamp(V, "ffffffff")), "converge");
+  assert.equal(action(V), "converge", "a stamp with no hash differs from any hash");
+  assert.equal(action(`${V}+cfg.${HASH}0`), "converge", "a malformed hash is no match");
+  // A newer converger's stamp follows the same rule.
+  assert.equal(action(formatStamp("10.0.0", HASH)), "skip-current");
+  assert.equal(action(formatStamp("10.0.0", "ffffffff")), "converge");
+});
+
+test("a matching config hash does not hide a behind version", () => {
+  const d = decideRepo({ mode: "opt-in", version: formatStamp("0.1.0", HASH) }, "opt-out", V, HASH);
+  assert.equal(d.action, "converge");
+});
+
+test("with no config file the version alone decides, whatever hash the stamp carries", () => {
+  const action = (version) => decideRepo({ mode: "opt-in", version }, "opt-out", V).action;
+  assert.equal(action(formatStamp(V, HASH)), "skip-current");
+  assert.equal(action(formatStamp("0.1.0", HASH)), "converge");
+});
+
+test("a differing config hash leaves an unmanaged repo alone", () => {
+  const d = decideRepo({ mode: "opt-out", version: V }, "opt-in", V, HASH);
+  assert.equal(d.action, "skip-unmanaged");
+});
+
+test("decideRepoFromRaw passes the config hash through", () => {
+  const action = (hash) =>
+    decideRepoFromRaw({ mode: "opt-in", version: formatStamp(V, HASH) }, "opt-out", V, hash).action;
+  assert.equal(action(HASH), "skip-current");
+  assert.equal(action("ffffffff"), "converge");
 });

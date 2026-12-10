@@ -18,7 +18,7 @@
  * REST surface used:
  * - Repo metadata (default branch): `GET /repos/{o}/{r}`.
  * - Branch head SHA: `GET /repos/{o}/{r}/git/ref/heads/{branch}`.
- * - Recursive tree read (existing path → blob sha + mode):
+ * - Recursive tree read (existing path → blob or gitlink sha + mode):
  *   `GET /repos/{o}/{r}/git/trees/{sha}?recursive=1`.
  * - Blob content read (compare existing vs desired):
  *   `GET /repos/{o}/{r}/git/blobs/{sha}`.
@@ -29,6 +29,7 @@
  * - Create / update the work-branch ref:
  *   `POST /repos/{o}/{r}/git/refs`, `PATCH /repos/{o}/{r}/git/refs/{ref}`.
  * - List / create PRs: `GET|POST /repos/{o}/{r}/pulls`.
+ * - Close a PR, or replace its body: `PATCH /repos/{o}/{r}/pulls/{n}`.
  * - Single-file read by path, absent-tolerant (the community-file seed
  *   source in the org's `.github` repo, issue #90):
  *   `GET /repos/{o}/{r}/contents/{path}`.
@@ -60,11 +61,17 @@ export interface TreeFile {
   readonly mode: string;
 }
 
+/**
+ * The mode of a gitlink, the tree entry that pins a submodule. Its SHA names
+ * a commit in the submodule's repo, so there is no blob to read for it.
+ */
+export const GITLINK_MODE = "160000";
+
 /** A target repo's current state of one path (from the recursive tree). */
-export interface ExistingBlob {
-  /** The blob SHA. */
+export interface ExistingEntry {
+  /** The blob SHA, or the pinned commit's for a gitlink. */
   readonly sha: string;
-  /** The tree-entry file mode (e.g. `100644` / `100755`). */
+  /** The tree-entry mode (e.g. `100644` / `100755`, or {@link GITLINK_MODE}). */
   readonly mode: string;
 }
 
@@ -119,6 +126,9 @@ interface RawPull {
   readonly node_id: string;
   readonly html_url: string;
   readonly draft?: boolean;
+  readonly body?: string | null;
+  /** Present on a single-PR response only, never on a list entry. */
+  readonly merged?: boolean;
   readonly head: { readonly ref: string };
 }
 
@@ -140,6 +150,13 @@ export interface ContentsClientOptions {
 export interface PullRequestResult {
   readonly number: number;
   readonly url: string;
+  /**
+   * The commit holding this tick's files at the head of the PR's branch.
+   * The merge pass merges the PR at no other head, since the repo is
+   * stamped on that merge and another head can hold an earlier config's
+   * files.
+   */
+  readonly headSha: string;
   /** `true` when an existing open PR's branch was updated in place. */
   readonly updated: boolean;
   /**
@@ -169,6 +186,8 @@ export interface OpenPullRequestRef {
   readonly nodeId: string;
   /** `true` when the PR is already a draft. */
   readonly draft: boolean;
+  /** The PR's description, empty when it has none. */
+  readonly body: string;
 }
 
 /**
@@ -225,9 +244,11 @@ export class ContentsClient {
 
   /**
    * Read a commit's full recursive tree as a `path → {sha, mode}` map,
-   * for exactly the blob (`type === "blob"`) entries. Used to compare
-   * the target's current file state (content via the blob SHA, mode via
-   * the tree entry) against the desired files.
+   * for every entry but the directories: blobs, and submodule gitlinks
+   * ({@link GITLINK_MODE}). Used to compare the target's current file
+   * state (content via the blob SHA, mode via the tree entry) against the
+   * desired files, and one commit's tree against another's, which can
+   * differ in a gitlink alone.
    *
    * A `truncated` tree (>100k entries or >7MB) throws rather than
    * silently comparing against a partial view — a converger must not
@@ -237,7 +258,7 @@ export class ContentsClient {
     owner: string,
     repo: string,
     commitSha: string,
-  ): Promise<Map<string, ExistingBlob>> {
+  ): Promise<Map<string, ExistingEntry>> {
     const res = await this.doFetch(
       `${this.apiBase}/repos/${owner}/${repo}/git/trees/${commitSha}?recursive=1`,
       { headers: this.headers() },
@@ -251,9 +272,9 @@ export class ContentsClient {
         `Tree ${commitSha} for ${owner}/${repo} is truncated; cannot converge against a partial tree`,
       );
     }
-    const map = new Map<string, ExistingBlob>();
+    const map = new Map<string, ExistingEntry>();
     for (const entry of body.tree) {
-      if (entry.type === "blob") {
+      if (entry.type !== "tree") {
         map.set(entry.path, { sha: entry.sha, mode: entry.mode });
       }
     }
@@ -396,8 +417,14 @@ export class ContentsClient {
    * Point the work branch at `commitSha`. Creates the ref when it does
    * not exist; otherwise force-updates it (the converger owns the
    * branch, and updating a stale prior-run branch is the intended
-   * "reset onto the current default head" behavior). The `exists` flag
-   * lets the caller skip a create-then-409 round-trip.
+   * "reset onto the current default head" behavior).
+   *
+   * @param exists `true` when the caller knows the branch exists, which
+   *   saves the create attempt. `false` claims nothing: a branch can
+   *   outlive its PR, and the create GitHub then refuses as "Reference
+   *   already exists" falls back to the force-update.
+   * @throws when GitHub refuses the create for any other reason, such as a
+   *   ruleset restricting branch creation, with GitHub's own message.
    */
   async setBranchRef(
     owner: string,
@@ -406,38 +433,52 @@ export class ContentsClient {
     commitSha: string,
     exists: boolean,
   ): Promise<void> {
-    if (exists) {
-      const res = await this.doFetch(
-        `${this.apiBase}/repos/${owner}/${repo}/git/refs/heads/${branch}`,
-        {
-          method: "PATCH",
-          headers: { ...this.headers(), "content-type": "application/json" },
-          body: JSON.stringify({ sha: commitSha, force: true }),
-        },
-      );
-      await this.json<unknown>(res, `Failed to update ref heads/${branch} for ${owner}/${repo}`);
-      return;
+    if (!exists) {
+      const res = await this.doFetch(`${this.apiBase}/repos/${owner}/${repo}/git/refs`, {
+        method: "POST",
+        headers: { ...this.headers(), "content-type": "application/json" },
+        body: JSON.stringify({ ref: `refs/heads/${branch}`, sha: commitSha }),
+      });
+      const what = `Failed to create ref heads/${branch} for ${owner}/${repo}`;
+      if (res.status !== 422) {
+        await this.json<unknown>(res, what);
+        return;
+      }
+      // GitHub answers 422 for every refused create, and only the message
+      // tells an existing branch from the rest.
+      const text = await res.text();
+      if (!text.includes("Reference already exists")) {
+        throw new Error(`${what}: 422 ${res.statusText} — ${text}`);
+      }
     }
-    const res = await this.doFetch(`${this.apiBase}/repos/${owner}/${repo}/git/refs`, {
-      method: "POST",
-      headers: { ...this.headers(), "content-type": "application/json" },
-      body: JSON.stringify({ ref: `refs/heads/${branch}`, sha: commitSha }),
-    });
-    await this.json<unknown>(res, `Failed to create ref heads/${branch} for ${owner}/${repo}`);
+    const res = await this.doFetch(
+      `${this.apiBase}/repos/${owner}/${repo}/git/refs/heads/${branch}`,
+      {
+        method: "PATCH",
+        headers: { ...this.headers(), "content-type": "application/json" },
+        body: JSON.stringify({ sha: commitSha, force: true }),
+      },
+    );
+    await this.json<unknown>(res, `Failed to update ref heads/${branch} for ${owner}/${repo}`);
   }
 
   /**
-   * Find an open PR whose head ref is `branch`, or `undefined` when none
+   * Find an open PR from `branch` into `base`, or `undefined` when none
    * is open. Used to decide "update the existing converger PR's branch"
-   * vs "open a new PR".
+   * vs "open a new PR", and to find the PR a tick with no diff closes.
+   *
+   * @param base the repo's default branch. A PR from the same branch into
+   *   any other one, such as a former default branch, never puts files on
+   *   the default branch, so it is not the PR a repo is stamped on.
    */
   async findOpenPullRequest(
     owner: string,
     repo: string,
     branch: string,
+    base: string,
   ): Promise<OpenPullRequestRef | undefined> {
     const res = await this.doFetch(
-      `${this.apiBase}/repos/${owner}/${repo}/pulls?state=open&head=${owner}:${branch}&per_page=100`,
+      `${this.apiBase}/repos/${owner}/${repo}/pulls?state=open&head=${owner}:${branch}&base=${encodeURIComponent(base)}&per_page=100`,
       { headers: this.headers() },
     );
     const body = await this.json<RawPull[]>(res, `Failed to list PRs for ${owner}/${repo}`);
@@ -450,6 +491,7 @@ export class ContentsClient {
       url: match.html_url,
       nodeId: match.node_id,
       draft: match.draft === true,
+      body: match.body ?? "",
     };
   }
 
@@ -478,6 +520,60 @@ export class ContentsClient {
     });
     const created = await this.json<RawPull>(res, `Failed to create PR for ${owner}/${repo}`);
     return { number: created.number, url: created.html_url };
+  }
+
+  /** Update a PR's `fields`; returns the PR as GitHub then reports it. */
+  private async patchPullRequest(
+    owner: string,
+    repo: string,
+    number: number,
+    fields: { readonly state: "closed" } | { readonly body: string },
+    what: string,
+  ): Promise<RawPull> {
+    const res = await this.doFetch(`${this.apiBase}/repos/${owner}/${repo}/pulls/${number}`, {
+      method: "PATCH",
+      headers: { ...this.headers(), "content-type": "application/json" },
+      body: JSON.stringify(fields),
+    });
+    return this.json<RawPull>(res, what);
+  }
+
+  /**
+   * Close an open PR without merging it, leaving its branch in place.
+   *
+   * @returns `false` when the PR turns out to be merged already, as GitHub's
+   *   native auto-merge can do at any moment: its files are then on the
+   *   default branch, so whatever the caller read there before is out of
+   *   date.
+   */
+  async closePullRequest(owner: string, repo: string, number: number): Promise<boolean> {
+    const closed = await this.patchPullRequest(
+      owner,
+      repo,
+      number,
+      { state: "closed" },
+      `Failed to close ${owner}/${repo}#${number}`,
+    );
+    return closed.merged !== true;
+  }
+
+  /**
+   * Replace a PR's description, which GitHub leaves as it was when the PR's
+   * branch moves to a commit changing other files.
+   */
+  async updatePullRequestBody(
+    owner: string,
+    repo: string,
+    number: number,
+    body: string,
+  ): Promise<void> {
+    await this.patchPullRequest(
+      owner,
+      repo,
+      number,
+      { body },
+      `Failed to update the body of ${owner}/${repo}#${number}`,
+    );
   }
 
   /**

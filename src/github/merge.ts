@@ -37,9 +37,11 @@ export interface OpenPullRequest {
   readonly authorLogin: string;
   readonly authorType: string;
   /**
-   * GitHub's own draft flag, as the list endpoint reports it. Nothing
-   * merges a draft PR, so {@link MergeClient.evaluateAndMerge} settles
-   * one without ever reaching the merge call.
+   * GitHub's own draft flag, as the list endpoint reports it, except where
+   * the sweep replaces it with the state its file convergence leaves the PR
+   * in, or would. Nothing merges a draft PR, so
+   * {@link MergeClient.evaluateHold} settles one without ever reaching the
+   * merge call.
    */
   readonly draft: boolean;
 }
@@ -97,32 +99,42 @@ export interface MergeClientOptions {
 export type MergeOutcome =
   /** All required checks green, mergeable, and (unless dryRun) merged. */
   | "merged"
-  /** A required check is red, or GitHub reports the PR not mergeable. */
+  /** A required check is red. */
   | "blocked"
-  /** All required checks are green/empty but at least one is still pending. */
+  /**
+   * No required check is red but at least one is still pending, which is
+   * every one of them when a dry run found that the real run would first
+   * move the PR's branch to a new commit.
+   */
   | "pending"
   /**
-   * The PR is held for a person, so the merge pass never evaluated it
+   * The PR is held for a person, so the merge pass never read its checks
    * (issue #92). Either it changes a path the caller reserved for human
    * approval (a sweeper repo's own trust-anchor workflow under
    * `sweeper-update-policy: manual`), or it is a draft — including one a
-   * maintainer drafted by hand on any managed repo. Left open, its branch
-   * kept converged every tick, until a human marks it ready and merges
-   * it.
+   * maintainer drafted by hand on any managed repo. Left open until a
+   * human marks it ready and merges it. Only a tick its repo is due on
+   * updates the converge branch meanwhile.
    * Expected, not a failure and not a retry: while the reservation
-   * stands, no later tick resolves this one on its own, unlike the
-   * other left-open outcomes. The one exception is the reservation
-   * being withdrawn — a sweeper repo moved to `auto` or `off` has its
-   * drafted PR marked ready by the next tick with a diff (see
-   * `converge/files.ts`'s `sweeperPolicyReleasesHold`), which is the
-   * sweep releasing its own hold rather than resolving the outcome.
+   * stands and the PR still has a diff to land, no later tick resolves
+   * this one on its own, unlike the other left-open outcomes. A sweeper
+   * repo moved to `auto` or `off` has its drafted PR marked ready by the
+   * next tick with a diff (see `converge/files.ts`'s
+   * `sweeperPolicyReleasesHold`), which is the sweep releasing its own
+   * hold rather than resolving the outcome. On any repo, a tick that
+   * converges it and finds no diff closes the PR as obsolete, held or
+   * not.
    */
   | "awaiting-human"
   /**
    * Checks were green and mergeable at read time, but the merge call
    * itself got a 405/409 (head moved past the evaluated SHA, or
-   * no-longer-mergeable) between the read and the merge attempt. Retry
-   * next tick, not a failure.
+   * no-longer-mergeable) between the read and the merge attempt, or the
+   * sweep did not read the checks of a PR nothing holds: it was listed at a
+   * head other than the commit the converge step left on the branch, or
+   * that step did not complete, or did not run because the repo was not due,
+   * and so may have left an outdated PR open. Retried next tick, or on a repo
+   * that was not due, when it is next converged. Not a failure.
    */
   | "awaiting-retry";
 
@@ -145,6 +157,14 @@ export interface EvaluateAndMergeOptions {
    * it is still consulted on a PR the draft check would also catch.
    */
   readonly humanApprovalPaths?: readonly string[];
+  /**
+   * The paths the PR would change once the real run had moved its branch to
+   * a new commit, for a dry run that found it would. The PR is then settled
+   * as that commit's: these paths decide the reservation, every required
+   * check is pending because none has run on it, and no merge is ever
+   * issued, since the PR's current head is not the commit to merge.
+   */
+  readonly replacementPaths?: readonly string[];
 }
 
 /** Full result of evaluating (and possibly merging) one PR. */
@@ -372,7 +392,7 @@ export class MergeClient {
    * (`GET /repos/{owner}/{repo}/pulls/{number}/files`), paginated.
    *
    * Used only by the human-approval exclusion in
-   * {@link evaluateAndMerge}: a converger PR is one commit against a
+   * {@link evaluateHold}: a converger PR is one commit against a
    * payload set of a few dozen files, so the first page all but always
    * covers it, but the loop is written to page anyway rather than
    * silently truncating at 100 and merging a PR whose reserved path sat
@@ -439,34 +459,32 @@ export class MergeClient {
   }
 
   /**
-   * Evaluate and (unless `dryRun`) merge one PR: resolve its base
-   * branch's required checks, roll up the PR head's check state against
-   * them, and merge when green. Mirrors the `dryRun` symmetry with
-   * {@link OrgPropertiesClient.stampVersion} — decide and report, never
-   * issue the merge, when `dryRun` is set.
+   * The `awaiting-human` outcome of a PR held for a person, or `undefined`
+   * when nothing holds it. Never merges, so a caller that must leave a PR
+   * open whatever its checks say can still tell whether a later tick or a
+   * person resolves it.
    *
-   * Two held-for-a-person cases settle before any check-state read at
-   * all, since neither outcome can change with the checks and evaluating
-   * them first would be work whose result is discarded: a PR changing
-   * one of `options.humanApprovalPaths`, and a DRAFT PR. The path check
-   * runs first because it names the reserved path in its reason, which
-   * is the more actionable message for the anchor PR that is both; the
-   * file listing it costs is one request against the several the check
-   * rollup would cost, and only on a repo that reserves paths at all.
+   * Two cases hold a PR: it changes one of `reserved`, or it is a DRAFT.
+   * The path check runs first because it names the reserved path in its
+   * reason, which is the more actionable message for the anchor PR that
+   * is both. The file listing it costs is one request, and only on a repo
+   * that reserves paths at all.
    *
-   * @param options `humanApprovalPaths` reserves paths for a human
-   *   (issue #92).
+   * @param reserved the paths reserved for a human, as
+   *   {@link EvaluateAndMergeOptions.humanApprovalPaths}.
+   * @param changedPaths the paths the PR changes, when the caller knows
+   *   them better than the PR's current head does. Absent means they are
+   *   listed from the PR.
    */
-  async evaluateAndMerge(
+  async evaluateHold(
     owner: string,
     repo: string,
     pr: OpenPullRequest,
-    dryRun: boolean,
-    options: EvaluateAndMergeOptions = {},
-  ): Promise<MergeAttemptResult> {
-    const reserved = options.humanApprovalPaths ?? [];
+    reserved: readonly string[],
+    changedPaths?: readonly string[],
+  ): Promise<MergeAttemptResult | undefined> {
     if (reserved.length > 0) {
-      const changed = await this.listChangedFiles(owner, repo, pr.number);
+      const changed = changedPaths ?? (await this.listChangedFiles(owner, repo, pr.number));
       const hits = changed.filter((p) => reserved.includes(p));
       if (hits.length > 0) {
         return {
@@ -481,14 +499,15 @@ export class MergeClient {
     if (pr.draft) {
       // GitHub rejects a merge of a draft PR outright, so evaluating one
       // would spend the check-state reads to earn a doomed merge call
-      // and a cycling `awaiting-retry` every tick. No pass of this sweep
-      // clears it, which is what makes this `awaiting-human` rather than
-      // a retry — the same settled-by-a-person shape the reserved-path
-      // case has, and the same one a PR held by both must land in. The
-      // converge pass does mark a draft ready on a sweeper repo whose
-      // policy stopped reserving the anchor (`converge/files.ts`'s
-      // `sweeperPolicyReleasesHold`); that is the sweep withdrawing its
-      // own hold, and every other draft waits for a person.
+      // and a cycling `awaiting-retry` every tick. Retrying the merge
+      // never clears it, which is what makes this `awaiting-human` rather
+      // than a retry — the same settled-by-a-person shape the
+      // reserved-path case has, and the same one a PR held by both must
+      // land in. The converge pass does mark a draft ready on a sweeper
+      // repo whose policy stopped reserving the anchor
+      // (`converge/files.ts`'s `sweeperPolicyReleasesHold`), and closes
+      // one left on its work branch when the repo has no diff to land.
+      // Every other draft waits for a person.
       return {
         pr,
         outcome: "awaiting-human",
@@ -496,9 +515,39 @@ export class MergeClient {
         reason: "PR is a draft — a human must mark it ready for review",
       };
     }
+    return undefined;
+  }
 
+  /**
+   * Evaluate and (unless `dryRun`) merge one PR: resolve its base
+   * branch's required checks, roll up the PR head's check state against
+   * them, and merge when green. Mirrors the `dryRun` symmetry with
+   * {@link OrgPropertiesClient.stampVersion} — decide and report, never
+   * issue the merge, when `dryRun` is set.
+   *
+   * A PR held for a person ({@link evaluateHold}) settles before any
+   * check-state read at all, since that outcome cannot change with the
+   * checks and evaluating them first would be work whose result is
+   * discarded.
+   */
+  async evaluateAndMerge(
+    owner: string,
+    repo: string,
+    pr: OpenPullRequest,
+    dryRun: boolean,
+    options: EvaluateAndMergeOptions = {},
+  ): Promise<MergeAttemptResult> {
+    const { humanApprovalPaths = [], replacementPaths } = options;
+    const held = await this.evaluateHold(owner, repo, pr, humanApprovalPaths, replacementPaths);
+    if (held) {
+      return held;
+    }
+
+    const replaced = replacementPaths !== undefined;
     const requiredContexts = await this.getRequiredCheckContexts(owner, repo, pr.baseRef);
-    const checks = await this.evaluateRequiredChecks(owner, repo, pr.headSha, requiredContexts);
+    const checks = replaced
+      ? requiredContexts.map((context) => ({ context, state: "pending" as const }))
+      : await this.evaluateRequiredChecks(owner, repo, pr.headSha, requiredContexts);
     const overall = rollUp(checks.map((c) => c.state));
 
     if (overall === "red") {
@@ -517,19 +566,23 @@ export class MergeClient {
         pr,
         outcome: "pending",
         checks,
-        reason: `required check(s) pending: ${checks
+        reason: `${
+          replaced ? "[dry-run] would be updated to this sweep's files, " : ""
+        }required check(s) pending: ${checks
           .filter((c) => c.state === "pending")
           .map((c) => c.context)
           .join(", ")}`,
       };
     }
 
-    if (dryRun) {
+    if (dryRun || replaced) {
       return {
         pr,
         outcome: "merged",
         checks,
-        reason: "[dry-run] all required checks green, would merge",
+        reason: replaced
+          ? "[dry-run] would be updated to this sweep's files, no required checks, would merge"
+          : "[dry-run] all required checks green, would merge",
       };
     }
 

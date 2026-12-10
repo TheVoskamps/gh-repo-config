@@ -49,19 +49,27 @@
 #     policy is litter the sweep placed and clears. The release lands on
 #     the next tick that has something to commit — which is also the
 #     tick whose commit drops this file from the work branch, so the PR
-#     that goes ready no longer carries the anchor.
+#     that goes ready no longer carries the anchor. A tick that converges
+#     this repo with nothing to commit closes the PR instead.
 # The policy lives in the config file rather than a UI-editable
 # variable, so changing it is itself a PR through the org's own gates.
 #
 # `gh-repo-config.json` is org-owned content: it is read here, and it is
 # never part of any converger payload under any policy.
 #
-# THE SCHEDULE IS ORG-WIDE AND NOT LOCALLY EDITABLE. This file is a
-# converge-and-overwrite payload, so every sweeper repo runs the same
-# `schedule:`, and one edited here does not stay: under `auto` the
-# sweep's converger PR reverts it, and under `manual` the sweep opens
-# the held PR that reverts it. Only `off`, which stops converging this
-# file altogether, leaves a local edit in place.
+# THE SCHEDULE IS SET IN `gh-repo-config.json`, NOT HERE. It defaults to
+# the one the converger's asset carries, and an org overrides it with the
+# `sweep-schedule` key, a list of cron strings the converger renders into
+# this file. This file is a converge-and-overwrite payload, so a
+# `schedule:` edited here does not stay: under `auto` the sweep's
+# converger PR reverts it, and under `manual` the sweep opens the held PR
+# that reverts it. `off` stops converging this file altogether, which
+# leaves a local edit in place and `sweep-schedule` without effect.
+#
+# A CONFIG CHANGE STARTS A RUN. A push to the default branch that changes
+# `gh-repo-config.json` runs the sweep, and the config hash in each
+# repo's `gh-repo-config-version` stamp makes that run converge every
+# managed repo.
 #
 # OPERATOR PREREQUISITES (provisioned by hand, never by this workflow):
 #   - The converger org GitHub App registered and installed on the org,
@@ -80,12 +88,20 @@ on:
   schedule:
     # Hourly on weekdays from 12:00 through 20:00 UTC: the US working
     # day, when someone is around to review what a tick opens, with no
-    # ticks at night or on the weekend. GitHub cron is UTC with no DST
-    # handling, so the window covers 08:00 Eastern through 12:00 Pacific
-    # year-round, over-covering by an hour at the seasonal edges. The
+    # ticks at night or on the weekend. The entry sets no `timezone`, so
+    # GitHub runs it in UTC, with no DST shift. The window therefore
+    # covers 08:00 Eastern through 12:00 Pacific year-round,
+    # over-covering by an hour at the seasonal edges. The
     # sweep is idempotent — a repo already stamped at the running
-    # version is skipped — so over-running is harmless.
+    # version and config is skipped — so over-running is harmless.
     - cron: "0 12-20 * * 1-5"
+  push:
+    # Every branch, because a trigger filter cannot name the repo's
+    # default branch without hardcoding it; the job's `if:` narrows this
+    # to the default branch. Naming branches at all is what keeps tag
+    # pushes out, which GitHub does not apply `paths:` to.
+    branches: ["**"]
+    paths: [gh-repo-config.json]
   workflow_dispatch:
     inputs:
       dry-run:
@@ -97,8 +113,13 @@ on:
 # scoped token. Keep the default GITHUB_TOKEN permission-less.
 permissions: {}
 
+# Every run that writes shares the `sweep` group, so it queues behind one
+# in progress. A run entering `sweep` cancels the one already pending
+# there, which can be the run a merged config change started, so a run
+# that writes nothing gets a group of its own: a push to another branch,
+# whose job is skipped, and a dry run.
 concurrency:
-  group: sweep
+  group: ${{ (github.event_name != 'push' || github.ref_name == github.event.repository.default_branch) && !inputs.dry-run && 'sweep' || format('sweep-no-write-{0}', github.run_id) }}
   cancel-in-progress: false
 
 jobs:
@@ -108,6 +129,7 @@ jobs:
   # would triple this workflow's cost for no isolation it does not
   # already have from step ordering.
   sweep:
+    if: github.event_name != 'push' || github.ref_name == github.event.repository.default_branch
     runs-on: ubuntu-latest
     permissions:
       # Reading this repo's own `gh-repo-config.json`, and downloading +
@@ -117,6 +139,15 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # A run that writes reads `gh-repo-config.json` at the default
+          # branch's current head. The event's own commit can hold an
+          # unmerged config, on a dispatch from another branch, or an
+          # outdated one, on a re-run, and either would converge every
+          # managed repo. A dry run writes nothing, so it previews the
+          # config at the commit it was dispatched on. GitHub documents no
+          # payload for `schedule`, whose `github.ref` is the default
+          # branch.
+          ref: ${{ inputs.dry-run && github.sha || github.event_name == 'schedule' && github.ref || format('refs/heads/{0}', github.event.repository.default_branch) }}
           persist-credentials: false
 
       - name: Set up Node.js

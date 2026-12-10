@@ -1,0 +1,721 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import {
+  buildDesiredFiles,
+  CONVERGE_BRANCH,
+  convergeRepoFiles,
+  describeConvergeResult,
+  FILE_MODE,
+  formatStamp,
+  MergeClient,
+  runSweep,
+  SWEEPER_WORKFLOW_PATH,
+} from "../dist/index.js";
+
+// Sequences of org-config edits, run through the real sweep and file
+// converge step against one in-memory repo. What they pin: a repo carries
+// a config's stamp only while its default branch holds that config's
+// files.
+
+const ORG = "O";
+const REPO = "fixture-repo";
+// A second repo, with nothing to converge, that a sweep reaches after `REPO`.
+const NEXT_REPO = "next-repo";
+const V = "9.9.9";
+
+// `A` and `C` are different file bytes that render the same payload. `B`
+// and `D` change one file of it, and `E` another.
+const CONFIGS = {
+  A: { hash: "aaaaaaaa", options: { communityFiles: {} } },
+  B: { hash: "bbbbbbbb", options: { communityFiles: {}, autoRebaseSchedule: ["7 7 * * *"] } },
+  C: { hash: "cccccccc", options: { communityFiles: {} } },
+  D: { hash: "dddddddd", options: { communityFiles: {}, autoRebaseSchedule: ["8 8 * * *"] } },
+  E: { hash: "eeeeeeee", options: { communityFiles: {}, dependabotIgnore: ["left-pad"] } },
+};
+
+// Configs that change the sweeper repo's own workflow, for the sweeps of a
+// `sweeper` repo below. Any other repo renders `A`'s payload from them.
+const SWEEPER_CONFIGS = {
+  F: { hash: "ffffffff", options: { communityFiles: {}, sweepSchedule: ["6 6 * * *"] } },
+  G: { hash: "99999999", options: { communityFiles: {}, sweepSchedule: ["9 9 * * *"] } },
+};
+
+// Blob contents by SHA. Every repo below shares them, content-addressed.
+const blobs = new Map();
+function blobSha(content) {
+  const sha = createHash("sha256").update(content).digest("hex");
+  blobs.set(sha, content);
+  return sha;
+}
+
+function desiredTree({ options }) {
+  return new Map(
+    buildDesiredFiles({ org: ORG, repo: REPO, defaultBranch: "main" }, options).map((f) => [
+      f.path,
+      { sha: blobSha(f.content), mode: f.executable ? FILE_MODE.executable : FILE_MODE.regular },
+    ]),
+  );
+}
+const TREES = Object.fromEntries(Object.entries(CONFIGS).map(([k, c]) => [k, desiredTree(c)]));
+
+/**
+ * One repo, converged to and stamped with config `A`. A tree's SHA is its
+ * sorted entries, and a commit's a counter. With `sweeper`, it is the org's
+ * sweeper repo, and its default branch holds the sweeper workflow too.
+ */
+function fakeRepo({ sweeper = false } = {}) {
+  const sweeperOptions = sweeper ? { sweeperRepo: `${ORG}/${REPO}` } : {};
+  const initialTree = desiredTree({ options: { ...CONFIGS.A.options, ...sweeperOptions } });
+  const commits = new Map([["c0", { tree: initialTree, parentShas: [] }]]);
+  const treesBySha = new Map();
+  const state = {
+    stamp: formatStamp(V, CONFIGS.A.hash),
+    main: "c0",
+    branch: undefined,
+    pr: null,
+    draft: false,
+    body: "",
+  };
+  let prCount = 0;
+  let failing;
+  let interrupt;
+  let listedPr;
+  let withNextRepo;
+  let requests = 0;
+
+  const treeSha = (tree) => JSON.stringify([...tree].sort(([a], [b]) => (a < b ? -1 : 1)));
+
+  const differs = (a, b) => a?.sha !== b?.sha || a?.mode !== b?.mode;
+  /** The entries `head` changed against its parent. */
+  const changedBy = (head) => {
+    const { tree, parentShas } = commits.get(head);
+    const base = commits.get(parentShas[0]).tree;
+    return [...tree].filter(([path, blob]) => differs(blob, base.get(path)));
+  };
+
+  /**
+   * Merge the open PR at `head` the way git does: the files `head` changed
+   * against its parent land on the default branch. Returns `false`, merging
+   * nothing, when the default branch changed one of them too, or the PR is
+   * a draft.
+   */
+  const mergePr = (head) => {
+    if (state.draft) return false;
+    const base = commits.get(commits.get(head).parentShas[0]).tree;
+    const main = commits.get(state.main).tree;
+    const changed = changedBy(head);
+    if (changed.some(([path]) => differs(main.get(path), base.get(path)))) return false;
+    const sha = `c${commits.size}`;
+    commits.set(sha, { tree: new Map([...main, ...changed]), parentShas: [state.main, head] });
+    state.main = sha;
+    state.pr = null;
+    return true;
+  };
+  // Every write goes through here, so a tick can make any one kind fail.
+  const write = (name, effect) => {
+    if (failing === name) throw new Error(`simulated ${name} failure`);
+    return effect();
+  };
+
+  const contentsMethods = {
+    getDefaultBranch: async () => "main",
+    getBranchHeadSha: async (o, r, branch) => {
+      const sha = branch === "main" ? state.main : state.branch;
+      if (sha === undefined) throw new Error(`no ref heads/${branch}`);
+      return sha;
+    },
+    readTree: async (o, r, sha) => commits.get(sha).tree,
+    readBlob: async (o, r, sha) => blobs.get(sha),
+    createBlob: async (o, r, content) => blobSha(content),
+    createTree: async (o, r, baseSha, entries) => {
+      const tree = new Map(commits.get(baseSha).tree);
+      for (const { path, mode, sha } of entries) tree.set(path, { sha, mode });
+      treesBySha.set(treeSha(tree), tree);
+      return treeSha(tree);
+    },
+    getCommit: async (o, r, sha) => ({
+      treeSha: treeSha(commits.get(sha).tree),
+      parentShas: commits.get(sha).parentShas,
+    }),
+    createCommit: async (o, r, message, tree, parent) => {
+      const sha = `c${commits.size}`;
+      commits.set(sha, { tree: treesBySha.get(tree), parentShas: [parent] });
+      return sha;
+    },
+    setBranchRef: async (o, r, branch, sha, exists) =>
+      write("setBranchRef", () => {
+        if (exists && state.branch === undefined) throw new Error(`no ref heads/${branch}`);
+        state.branch = sha;
+      }),
+    findOpenPullRequest: async () => {
+      const number = listedPr();
+      return number
+        ? { number, url: "u", nodeId: "n", draft: state.draft, body: state.body }
+        : undefined;
+    },
+    createPullRequest: async (o, r, branch, base, title, body, draft) =>
+      write("createPullRequest", () => {
+        state.pr = ++prCount;
+        state.draft = draft;
+        state.body = body;
+        return { number: state.pr, url: "u" };
+      }),
+    closePullRequest: async () =>
+      write("closePullRequest", () => {
+        const open = state.pr !== null;
+        state.pr = null;
+        return open;
+      }),
+    updatePullRequestBody: async (o, r, number, body) =>
+      write("updatePullRequestBody", () => {
+        state.body = body;
+      }),
+    convertPullRequestToDraft: async () =>
+      write("convertPullRequestToDraft", () => {
+        state.draft = true;
+      }),
+    markPullRequestReadyForReview: async () =>
+      write("markPullRequestReadyForReview", () => {
+        state.draft = false;
+      }),
+  };
+  // A tick's `interrupt` runs just before the file converge step's request
+  // number `interrupt.at`, or its requests of that name.
+  const contents = Object.fromEntries(
+    Object.entries(contentsMethods).map(([name, method]) => [
+      name,
+      async (...args) => {
+        requests += 1;
+        if (requests === interrupt?.at || name === interrupt?.at) interrupt.run();
+        return method(...args);
+      },
+    ]),
+  );
+
+  const properties = {
+    readDefaultMode: async () => ({ provenance: "set", raw: "opt-in" }),
+    readPrivateCodeSecurityDefault: async () => ({ provenance: "set", raw: "leave-as-is" }),
+    readAllRepoValues: async () => [
+      { repo: REPO, mode: "opt-in", version: state.stamp },
+      ...(withNextRepo ? [{ repo: NEXT_REPO, mode: "opt-in" }] : []),
+    ],
+    clearVersion: async () =>
+      write("clearVersion", () => {
+        state.stamp = undefined;
+      }),
+    stampVersion: async (names, stamp) =>
+      write("stampVersion", () => {
+        if (names.includes(REPO)) state.stamp = stamp;
+      }),
+  };
+
+  /**
+   * Run one sweep. `green` is whether an open PR's checks have passed, on
+   * any head, or with `"before"` only on the head it had before this sweep.
+   * `required` is the default branch's required checks. `listed` gives the
+   * number of the PR each read of the PR list shows as open, when that is not
+   * the repo's open PR. `nextRepo` adds `NEXT_REPO` to the sweep.
+   */
+  async function tick(
+    configName,
+    {
+      green = false,
+      required = ["ci"],
+      policy = "manual",
+      fail,
+      dryRun = false,
+      listedHead,
+      listed = () => state.pr,
+      nextRepo = false,
+      interrupt: tickInterrupt,
+    } = {},
+  ) {
+    const { hash, options } = { ...CONFIGS, ...SWEEPER_CONFIGS }[configName];
+    const policyOptions = { ...sweeperOptions, sweeperUpdatePolicy: policy };
+    const headBefore = state.branch;
+    failing = fail;
+    interrupt = tickInterrupt;
+    listedPr = listed;
+    withNextRepo = nextRepo;
+    requests = 0;
+    // The real client's decisions over this repo's state.
+    const mergeClient = Object.assign(new MergeClient({ token: "t" }), {
+      listOwnOpenPullRequests: async (o, r) => {
+        const number = r === REPO ? listedPr() : null;
+        return number
+          ? [
+              {
+                number,
+                headSha: listedHead ?? state.branch,
+                headRef: CONVERGE_BRANCH,
+                baseRef: "main",
+                draft: state.draft,
+              },
+            ]
+          : [];
+      },
+      listChangedFiles: async () => changedBy(state.branch).map(([path]) => path),
+      getRequiredCheckContexts: async () => required,
+      evaluateRequiredChecks: async (o, r, headSha, contexts) => {
+        const passed = green === "before" ? headSha === headBefore : green;
+        return contexts.map((context) => ({ context, state: passed ? "green" : "pending" }));
+      },
+      mergePullRequest: async (o, r, number, headSha) => write("merge", () => mergePr(headSha)),
+    });
+    return runSweep(properties, ORG, V, {
+      log: () => {},
+      configHash: hash,
+      dryRun,
+      ...policyOptions,
+      converge: (name) =>
+        name === NEXT_REPO
+          ? { changed: [], noop: true }
+          : convergeRepoFiles(contents, ORG, REPO, dryRun, { ...options, ...policyOptions }),
+      convergeRuleset: () => ({ outcome: "unchanged" }),
+      mergeClient,
+      appSlug: "conv",
+    }).catch((err) => {
+      // A stamp write failing outright rejects the whole sweep.
+      if (fail !== "stampVersion") throw err;
+    });
+  }
+
+  /** The names of the configs whose files the default branch holds. */
+  const holds = () =>
+    Object.keys(CONFIGS).filter((k) => treeSha(TREES[k]) === treeSha(commits.get(state.main).tree));
+  /** The config the stamp names, or `undefined` for a cleared stamp. */
+  const stampedWith = () =>
+    Object.keys(CONFIGS).find((k) => state.stamp === formatStamp(V, CONFIGS[k].hash));
+
+  /** GitHub's native auto-merge merging the open PR, if there is one. */
+  const autoMerge = ({ deleteBranch }) => {
+    if (state.pr === null || !mergePr(state.branch)) return;
+    if (deleteBranch) state.branch = undefined;
+  };
+
+  return { state, tick, holds, stampedWith, autoMerge, requestCount: () => requests };
+}
+
+test("a config reverted while its PR is open has the PR closed, and the repo re-stamped", async () => {
+  const repo = fakeRepo();
+  await repo.tick("B");
+  assert.equal(repo.state.pr, 1, "B's PR is open, its checks pending");
+  assert.equal(repo.state.stamp, undefined, "A's stamp went before B's first write");
+
+  const report = await repo.tick("A", { green: true });
+  assert.deepEqual(report.convergeResults[0].result.closedPullRequest, { number: 1, url: "u" });
+  assert.deepEqual(report.merged, []);
+  assert.equal(repo.state.pr, null);
+  assert.deepEqual(repo.holds(), ["A", "C"]);
+  assert.equal(repo.stampedWith(), "A");
+});
+
+test("a config edited to one that renders the default branch's files closes the obsolete PR", async () => {
+  const repo = fakeRepo();
+  await repo.tick("B");
+  await repo.tick("C", { green: true });
+  assert.equal(repo.state.pr, null);
+  assert.deepEqual(repo.holds(), ["A", "C"]);
+  assert.equal(repo.stampedWith(), "C");
+});
+
+test("a repo whose stamp cannot be cleared is not converged, and is reported failed", async () => {
+  const repo = fakeRepo();
+  const before = { ...repo.state };
+  const report = await repo.tick("B", { green: true, fail: "clearVersion" });
+  assert.deepEqual(report.failed, [REPO]);
+  assert.match(report.results[0].reason, /stamp clear failed: simulated clearVersion failure/);
+  assert.deepEqual(report.convergeResults, []);
+  assert.deepEqual(repo.state, before);
+});
+
+test("a dry run clears no stamp and closes no PR, and does not report the obsolete PR as merged", async () => {
+  const stamped = fakeRepo();
+  const before = { ...stamped.state };
+  await stamped.tick("B", { green: true, dryRun: true });
+  assert.deepEqual(stamped.state, before);
+
+  const open = fakeRepo();
+  await open.tick("B");
+  const withPr = { ...open.state };
+  const report = await open.tick("A", { green: true, dryRun: true });
+  assert.deepEqual(open.state, withPr);
+  assert.deepEqual(report.convergeResults[0].result.closedPullRequest, { number: 1, url: "u" });
+  assert.deepEqual(report.merged, []);
+});
+
+test("a PR still listed at the head this sweep replaced is not merged", async () => {
+  const repo = fakeRepo();
+  await repo.tick("B");
+  const staleHead = repo.state.branch;
+  const report = await repo.tick("D", { green: true, listedHead: staleHead });
+  assert.notEqual(repo.state.branch, staleHead);
+  assert.deepEqual(report.merged, []);
+  assert.equal(report.awaitingChecks[0].outcome, "awaiting-retry");
+  assert.equal(repo.state.stamp, undefined);
+  await repo.tick("D", { green: true });
+  assert.deepEqual(repo.holds(), ["D"]);
+  assert.equal(repo.stampedWith(), "D");
+});
+
+test("a PR the sweep failed to close or replace is left open, not merged", async () => {
+  for (const [config, fail] of [
+    ["A", "closePullRequest"],
+    ["D", "setBranchRef"],
+    ["D", "clearVersion"],
+  ]) {
+    const repo = fakeRepo();
+    await repo.tick("B");
+    // A stamp to clear: B's own tick already cleared A's.
+    if (fail === "clearVersion") repo.state.stamp = formatStamp(V, CONFIGS.C.hash);
+    const before = { ...repo.state };
+    const report = await repo.tick(config, { green: true, fail });
+    assert.deepEqual(report.failed, [REPO], fail);
+    assert.deepEqual(report.merged, [], fail);
+    assert.deepEqual(
+      report.awaitingChecks.map((a) => [a.pr.number, a.outcome]),
+      [[1, "awaiting-retry"]],
+      fail,
+    );
+    assert.deepEqual(repo.state, before, fail);
+  }
+});
+
+test("an obsolete PR reopened on a repo stamped current is left open, and the next converge closes it", async () => {
+  for (const [draft, outcome] of [
+    [false, "awaiting-retry"],
+    [true, "awaiting-human"],
+  ]) {
+    const repo = fakeRepo();
+    await repo.tick("B");
+    await repo.tick("A");
+    assert.equal(repo.state.pr, null);
+    assert.equal(repo.stampedWith(), "A");
+
+    repo.state.pr = 1;
+    repo.state.draft = draft;
+    const before = { ...repo.state };
+    for (const dryRun of [true, false]) {
+      const label = JSON.stringify({ draft, dryRun });
+      const report = await repo.tick("A", { green: true, dryRun });
+      assert.equal(report.results[0].action, "skip-current", label);
+      assert.deepEqual(report.merged, [], label);
+      assert.deepEqual(
+        report.awaitingChecks.map((a) => [a.pr.number, a.outcome]),
+        [[1, outcome]],
+        label,
+      );
+      assert.deepEqual(report.failed, [], label);
+      assert.deepEqual(repo.state, before, label);
+      assert.deepEqual(repo.holds(), ["A", "C"], label);
+    }
+
+    await repo.tick("C", { green: true });
+    assert.equal(repo.state.pr, null);
+    assert.equal(repo.stampedWith(), "C");
+  }
+});
+
+test("a dry run reports an open PR it would update as awaiting its checks, and one it would not as merged", async () => {
+  for (const [config, updated] of [
+    ["D", true],
+    ["E", true],
+    ["B", false],
+  ]) {
+    const repo = fakeRepo();
+    await repo.tick("B");
+    const before = { ...repo.state };
+    const report = await repo.tick(config, { green: true, dryRun: true });
+    const { result } = report.convergeResults[0];
+    assert.deepEqual(repo.state, before, config);
+    assert.deepEqual(report.failed, [], config);
+    assert.deepEqual(
+      report.awaitingChecks.map((a) => [a.pr.number, a.outcome]),
+      updated ? [[1, "pending"]] : [],
+      config,
+    );
+    assert.deepEqual(
+      report.merged.map((a) => a.pr.number),
+      updated ? [] : [1],
+      config,
+    );
+    assert.deepEqual(report.converged, updated ? [] : [REPO], config);
+    assert.equal(
+      describeConvergeResult(result, true),
+      updated
+        ? "1 file(s) would change (dry-run, PR #1 would be updated) (u)"
+        : "PR #1 unchanged (u)",
+      config,
+    );
+  }
+});
+
+test("a PR that auto-merges while its replacement is built restarts the converge on the merged files", async () => {
+  for (const deleteBranch of [false, true]) {
+    for (const dryRun of [false, true]) {
+      const repo = fakeRepo();
+      await repo.tick("B");
+      // Request 4 reads the default branch's tree, after the PR and the
+      // default branch's head.
+      const interrupt = { at: 4, run: () => repo.autoMerge({ deleteBranch }) };
+      const report = await repo.tick("E", { green: true, dryRun, interrupt });
+      const label = JSON.stringify({ deleteBranch, dryRun });
+      assert.deepEqual(report.failed, [], label);
+      // Both the file B changed and the one E changes.
+      assert.equal(report.convergeResults[0].result.changed.length, 2, label);
+      if (dryRun) continue;
+      assert.equal(report.convergeResults[0].result.pullRequest.number, 2, label);
+      assert.deepEqual(repo.holds(), ["E"], label);
+      assert.equal(repo.stampedWith(), "E", label);
+    }
+  }
+});
+
+test("an obsolete PR that auto-merges before its close restarts the converge on the merged files", async () => {
+  for (const deleteBranch of [false, true]) {
+    const repo = fakeRepo();
+    await repo.tick("B");
+    const interrupt = { at: "closePullRequest", run: () => repo.autoMerge({ deleteBranch }) };
+    const report = await repo.tick("A", { green: true, interrupt });
+    const label = JSON.stringify({ deleteBranch });
+    assert.deepEqual(report.failed, [], label);
+    assert.equal(report.convergeResults[0].result.pullRequest.number, 2, label);
+    assert.deepEqual(repo.holds(), ["A", "C"], label);
+    assert.equal(repo.stampedWith(), "A", label);
+  }
+});
+
+test("a PR list that keeps showing a merged PR as open fails the repo, and the sweep goes on", async () => {
+  for (const [label, config, dryRun, shown] of [
+    // No diff: each attempt finds the PR merged when it closes it.
+    ["always listed", "B", false, () => 1],
+    // A diff: each attempt's second read of the list no longer shows the PR.
+    ["listed on every other read", "A", false, (read) => (read % 2 === 1 ? 1 : null)],
+    ["listed on every other read, dry run", "A", true, (read) => (read % 2 === 1 ? 1 : null)],
+  ]) {
+    const repo = fakeRepo();
+    await repo.tick("B");
+    repo.autoMerge({ deleteBranch: false });
+    const before = { ...repo.state };
+    let reads = 0;
+    const listed = () => {
+      reads += 1;
+      if (reads > 100) throw new Error("the PR list is read without end");
+      return shown(reads);
+    };
+    const report = await repo.tick(config, { green: true, dryRun, listed, nextRepo: true });
+    assert.deepEqual(report.failed, [REPO], label);
+    assert.match(
+      report.results[0].reason,
+      /Gave up converging O\/fixture-repo after 3 attempts: O\/fixture-repo#1 /,
+      label,
+    );
+    assert.deepEqual(report.merged, [], label);
+    assert.deepEqual(report.converged, [NEXT_REPO], label);
+    assert.deepEqual(repo.state, before, label);
+    assert.equal(repo.state.stamp, undefined, label);
+
+    // Once the list has caught up, a later sweep settles the repo.
+    await repo.tick(config, { green: true });
+    assert.equal(repo.stampedWith(), config, label);
+    assert.ok(repo.holds().includes(config), label);
+  }
+});
+
+// The paths a PR body lists as changed.
+function listedPaths(body) {
+  return [...body.matchAll(/^- `(.+)`$/gm)].map((m) => m[1]);
+}
+
+test("an updated PR's body lists the files it now changes, also after a failed body update", async () => {
+  for (const fail of [undefined, "updatePullRequestBody"]) {
+    const repo = fakeRepo();
+    await repo.tick("B");
+    assert.deepEqual(listedPaths(repo.state.body), [".github/workflows/auto-rebase-prs.yml"]);
+    const report = await repo.tick("E", { fail });
+    assert.deepEqual(report.failed, []);
+    if (fail) await repo.tick("E");
+    assert.equal(repo.state.pr, 1);
+    assert.deepEqual(listedPaths(repo.state.body), [".github/dependabot.yml"], fail);
+  }
+});
+
+test("a green PR whose description cannot be updated is merged, and the failed update reported", async () => {
+  const repo = fakeRepo();
+  await repo.tick("B");
+  repo.state.body = "edited by a maintainer";
+  const report = await repo.tick("B", { green: true, fail: "updatePullRequestBody" });
+  assert.deepEqual(report.failed, []);
+  assert.deepEqual(
+    report.merged.map((a) => a.pr.number),
+    [1],
+  );
+  assert.equal(
+    describeConvergeResult(report.convergeResults[0].result, false),
+    "PR #1 unchanged (u); description not updated — simulated updatePullRequestBody failure",
+  );
+  assert.deepEqual(repo.holds(), ["B"]);
+  assert.equal(repo.stampedWith(), "B");
+});
+
+test("an open PR's body explains the draft exactly while the sweeper workflow is held", async () => {
+  const repo = fakeRepo({ sweeper: true });
+  const note = /keeps such\na PR a \*\*draft\*\*/;
+  await repo.tick("B");
+  assert.doesNotMatch(repo.state.body, note);
+  await repo.tick("F");
+  assert.equal(repo.state.draft, true);
+  assert.deepEqual(listedPaths(repo.state.body), [SWEEPER_WORKFLOW_PATH]);
+  assert.match(repo.state.body, note);
+  // The policy releases the hold, and the branch does not move.
+  const { branch } = repo.state;
+  await repo.tick("F", { policy: "auto" });
+  assert.equal(repo.state.branch, branch);
+  assert.equal(repo.state.draft, false);
+  assert.doesNotMatch(repo.state.body, note);
+});
+
+// What a sweep reports about the repo's open PR and what follows from it.
+function outcomes(report) {
+  return {
+    prs: [...report.merged, ...report.awaitingChecks].map((a) => [a.pr.number, a.outcome]),
+    closed: report.convergeResults[0]?.result.closedPullRequest,
+    deferred: report.rulesetDeferred,
+    converged: report.converged,
+    failed: report.failed,
+  };
+}
+
+test("a dry run reports for an open sweeper-repo PR what the real run does, and writes nothing", async () => {
+  const seen = new Set();
+  const cases = ["B", "F"].flatMap((first) =>
+    ["manual", "auto"].flatMap((firstPolicy) =>
+      [false, true].flatMap((draft) =>
+        ["A", "B", "D", "F", "G"].flatMap((config) =>
+          ["manual", "auto", "off"].flatMap((policy) =>
+            [false, "before"].flatMap((green) =>
+              [["ci"], []].map((required) => ({
+                first,
+                firstPolicy,
+                draft,
+                config,
+                policy,
+                green,
+                required,
+              })),
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
+  for (const { first, firstPolicy, draft, config, ...options } of cases) {
+    const label = JSON.stringify({ first, firstPolicy, draft, config, ...options });
+    const run = async (dryRun) => {
+      const repo = fakeRepo({ sweeper: true });
+      await repo.tick(first, { policy: firstPolicy });
+      // Whatever the sweep left, a person may have changed it since.
+      repo.state.draft = draft;
+      const before = { ...repo.state };
+      const report = await repo.tick(config, { ...options, dryRun });
+      if (dryRun) assert.deepEqual(repo.state, before, label);
+      return outcomes(report);
+    };
+    const real = await run(false);
+    assert.deepEqual(await run(true), real, label);
+    for (const [, outcome] of real.prs) seen.add(outcome);
+  }
+  assert.deepEqual([...seen].sort(), ["awaiting-human", "merged", "pending"]);
+});
+
+test("a held PR is reported as awaiting a human when its converge fails or its listed head lags", async () => {
+  for (const [label, draft, options, outcome] of [
+    ["held draft", true, { fail: "setBranchRef" }, "awaiting-human"],
+    ["marked ready by a person", false, { fail: "setBranchRef" }, "awaiting-human"],
+    ["hold withdrawn", true, { fail: "setBranchRef", policy: "auto" }, "awaiting-retry"],
+    ["lagging list", true, { lag: true }, "awaiting-human"],
+    ["lagging list, hold withdrawn", true, { lag: true, policy: "auto" }, "awaiting-retry"],
+  ]) {
+    const { lag, ...tickOptions } = options;
+    const repo = fakeRepo({ sweeper: true });
+    await repo.tick("F");
+    repo.state.draft = draft;
+    const listedHead = lag ? repo.state.branch : undefined;
+    const report = await repo.tick("G", { green: true, listedHead, ...tickOptions });
+    assert.deepEqual(report.merged, [], label);
+    assert.deepEqual(
+      report.awaitingChecks.map((a) => [a.pr.number, a.outcome]),
+      [[1, outcome]],
+      label,
+    );
+  }
+});
+
+test("no failed request and no auto-merge at any point of the converge stamps or merges another config's files", async () => {
+  const interruptions = {
+    fail: () => {
+      throw new Error("simulated request failure");
+    },
+    autoMerge: (repo) => repo.autoMerge({ deleteBranch: false }),
+    autoMergeDeletingBranch: (repo) => repo.autoMerge({ deleteBranch: true }),
+  };
+  for (const config of Object.keys(CONFIGS)) {
+    for (const [name, run] of Object.entries(interruptions)) {
+      for (let at = 1, reached = true; reached; at++) {
+        const label = JSON.stringify({ config, name, at });
+        const repo = fakeRepo();
+        await repo.tick("B");
+        const report = await repo.tick(config, {
+          green: true,
+          interrupt: { at, run: () => run(repo) },
+        });
+        reached = repo.requestCount() >= at;
+        // A merge alone fails nothing. One that deletes the branch can fail
+        // the read of it.
+        if (name === "autoMerge") assert.deepEqual(report.failed, [], label);
+        if (report.merged.length > 0) assert.ok(repo.holds().includes(config), label);
+        const stamped = repo.stampedWith();
+        assert.ok(stamped === undefined || repo.holds().includes(stamped), label);
+        // With nothing interrupting them, later sweeps settle the repo.
+        await repo.tick(config, { green: true });
+        assert.equal(repo.stampedWith(), config, label);
+        assert.ok(repo.holds().includes(config), label);
+      }
+    }
+  }
+});
+
+test("no sequence of config edits, reverts and failed writes leaves a stamp over another config's files", async () => {
+  const faults = [
+    undefined,
+    "clearVersion",
+    "setBranchRef",
+    "createPullRequest",
+    "closePullRequest",
+    "updatePullRequestBody",
+    "merge",
+    "stampVersion",
+  ];
+  const ticks = (configs) =>
+    configs.flatMap((config) =>
+      [false, true].flatMap((green) => faults.map((fail) => ({ config, green, fail }))),
+    );
+  for (const first of ticks(["B"])) {
+    for (const second of ticks(["A", "B", "C"])) {
+      const repo = fakeRepo();
+      const label = JSON.stringify([first, second]);
+      const run = async ({ config, ...options }) => {
+        await repo.tick(config, options);
+        const stamped = repo.stampedWith();
+        assert.ok(stamped === undefined || repo.holds().includes(stamped), label);
+      };
+      await run(first);
+      await run(second);
+      // Back to A with nothing failing, the repo settles on A.
+      await run({ config: "A", green: true });
+      assert.equal(repo.stampedWith(), "A", label);
+      assert.equal(repo.state.pr, null, label);
+    }
+  }
+});

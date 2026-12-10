@@ -17,11 +17,12 @@ import {
 } from "../dist/index.js";
 
 // A minimal fake of OrgPropertiesClient — runSweep only calls
-// readDefaultMode, readPrivateCodeSecurityDefault, readAllRepoValues, and
-// stampVersion. `defaultMode` is the raw property value the org carries;
-// tests that care about provenance pass `defaultModeRead` instead, which
-// is the full discriminated union readDefaultMode returns.
-// `codeSecurityRead` is readPrivateCodeSecurityDefault's result.
+// readDefaultMode, readPrivateCodeSecurityDefault, readAllRepoValues,
+// clearVersion, and stampVersion. `defaultMode` is the raw property value
+// the org carries; tests that care about provenance pass
+// `defaultModeRead` instead, which is the full discriminated union
+// readDefaultMode returns. `codeSecurityRead` is
+// readPrivateCodeSecurityDefault's result.
 function fakeClient({ defaultMode, defaultModeRead, codeSecurityRead, repos, stampVersionImpl }) {
   const stamped = [];
   return {
@@ -30,6 +31,7 @@ function fakeClient({ defaultMode, defaultModeRead, codeSecurityRead, repos, sta
     readPrivateCodeSecurityDefault: async () =>
       codeSecurityRead ?? { provenance: "set", raw: "leave-as-is" },
     readAllRepoValues: async () => repos,
+    clearVersion: async () => {},
     stampVersion:
       stampVersionImpl ??
       (async (names, version) => {
@@ -77,6 +79,30 @@ test("sweep converges behind managed repos, skips others, and stamps them", asyn
   // convergeResults/ghasResults entries are contributed.
   assert.deepEqual(report.convergeResults, []);
   assert.deepEqual(report.ghasResults, []);
+});
+
+test("a config hash joins the stamp, and converges every managed repo not stamped with it", async () => {
+  const client = fakeClient({
+    defaultMode: "opt-out",
+    repos: [
+      { repo: "fixture-same-config", mode: "opt-in", version: `${V}+cfg.0123abcd` },
+      { repo: "fixture-other-config", mode: "opt-in", version: `${V}+cfg.ffffffff` },
+      { repo: "fixture-no-hash", mode: "opt-in", version: V },
+      { repo: "fixture-opt-out", mode: "opt-out", version: V },
+    ],
+  });
+  const logs = [];
+  const report = await runSweep(client, "TheVoskamps", V, {
+    log: (m) => logs.push(m),
+    configHash: "0123abcd",
+  });
+
+  assert.equal(report.skippedCurrent, 1);
+  assert.equal(report.skippedUnmanaged, 1);
+  assert.deepEqual(client.stamped, [
+    { names: ["fixture-other-config", "fixture-no-hash"], version: "9.9.9+cfg.0123abcd" },
+  ]);
+  assert.ok(logs.includes("Stamping 2 repo(s) with 9.9.9+cfg.0123abcd..."));
 });
 
 test("a converge step's returned ConvergeResult is surfaced in the sweep report, per repo", async () => {
@@ -428,7 +454,7 @@ test("runSweepFromEnv drives runSweep against the real CURRENT_VERSION", async (
           {
             number: 1,
             user: { login: "test-converger[bot]", type: "Bot" },
-            head: { sha: "prheadsha", ref: "gh-repo-config/converge" },
+            head: { sha: "newcommit", ref: "gh-repo-config/converge" },
             base: { ref: "main" },
           },
         ],
@@ -827,7 +853,7 @@ test("the PR-automation preflight runs and fails under dry run", async () => {
   assert.equal(calls.length, 1);
 });
 
-test("the merge pass runs over every managed repo independent of the version-skip decision", async () => {
+test("the merge pass runs over every managed repo independent of the skip decision", async () => {
   const client = fakeClient({
     defaultMode: "opt-out",
     repos: [
@@ -1151,7 +1177,11 @@ function staleRerunSweep({
     log: () => {},
     mergeClient,
     appSlug: "test-converger",
-    converge: () => ({ noop: false, changed: [".github/workflows/codeql.yml"] }),
+    converge: () => ({
+      noop: false,
+      changed: [".github/workflows/codeql.yml"],
+      pullRequest: { number: 1, url: "u" },
+    }),
     convergeGhas: (repo) => ({
       noop: true,
       results: [],

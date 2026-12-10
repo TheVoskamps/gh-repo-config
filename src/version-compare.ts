@@ -2,15 +2,17 @@
  * Semantic-version comparison for the sweep's version-skip decision
  * (issue #13, slice 2).
  *
- * The sweep converges a *managed* repo only when its
+ * The sweep converges a *managed* repo when its
  * `gh-repo-config-version` stamp is missing or behind the converger's
  * `CURRENT_VERSION`. That "behind" test is the only comparison this
  * module needs to answer, so it deliberately parses just the
- * `MAJOR.MINOR.PATCH` core and ignores pre-release/build metadata.
+ * `MAJOR.MINOR.PATCH` core and ignores pre-release/build metadata. The
+ * org config hash a stamp carries as build metadata (`+cfg.<hash>`) is
+ * compared separately, in `./stamp/decide.ts`.
  *
- * That is safe only because the value the fan-out stamps with is
- * `CURRENT_VERSION` — this package's own `package.json` version — and a
- * prerelease `CURRENT_VERSION` is *rejected*, not tolerated:
+ * Ignoring the rest is safe only because the version the fan-out stamps
+ * with is `CURRENT_VERSION` — this package's own `package.json` version —
+ * and a prerelease `CURRENT_VERSION` is *rejected*, not tolerated:
  * `test/version.test.js` asserts it against an anchored
  * `/^\d+\.\d+\.\d+$/`, so `0.3.0-rc.1` (or `0.3.0+build5`) fails
  * `pnpm test` and cannot ship.
@@ -33,7 +35,7 @@ interface SemverCore {
  * (`1.2.3-rc.1`, `1.2.3+build5`). Returns `undefined` for a value that
  * has no parseable numeric core (including an empty or absent stamp, or
  * a core followed by anything other than end-of-string / `-` / `+`),
- * which the caller treats as "never (validly) stamped" and therefore
+ * which the caller treats as no finished converge on record and therefore
  * behind — the fail-safe direction. This is deliberately *not* a loose
  * "starts with digits" match: a corrupted stamp like `1.2.3junk` or
  * `1.2.3.4` must fail to parse and fall into the re-converge path rather
@@ -57,16 +59,18 @@ function parseCore(version: string | undefined | null): SemverCore | undefined {
 
 /**
  * Decide whether a repo's applied stamp is *behind* the converger's
- * current version and therefore due for (re-)convergence.
+ * current version and therefore due for (re-)convergence. A repo that is
+ * not behind can still be due, on its stamp's config hash.
  *
  * @param stamp   the repo's `gh-repo-config-version` value, or
- *   `undefined`/empty when the property is unset (never converged).
+ *   `undefined`/empty when the property is unset (never converged, or
+ *   cleared by a converge that has not finished).
  * @param current the converger's `CURRENT_VERSION`.
  * @returns `true` when the repo should be converged: the stamp is
  *   missing, unparseable, or strictly older than `current`. `false` when
- *   the stamp is equal to or newer than `current` (already current — a
- *   newer stamp means a newer converger ran here; a stale scheduled run
- *   must not downgrade it).
+ *   the stamp is equal to or newer than `current` (a newer stamp means a
+ *   newer converger ran here, and the version alone is no reason for an
+ *   older one to downgrade it).
  *
  * @throws if `current` itself is not a parseable `X.Y.Z` version — that
  *   is a converger-side bug, not a target-repo condition, and must fail
@@ -79,7 +83,7 @@ export function isBehind(stamp: string | undefined | null, current: string): boo
   }
   const stampCore = parseCore(stamp);
   if (!stampCore) {
-    // Missing or unparseable stamp: never (validly) converged ⇒ behind.
+    // Missing or unparseable stamp: no finished converge on record ⇒ behind.
     return true;
   }
   if (stampCore.major !== currentCore.major) {

@@ -19,8 +19,10 @@
  *   checks and holds off the merge pass for nothing.
  * - **Whole-file compare.** A file differs when its content differs OR
  *   (for a script) its content matches but its mode is not `100755`.
- * - **No diff → no branch, no PR.** An already-converged repo is a
- *   complete no-op.
+ * - **No diff → no branch, no PR.** An already-converged repo gets no
+ *   commit, and an open PR left on the work branch is closed: it was
+ *   rendered from an earlier config or release, and merging it would undo
+ *   the state this tick found converged.
  * - **Seed-if-absent, never overwrite (issue #18).** A community/
  *   governance {@link DesiredFile} (one carrying `honoredLocations`) is
  *   written only when the target has no copy at its own path nor at any
@@ -56,24 +58,58 @@ import type { RepoContext } from "./render.js";
 import {
   ContentsClient,
   FILE_MODE,
-  type ExistingBlob,
+  GITLINK_MODE,
+  type ExistingEntry,
   type PullRequestResult,
 } from "../github/contents.js";
 
 /** The fixed work-branch name the converger owns on every target repo. */
 export const CONVERGE_BRANCH = "gh-repo-config/converge";
 
+/**
+ * How many times one {@link convergeRepoFiles} call reads and compares a
+ * repo. One auto-merge needs a second attempt. A PR list that keeps showing
+ * a merged PR as open would otherwise need them without end.
+ */
+const MAX_CONVERGE_ATTEMPTS = 3;
+
 /** Outcome of converging one repo's files. */
 export interface ConvergeResult {
-  /** Files that differed from the target and were written (may be empty). */
+  /** Paths of the files that differed from the default branch's (may be empty). */
   readonly changed: readonly string[];
   /**
    * The PR that carries the changes, or `undefined` when nothing
-   * differed (no branch, no PR) or under `dryRun`.
+   * differed (no branch, no PR). Under `dryRun`, present only when an open
+   * PR already carries them on the default branch's current head, so a real
+   * run would leave its branch alone; `draft` is then the state a real run
+   * would leave the PR in.
    */
   readonly pullRequest?: PullRequestResult;
-  /** `true` when nothing differed — a complete no-op. */
+  /**
+   * Why {@link pullRequest}'s description could not be updated. Absent when
+   * it was updated or needed no update. The PR's branch and draft state are
+   * this tick's either way, so the PR can still merge.
+   */
+  readonly bodyUpdateError?: string;
+  /**
+   * Under `dryRun`, the open PR whose branch a real run would move to a new
+   * commit, because its current head holds other files or is not based on
+   * the default branch's current head. That head's checks say nothing about
+   * the commit the real run would merge. `draft` is the state a real run
+   * would leave the PR in.
+   */
+  readonly outdatedPullRequest?: {
+    readonly number: number;
+    readonly url: string;
+    readonly draft: boolean;
+  };
+  /** `true` when nothing differed, so there is no PR to wait on. */
   readonly noop: boolean;
+  /**
+   * The open PR a no-op closed as obsolete, or under `dryRun` would
+   * close. Absent when none was open, or when something differed.
+   */
+  readonly closedPullRequest?: { readonly number: number; readonly url: string };
 }
 
 /**
@@ -86,7 +122,7 @@ export interface ConvergeResult {
  */
 function fileDiffers(
   desired: DesiredFile,
-  existing: ExistingBlob | undefined,
+  existing: ExistingEntry | undefined,
   existingContent: string | undefined,
 ): boolean {
   if (!existing || existingContent === undefined) {
@@ -109,9 +145,9 @@ function fileDiffers(
  * entirely (issue #18: never overwrite, byte-different or not).
  *
  * The check is a case-sensitive path match against the target's full
- * recursive tree (every path the tree read returned, not just blobs
- * matching `desired.path`), which is why the caller passes the tree's
- * key set rather than a single `existing` lookup.
+ * recursive tree (every blob path in it, not just `desired.path`), which
+ * is why the caller passes the blobs' key set rather than a single
+ * `existing` lookup.
  */
 function hasOwnCopy(desired: DesiredFile, existingPaths: ReadonlySet<string>): boolean {
   if (existingPaths.has(desired.path)) {
@@ -124,7 +160,8 @@ function hasOwnCopy(desired: DesiredFile, existingPaths: ReadonlySet<string>): b
  * Converge one repo's files. Reads the target's default branch and
  * current tree, compares against the desired file set, and (when
  * anything differs and not `dryRun`) commits the changed files onto
- * {@link CONVERGE_BRANCH} and opens/updates the PR.
+ * {@link CONVERGE_BRANCH} and opens/updates the PR. When nothing differs,
+ * it closes the PR an earlier tick left open on that branch, if any.
  *
  * The commit's base is always the **current default-branch head**, so a
  * stale prior-run branch is reset onto the latest default head rather
@@ -132,6 +169,12 @@ function hasOwnCopy(desired: DesiredFile, existingPaths: ReadonlySet<string>): b
  * path the issue calls for. An open PR's branch whose head already has
  * this tree and that single parent gets no commit and no ref update,
  * and its result carries `unchanged: true`.
+ *
+ * An open PR that merges or closes while the files are compared and the
+ * tree is built, or that merges before a tick with no diff closes it,
+ * starts the converge over, on the default branch as that left it. When
+ * that happens on each of {@link MAX_CONVERGE_ATTEMPTS} attempts, it throws
+ * an error naming the PR, so the repo stays due and a later sweep retries it.
  *
  * @param client the git-data/PR client (already authenticated).
  * @param owner the target repo's owner (org/user).
@@ -149,14 +192,58 @@ export async function convergeRepoFiles(
   dryRun: boolean,
   options: DesiredFilesOptions = {},
 ): Promise<ConvergeResult> {
+  const communityFiles = options.communityFiles ?? (await readOrgCommunityFiles(client, owner));
+  for (let attempt = 1; ; attempt++) {
+    const outcome = await attemptConverge(client, owner, repo, dryRun, {
+      ...options,
+      communityFiles,
+    });
+    if (!("gonePullRequest" in outcome)) {
+      return outcome;
+    }
+    if (attempt === MAX_CONVERGE_ATTEMPTS) {
+      throw new Error(
+        `Gave up converging ${owner}/${repo} after ${attempt} attempts: ` +
+          `${owner}/${repo}#${outcome.gonePullRequest} was listed as open, then found not to be`,
+      );
+    }
+  }
+}
+
+/**
+ * One attempt of {@link convergeRepoFiles}. Returns the number of the PR it
+ * read as open, as `gonePullRequest`, when that PR merged or closed before
+ * the attempt could act on it: what the attempt compared may be out of date,
+ * and it has not moved the work branch or opened a PR.
+ */
+async function attemptConverge(
+  client: ContentsClient,
+  owner: string,
+  repo: string,
+  dryRun: boolean,
+  options: DesiredFilesOptions,
+): Promise<ConvergeResult | { readonly gonePullRequest: number }> {
   const defaultBranch = await client.getDefaultBranch(owner, repo);
   const ctx: RepoContext = { org: owner, repo, defaultBranch };
-  const communityFiles = options.communityFiles ?? (await readOrgCommunityFiles(client, owner));
-  const desired = buildDesiredFiles(ctx, { ...options, communityFiles });
+  const desired = buildDesiredFiles(ctx, options);
 
+  // The open PR is read before the default branch. GitHub's native
+  // auto-merge can merge it at any moment, and in the other order a merge
+  // between the two reads would leave no open PR to find and a tree read
+  // that predates the merge, so a no-op decided on files no longer there.
+  const prBeforeRead = await client.findOpenPullRequest(
+    owner,
+    repo,
+    CONVERGE_BRANCH,
+    defaultBranch,
+  );
   const baseSha = await client.getBranchHeadSha(owner, repo, defaultBranch);
   const existingTree = await client.readTree(owner, repo, baseSha);
-  const existingPaths = new Set(existingTree.keys());
+  // A submodule at a desired file's path is not a copy of that file.
+  const existingBlobs = new Map(
+    [...existingTree].filter(([, entry]) => entry.mode !== GITLINK_MODE),
+  );
+  const existingPaths = new Set(existingBlobs.keys());
 
   // Determine which desired files differ. Read the existing blob content
   // only for paths that exist (so a large tree with no matching paths
@@ -169,7 +256,7 @@ export async function convergeRepoFiles(
     if (file.honoredLocations && hasOwnCopy(file, existingPaths)) {
       continue;
     }
-    const existing = existingTree.get(file.path);
+    const existing = existingBlobs.get(file.path);
     const existingContent = existing ? await client.readBlob(owner, repo, existing.sha) : undefined;
     if (fileDiffers(file, existing, existingContent)) {
       changed.push(file);
@@ -177,29 +264,40 @@ export async function convergeRepoFiles(
   }
 
   if (changed.length === 0) {
-    return { changed: [], noop: true };
-  }
-
-  const changedPaths = changed.map((f) => f.path);
-  if (dryRun) {
-    return { changed: changedPaths, noop: false };
+    if (prBeforeRead === undefined) {
+      return { changed: [], noop: true };
+    }
+    // A PR that merged before the close may have put its files on the default
+    // branch after the read above, so the no-op may no longer hold.
+    if (!dryRun && !(await client.closePullRequest(owner, repo, prBeforeRead.number))) {
+      return { gonePullRequest: prBeforeRead.number };
+    }
+    return {
+      changed: [],
+      noop: true,
+      closedPullRequest: { number: prBeforeRead.number, url: prBeforeRead.url },
+    };
   }
 
   // Create a blob per changed file, then one tree overlaying them on the
   // default-branch head's tree, then — unless an open PR's branch already
   // holds that tree on that base — a commit, then point the work branch
   // at it. The git-data flow lets each tree entry carry an explicit mode,
-  // so scripts land 100755.
-  const entries: { path: string; mode: string; sha: string }[] = [];
-  for (const file of changed) {
-    const sha = await client.createBlob(owner, repo, file.content);
-    entries.push({
-      path: file.path,
-      mode: file.executable ? FILE_MODE.executable : FILE_MODE.regular,
-      sha,
-    });
+  // so scripts land 100755. A dry run creates none of them.
+  const changedPaths = changed.map((f) => f.path);
+  const treeSha = dryRun
+    ? undefined
+    : await createConvergedTree(client, owner, repo, baseSha, changed);
+
+  // The reads and creates above take long enough for GitHub's native
+  // auto-merge to merge the PR meanwhile. The diff then predates the merge:
+  // a file the merged PR changed and this diff leaves out would stay as
+  // that PR left it. So the PR is read again, and one that is gone starts
+  // the converge over.
+  const existingPr = await client.findOpenPullRequest(owner, repo, CONVERGE_BRANCH, defaultBranch);
+  if (prBeforeRead !== undefined && existingPr?.number !== prBeforeRead.number) {
+    return { gonePullRequest: prBeforeRead.number };
   }
-  const treeSha = await client.createTree(owner, repo, baseSha, entries);
 
   // This tick's changed paths decide the hold. They are diffed against
   // the DEFAULT branch, so the anchor is in every tick's changed set for
@@ -211,50 +309,88 @@ export async function convergeRepoFiles(
   // merge.
   const reserved = sweeperHumanApprovalPaths(owner, repo, options);
   const holdForHuman = changedPaths.some((p) => reserved.includes(p));
+  // Under a policy that no longer reserves the anchor (`auto`, or `off`), a
+  // draft on this branch is a hold the sweep itself placed and whose
+  // justification is gone, and only the sweep can lift it — nothing else
+  // ever marks a converger PR ready.
+  const releaseHold = existingPr?.draft === true && sweeperPolicyReleasesHold(owner, repo, options);
+  const draft = (existingPr?.draft === true || holdForHuman) && !releaseHold;
+
+  if (treeSha === undefined) {
+    if (existingPr === undefined) {
+      return { changed: changedPaths, noop: false };
+    }
+    const { number, url } = existingPr;
+    const headSha = await branchHeadHoldingTree(client, owner, repo, baseSha, (head) =>
+      commitHoldsFiles(client, owner, repo, head, existingTree, changed),
+    );
+    return headSha === undefined
+      ? { changed: changedPaths, noop: false, outdatedPullRequest: { number, url, draft } }
+      : {
+          changed: changedPaths,
+          pullRequest: { number, url, headSha, updated: false, unchanged: true, draft },
+          noop: false,
+        };
+  }
 
   // Reset the fixed work branch onto a new commit (force-update when a
   // prior-run branch is still around), then open the PR unless one is
   // already open for that branch (in which case the branch update
   // already carries the new files into the existing PR). An open PR's
   // branch that already holds this tree on this base is left untouched.
-  const existingPr = await client.findOpenPullRequest(owner, repo, CONVERGE_BRANCH);
-  const unchanged =
-    existingPr !== undefined && (await branchHoldsTree(client, owner, repo, treeSha, baseSha));
+  const heldSha =
+    existingPr !== undefined
+      ? await branchHeadHoldingTree(
+          client,
+          owner,
+          repo,
+          baseSha,
+          (_, headTreeSha) => headTreeSha === treeSha,
+        )
+      : undefined;
+  const unchanged = heldSha !== undefined;
+  const headSha =
+    heldSha ??
+    (await client.createCommit(owner, repo, commitMessage(changedPaths), treeSha, baseSha));
   if (!unchanged) {
-    const commitSha = await client.createCommit(
-      owner,
-      repo,
-      commitMessage(changedPaths),
-      treeSha,
-      baseSha,
-    );
-    await client.setBranchRef(owner, repo, CONVERGE_BRANCH, commitSha, existingPr !== undefined);
+    await client.setBranchRef(owner, repo, CONVERGE_BRANCH, headSha, existingPr !== undefined);
   }
 
+  const body = pullRequestBody(changedPaths, holdForHuman);
   if (existingPr) {
-    // Under a policy that no longer reserves the anchor (`auto`, or
-    // `off`), a draft on this branch is a hold the sweep itself placed
-    // and whose justification is gone, and only the sweep can lift it —
-    // nothing else ever marks a converger PR ready. It is lifted here,
-    // once the branch holds this tick's tree — by the reset above, or
-    // because it already did — because under `off` that tree is what
-    // drops the anchor from the branch.
-    const releaseHold = existingPr.draft && sweeperPolicyReleasesHold(owner, repo, options);
     if (holdForHuman && !existingPr.draft) {
       await client.convertPullRequestToDraft(owner, repo, existingPr.number, existingPr.nodeId);
     }
+    // The hold is lifted only here, once the branch holds this tick's tree
+    // — by the reset above, or because it already did — because under
+    // `off` that tree is what drops the anchor from the branch.
     if (releaseHold) {
       await client.markPullRequestReadyForReview(owner, repo, existingPr.number, existingPr.nodeId);
+    }
+    // Compared rather than tied to the branch moving: a policy change alters
+    // the body on an unchanged branch, and an update that failed is retried
+    // by the next converge that finds the PR open. It comes after the hold,
+    // so its failure never leaves the anchor unheld, and that failure is
+    // returned rather than thrown, since the files do not depend on it.
+    let bodyUpdateError: string | undefined;
+    if (existingPr.body !== body) {
+      try {
+        await client.updatePullRequestBody(owner, repo, existingPr.number, body);
+      } catch (err) {
+        bodyUpdateError = err instanceof Error ? err.message : String(err);
+      }
     }
     return {
       changed: changedPaths,
       pullRequest: {
         number: existingPr.number,
         url: existingPr.url,
+        headSha,
         updated: !unchanged,
         unchanged,
-        draft: (existingPr.draft || holdForHuman) && !releaseHold,
+        draft,
       },
+      ...(bodyUpdateError !== undefined ? { bodyUpdateError } : {}),
       noop: false,
     };
   }
@@ -265,37 +401,103 @@ export async function convergeRepoFiles(
     CONVERGE_BRANCH,
     defaultBranch,
     "Converge repo configuration",
-    pullRequestBody(changedPaths, holdForHuman),
-    holdForHuman,
+    body,
+    draft,
   );
   return {
     changed: changedPaths,
     pullRequest: {
       ...created,
+      headSha,
       updated: false,
       unchanged: false,
-      draft: holdForHuman,
+      draft,
     },
     noop: false,
   };
 }
 
-/**
- * Decide whether {@link CONVERGE_BRANCH}'s head is already the commit
- * this tick would write: its tree is `treeSha` and its only parent is
- * `baseSha`. A default branch that moved since that commit fails the
- * parent test, so the branch is still reset onto the new head.
- */
-async function branchHoldsTree(
+/** The git file mode a desired file is written with. */
+function fileMode(file: DesiredFile): string {
+  return file.executable ? FILE_MODE.executable : FILE_MODE.regular;
+}
+
+/** Create `files`' blobs and their tree over `baseSha`'s; returns its SHA. */
+async function createConvergedTree(
   client: ContentsClient,
   owner: string,
   repo: string,
-  treeSha: string,
   baseSha: string,
-): Promise<boolean> {
+  files: readonly DesiredFile[],
+): Promise<string> {
+  const entries: { path: string; mode: string; sha: string }[] = [];
+  for (const file of files) {
+    const sha = await client.createBlob(owner, repo, file.content);
+    entries.push({ path: file.path, mode: fileMode(file), sha });
+  }
+  return client.createTree(owner, repo, baseSha, entries);
+}
+
+/**
+ * {@link CONVERGE_BRANCH}'s head SHA when that head is already the commit
+ * this tick would write, else `undefined`: its only parent is `baseSha`
+ * and `holdsTree` accepts it. A default branch that moved since that commit
+ * fails the parent test, so the branch is still reset onto the new head.
+ *
+ * @param holdsTree whether the head, given as its commit SHA and tree SHA,
+ *   has the tree this tick would write.
+ */
+async function branchHeadHoldingTree(
+  client: ContentsClient,
+  owner: string,
+  repo: string,
+  baseSha: string,
+  holdsTree: (headSha: string, treeSha: string) => boolean | Promise<boolean>,
+): Promise<string | undefined> {
   const headSha = await client.getBranchHeadSha(owner, repo, CONVERGE_BRANCH);
   const head = await client.getCommit(owner, repo, headSha);
-  return head.treeSha === treeSha && head.parentShas.length === 1 && head.parentShas[0] === baseSha;
+  const holds =
+    head.parentShas.length === 1 &&
+    head.parentShas[0] === baseSha &&
+    (await holdsTree(headSha, head.treeSha));
+  return holds ? headSha : undefined;
+}
+
+/**
+ * Whether a commit's files and submodule gitlinks are exactly `baseTree`
+ * overlaid with `changed`. This is how a dry run, which creates no tree to
+ * compare SHAs with, tells a branch already holding this tick's files.
+ */
+async function commitHoldsFiles(
+  client: ContentsClient,
+  owner: string,
+  repo: string,
+  commitSha: string,
+  baseTree: ReadonlyMap<string, ExistingEntry>,
+  changed: readonly DesiredFile[],
+): Promise<boolean> {
+  const tree = await client.readTree(owner, repo, commitSha);
+  const changedPaths = new Set(changed.map((f) => f.path));
+  const kept = [...baseTree].filter(([path]) => !changedPaths.has(path));
+  if (
+    tree.size !== kept.length + changed.length ||
+    kept.some(([path, { sha, mode }]) => {
+      const entry = tree.get(path);
+      return entry?.sha !== sha || entry.mode !== mode;
+    })
+  ) {
+    return false;
+  }
+  for (const file of changed) {
+    const blob = tree.get(file.path);
+    if (
+      blob?.mode !== fileMode(file) ||
+      (await client.readBlob(owner, repo, blob.sha)) !== file.content
+    ) {
+      return false;
+    }
+  }
+  return true;
 }
 
 /** The commit message for a converge commit, listing the changed paths. */
@@ -304,17 +506,12 @@ function commitMessage(paths: readonly string[]): string {
 }
 
 /**
- * The PR body for a converge PR, listing the changed paths.
- *
- * Only the create path renders a body: a converger PR's body is never
- * rewritten on a later tick, so a PR converted to a draft mid-life
- * keeps whatever body it opened with.
+ * The PR body for a converge PR, listing the changed paths. An open PR
+ * whose body is any other text has it replaced, hand edits included.
  *
  * @param heldForHuman append the note explaining the draft state, so
- *   the reviewer of a PR OPENED as a draft learns why it is one
- *   without going to read the converger's source. The standing
- *   explanation, which covers the mid-life conversion too, is
- *   `assets/sweeper-sweep.yml`'s own header on the sweeper repo.
+ *   the reviewer of a held PR learns why it is a draft without going to
+ *   read the converger's source.
  */
 function pullRequestBody(paths: readonly string[], heldForHuman: boolean): string {
   const body =
@@ -329,8 +526,8 @@ function pullRequestBody(paths: readonly string[], heldForHuman: boolean): strin
     body +
     "\nThis PR changes this repo's own sweeper workflow — the org's trust\n" +
     "anchor, where the release attestation verify and the version pin\n" +
-    "live. Under `sweeper-update-policy: manual` the converger opens such\n" +
-    "a PR as a **draft** so that nothing can merge it unattended. Read the\n" +
+    "live. Under `sweeper-update-policy: manual` the converger keeps such\n" +
+    "a PR a **draft** so that nothing can merge it unattended. Read the\n" +
     "diff, then mark it ready for review and merge it in one sitting: every\n" +
     "sweep re-applies the draft, so marking it ready and leaving it open\n" +
     "gets it drafted again on the next one.\n"

@@ -5,8 +5,9 @@
 //   version  — print the converger's current version (slice 1, #12).
 //   sweep    — run the selection-loop sweep over an org, reading the
 //              org custom properties that drive it, applying the
-//              precedence table + version-skip, converging each due
-//              repo's files (#14) and GHAS/merge-button settings (#15),
+//              precedence table + version and config-hash skip,
+//              converging each due repo's files and
+//              GHAS/merge-button settings,
 //              stamping processed repos (slice 2, #13), and merging the
 //              converger's own green open PRs (#24). Reads config from
 //              the environment (GH_REPO_CONFIG_ORG, GH_REPO_CONFIG_TOKEN,
@@ -14,8 +15,8 @@
 //              optional GH_REPO_CONFIG_FILE — the per-org config file
 //              (#91) — and optional GH_REPO_CONFIG_SWEEPER_REPO, the
 //              owner/repo the sweep runs from); intended to be invoked by
-//              the scheduled + workflow_dispatch sweep workflow, which
-//              mints the App installation token.
+//              the sweep workflow, which mints the App installation
+//              token.
 //   preflight — check the converger App installation's granted
 //              permissions against what the sweep needs, exiting
 //              non-zero with the shortfall, or the failed read, on
@@ -26,6 +27,7 @@
 //              sweep.
 import {
   CURRENT_VERSION,
+  describeConvergeResult,
   describeDefaultModeProvenanceFailure,
   describePrivateCodeSecurityProvenanceFailure,
   describeStaleConfigurations,
@@ -61,23 +63,7 @@ switch (command) {
           (report.dryRun ? " (dry-run, no stamps or merges written)" : ""),
       );
       for (const { repo, result } of report.convergeResults) {
-        if (result.noop) {
-          console.log(`  ${repo}: no diff, no PR`);
-        } else if (result.pullRequest) {
-          console.log(
-            `  ${repo}: PR #${result.pullRequest.number} ` +
-              `${
-                result.pullRequest.unchanged
-                  ? "unchanged"
-                  : result.pullRequest.updated
-                    ? "updated"
-                    : "opened"
-              } ` +
-              `(${result.pullRequest.url})`,
-          );
-        } else {
-          console.log(`  ${repo}: ${result.changed.length} file(s) would change (dry-run, no PR)`);
-        }
+        console.log(`  ${repo}: ${describeConvergeResult(result, report.dryRun)}`);
       }
       // GHAS / merge-button settings-convergence outcome (issue #15) —
       // changed vs. already-converged vs. skipped-or-failed-and-why, per
@@ -124,7 +110,8 @@ switch (command) {
       }
       for (const repo of report.rulesetDeferred) {
         console.log(
-          `  ${repo}: protect-main ruleset deferred — file PR not yet merged (retry next tick)`,
+          `  ${repo}: protect-main ruleset deferred — file PR not yet merged, ` +
+            `or another converger PR merged this tick (retry next tick)`,
         );
       }
       for (const repo of report.staleConfigurationsUnfinished) {

@@ -24,14 +24,15 @@
  * being silently ignored — a silently-ignored pin is worse than a failed
  * tick.
  *
- * Editing this file does not on its own re-converge a repo the sweep
- * already stamped at `CURRENT_VERSION`: the version skip reads only the
- * `gh-repo-config-version` stamp, which no config-file change moves.
- * Delivering a new group or a new identity to already-current repos
- * needs the converger's own `version` bumped, or those repos'
- * `gh-repo-config-version` cleared. It is the same hazard an un-bumped
- * `assets/` change carries.
+ * Editing this file re-converges every managed repo on the next sweep,
+ * with no converger release: each repo's `gh-repo-config-version` stamp
+ * carries a hash of the file's raw bytes ({@link OrgConfig.configHash}),
+ * and a repo whose stamp holds another hash, or none, is converged
+ * whatever version it is stamped at. The hash covers the bytes, not the
+ * parsed values, so a whitespace edit re-converges too; a repo whose
+ * rendered files do not change gets no PR.
  */
+import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import {
   assertDependabotIgnore,
@@ -99,10 +100,18 @@ export interface OrgConfig {
   readonly prAutomationIdentity?: PrAutomationIdentity;
   /**
    * The cron entries `auto-rebase-prs.yml`'s `schedule:` renders, in
-   * order, replacing the template's default entries. Each is checked for
-   * the five-field shape only, never for valid field values.
+   * order, replacing the template's default entries. Each is a cron
+   * expression GitHub Actions accepts, since one it rejects would disable
+   * the rendered workflow.
    */
   readonly autoRebaseSchedule?: readonly string[];
+  /**
+   * The cron entries the sweeper repo's own `sweep.yml` renders under
+   * `schedule:`, in order, replacing the asset's default entry. Checked
+   * exactly as {@link OrgConfig.autoRebaseSchedule} is, under every
+   * `sweeper-update-policy`, `off` included.
+   */
+  readonly sweepSchedule?: readonly string[];
   /**
    * A converger release tag of the form `vX.Y.Z`, leading `v` included.
    * Absent means latest. Its primary consumer is the sweeper workflow
@@ -112,6 +121,12 @@ export interface OrgConfig {
    */
   readonly versionPin?: string;
   readonly sweeperUpdatePolicy: SweeperUpdatePolicy;
+  /**
+   * The first 8 lowercase hex digits of the SHA-256 of the config file's
+   * raw bytes. No key sets it: {@link readOrgConfig} computes it from the
+   * same read it parses, and it is absent when no file was read.
+   */
+  readonly configHash?: string;
 }
 
 /**
@@ -143,6 +158,7 @@ const KNOWN_KEYS = [
   "dependabot-ignore",
   "pr-automation-identity",
   "auto-rebase-schedule",
+  "sweep-schedule",
   "version-pin",
   "sweeper-update-policy",
 ] as const;
@@ -162,11 +178,32 @@ const IDENTITY_KEYS = [
 const VERSION_PIN_PATTERN = /^v\d+\.\d+\.\d+$/;
 
 /**
- * A cron entry's shape: five fields of printable ASCII characters
- * (`!`–`~`) joined by single spaces, with no leading or trailing
- * whitespace, no tab, and no control or non-ASCII character.
+ * The values one cron field takes: the numbers `min` through `max`, and
+ * the lowercase short names GitHub accepts in their place, the first of
+ * which stands for `min`.
  */
-const CRON_ENTRY_PATTERN = /^[!-~]+( [!-~]+){4}$/;
+interface CronField {
+  readonly min: number;
+  readonly max: number;
+  readonly names?: readonly string[];
+}
+
+/**
+ * The five fields of a cron entry, in order, as GitHub documents them for
+ * the `schedule` event. Day of the week stops at 6: GitHub rejects the 7
+ * that other crons read as Sunday.
+ */
+const CRON_FIELDS: readonly CronField[] = [
+  { min: 0, max: 59 },
+  { min: 0, max: 23 },
+  { min: 1, max: 31 },
+  {
+    min: 1,
+    max: 12,
+    names: ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"],
+  },
+  { min: 0, max: 6, names: ["sun", "mon", "tue", "wed", "thu", "fri", "sat"] },
+];
 
 /** `owner/repo`: exactly one slash, non-empty halves, no whitespace. */
 const SWEEPER_REPO_PATTERN = /^[^/\s]+\/[^/\s]+$/;
@@ -311,14 +348,63 @@ function requireIdentityString(raw: Record<string, unknown>, key: string): strin
   return value;
 }
 
-function parseAutoRebaseSchedule(raw: unknown): string[] {
+/** The number a cron value or short name stands for, or `NaN` when the field has no such value. */
+function cronValue(text: string, { min, max, names = [] }: CronField): number {
+  const named = names.indexOf(text.toLowerCase());
+  if (named !== -1) {
+    return min + named;
+  }
+  const value = /^\d+$/.test(text) ? Number(text) : NaN;
+  return value >= min && value <= max ? value : NaN;
+}
+
+/**
+ * Whether `item`, one member of a field's comma-separated list, is `*`, a
+ * value, or an ascending range, each with an optional `/step`. A step is
+ * any positive integer, even one past the field's maximum: GitHub runs a
+ * workflow whose minute field steps by 60 once an hour.
+ */
+function isCronItem(item: string, field: CronField): boolean {
+  const [, range, step] = /^([^/]+)(?:\/(\d+))?$/.exec(item) ?? [];
+  if (range === undefined || (step !== undefined && Number(step) === 0)) {
+    return false;
+  }
+  if (range === "*") {
+    return true;
+  }
+  const [first, last = first, ...rest] = range.split("-").map((text) => cronValue(text, field));
+  return rest.length === 0 && first <= last;
+}
+
+/**
+ * Whether GitHub Actions accepts `entry` as a `schedule` cron. One it
+ * rejects makes the whole workflow file invalid, its other triggers
+ * included, so a sweeper workflow carrying one could not run to converge
+ * the correction. A date that never occurs, such as February 31st, is
+ * accepted, as GitHub accepts it.
+ */
+function isGitHubCron(entry: string): boolean {
+  const fields = entry.split(" ");
+  return (
+    fields.length === CRON_FIELDS.length &&
+    CRON_FIELDS.every((field, i) => fields[i].split(",").every((item) => isCronItem(item, field)))
+  );
+}
+
+/**
+ * Validate the cron list under `key`. Every schedule key parses through
+ * here, so all of them accept and reject exactly the same entries.
+ */
+function parseSchedule(key: "auto-rebase-schedule" | "sweep-schedule", raw: unknown): string[] {
   if (!Array.isArray(raw) || raw.length === 0) {
-    throw new Error('org config "auto-rebase-schedule": must be a non-empty array of cron strings');
+    throw new Error(
+      `org config "${key}": must be a non-empty array of cron strings, got ${JSON.stringify(raw)}`,
+    );
   }
   for (const entry of raw) {
-    if (typeof entry !== "string" || !CRON_ENTRY_PATTERN.test(entry)) {
+    if (typeof entry !== "string" || !isGitHubCron(entry)) {
       throw new Error(
-        `org config "auto-rebase-schedule": every entry must be five cron fields of printable ASCII separated by single spaces, got ${JSON.stringify(entry)}`,
+        `org config "${key}": every entry must be five cron fields GitHub Actions accepts, separated by single spaces, got ${JSON.stringify(entry)}`,
       );
     }
   }
@@ -352,9 +438,9 @@ function parsePolicy(raw: unknown): SweeperUpdatePolicy {
  * @returns the resolved config.
  * @throws Error naming the offending key when any value fails its key's
  *   check — a wrong shape, a `dependabot-ignore` pattern repeated or
- *   found in an effective named group, or a `pr-automation-identity`
- *   value that can render a `__…__` run — or when the text is not a JSON
- *   object.
+ *   found in an effective named group, a schedule entry GitHub Actions
+ *   rejects, or a `pr-automation-identity` value that can render a
+ *   `__…__` run — or when the text is not a JSON object.
  */
 export function parseOrgConfig(
   text: string,
@@ -390,7 +476,12 @@ export function parseOrgConfig(
       ? { prAutomationIdentity: parseIdentity(parsed["pr-automation-identity"]) }
       : {}),
     ...("auto-rebase-schedule" in parsed
-      ? { autoRebaseSchedule: parseAutoRebaseSchedule(parsed["auto-rebase-schedule"]) }
+      ? {
+          autoRebaseSchedule: parseSchedule("auto-rebase-schedule", parsed["auto-rebase-schedule"]),
+        }
+      : {}),
+    ...("sweep-schedule" in parsed
+      ? { sweepSchedule: parseSchedule("sweep-schedule", parsed["sweep-schedule"]) }
       : {}),
     ...("version-pin" in parsed ? { versionPin: parseVersionPin(parsed["version-pin"]) } : {}),
     sweeperUpdatePolicy:
@@ -402,9 +493,10 @@ export function parseOrgConfig(
 }
 
 /**
- * Read an org config file and parse it. A missing or unreadable file is
- * a hard error: the path was stated explicitly by the invoker, so its
- * absence is a misconfiguration rather than "no config".
+ * Read an org config file, parse it, and hash its raw bytes into
+ * {@link OrgConfig.configHash}. A missing or unreadable file is a hard
+ * error: the path was stated explicitly by the invoker, so its absence
+ * is a misconfiguration rather than "no config".
  *
  * @param path the file path `GH_REPO_CONFIG_FILE` named.
  * @param onWarning where each unknown key's warning goes; defaults to
@@ -414,15 +506,18 @@ export async function readOrgConfig(
   path: string,
   onWarning: OrgConfigWarningSink = warnOnStderr,
 ): Promise<OrgConfig> {
-  let text: string;
+  let bytes: Buffer;
   try {
-    text = await readFile(path, "utf8");
+    bytes = await readFile(path);
   } catch (err) {
     throw new Error(
       `org config file ${path} could not be read: ${err instanceof Error ? err.message : String(err)}`,
     );
   }
-  return parseOrgConfig(text, onWarning);
+  return {
+    ...parseOrgConfig(bytes.toString("utf8"), onWarning),
+    configHash: createHash("sha256").update(bytes).digest("hex").slice(0, 8),
+  };
 }
 
 /**

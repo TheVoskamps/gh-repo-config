@@ -7,7 +7,8 @@ schema — the `default_value` every repo without a value of its own falls
 back to.
 
 No other property the sweep uses takes part in this decision:
-`gh-repo-config-version` is the per-repo applied-release stamp, and
+`gh-repo-config-version` is the per-repo stamp of the release and the
+org config file last applied in full, and
 `gh-repo-config-private-code-security` chooses Code Security on a
 private repo that is already managed.
 
@@ -66,10 +67,21 @@ with its decision and the reason:
 Sweep of <org>: version=<version>, default=opt-out (gh-repo-config-mode default_value="opt-out"), <n> repo(s)
   <repo>: skip-unmanaged — not managed (mode=unset, default=opt-out)
   <repo>: converge — managed, stamp (unset) behind <version>
+  <repo>: converge — managed, stamp <stamp> does not carry the current config hash <hash>
+  <repo>: skip-current — managed, stamp <stamp> is current (<version>+cfg.<hash>)
 ```
 
-A repo's decision is `skip-unmanaged`, `skip-current` for a managed repo
-already stamped at the running version, or `converge`.
+A repo's decision is `skip-unmanaged`, `skip-current`, or `converge`,
+and the text after the dash is its reason:
+
+- `behind <version>` — the stamp names an older release than the one
+  running. `stamp (unset)` is a repo with no stamp: one never converged,
+  or one whose earlier converge did not complete.
+- `does not carry the current config hash <hash>` — the stamp was
+  written under other contents of the org config file, or with no config
+  file.
+- `is current (<stamp>)` — the parenthesis is the stamp this sweep
+  writes, which is the bare version when it runs with no config file.
 
 What the header's parenthesis reports, and what the run exits with:
 
@@ -138,6 +150,49 @@ reading the dry run's log:
 
 A flagged repo that reads anything but `opt-out`, or that the dry run
 logs as `converge` or `skip-current`, is managed: flag it again and
-repeat the check. Then review each converging repo's `would change`
-line, and let the next scheduled tick run or dispatch the workflow
-without `dry-run`.
+repeat the check.
+
+Then review what the real run would do to each converging repo. After
+its `converge` line, the repo logs one of these:
+
+- `<n> file(s) would change (dry-run, no PR)` — the real run opens a
+  converger PR carrying those files.
+- `<n> file(s) would change (dry-run, PR #<N> would be updated) (<url>)`
+  — a converger PR is open, and the real run moves its branch to a new
+  commit: the branch holds other files, or the default branch moved
+  since it was written.
+- `PR #<N> unchanged (<url>)` — the open converger PR already holds the
+  files on the default branch's current head, and the real run leaves
+  its branch alone.
+- `no diff, no PR` — the default branch already holds every rendered
+  file.
+- `no diff, obsolete PR #<N> would be closed (<url>)` — the default
+  branch already holds every rendered file, and the real run closes the
+  converger PR an earlier run left open.
+
+The dry run also logs each open PR the converger App authored on a
+managed repo, except one the repo's line above says would be closed, as
+`<repo>#<N>: <outcome> — <reason>`, settled as the real run would leave
+it: in the draft state that run would set and, where it would move the
+branch, on the commit it would move it to.
+
+- `merged` — the real run would merge it. A PR it would first update
+  reads `merged` only where the default branch requires no checks.
+- `pending` — a required check has yet to pass. On a PR the real run
+  would update that is every required check, since none has run on the
+  new commit.
+- `blocked` — a required check is red.
+- `awaiting-human` — the PR is a draft, or changes the sweeper repo's
+  own sweep workflow under `sweeper-update-policy: manual`. A draft the
+  real run would mark ready is read on its checks instead.
+- `awaiting-retry` — the real run would leave the PR open without
+  reading its checks:
+  - the repo's converge failed, so the PR may be one it would have
+    closed or replaced;
+  - the repo is stamped current, so no converge ran, and the PR is on
+    the converger's branch, `gh-repo-config/converge`. It stays open
+    until the repo is next converged;
+  - the PR is listed at another head than the one the converge read.
+
+Let the next scheduled tick run, or dispatch the workflow without
+`dry-run`.

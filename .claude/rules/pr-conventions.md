@@ -7,7 +7,8 @@ Every PR bumps `version` in the root `package.json` past main's
 `main`'s source tree: the release the org's `version-pin` names, else
 the latest. A release is cut by pushing a `vX.Y.Z` tag that
 `release.yml` requires to equal `package.json`'s `version`, and the
-sweep skips every repo already stamped at the version it runs.
+sweep skips every repo already stamped at the version it runs, unless
+the org's `gh-repo-config.json` changed since that stamp.
 `release.yml` releases only from a tag on a merge commit on `main`'s
 first-parent history, and rejects every other tag. A tag is pushed
 independently of any PR, so no PR can count on `main`'s current version
