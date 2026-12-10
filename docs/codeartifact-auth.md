@@ -318,18 +318,19 @@ from:
 | Armed when | a Node package manager is present on the PR head | the default branch tracks a `package-lock.json`, `pnpm-lock.yaml` or `yarn.lock`; one under `node_modules`, `cdk.out` or `.build` does not count |
 | On a failed role assumption | the required check fails | the job fails and none of its passes run |
 
-The job holds an App token that can push, so every script it runs is
-the default branch's copy, never a PR head's. The action and its script
-run while the default-branch checkout is in place. The job takes
-`auto-rebase-lockfile-regen.sh` before any PR head is checked out, so a
-PR head that rewrites the script does not change what runs with the App
-token and the CodeArtifact configuration. It reads the script into
-memory before the first regen, so nothing a regen runs can rewrite the
-script a later PR's regen runs.
+The job holds an App token that can push, so every script the job
+itself invokes is the default branch's copy. A PR head still supplies
+the manifests the regen resolves, and anything npm or pnpm loads or
+executes because a file the head tracks names it, a script the head
+tracks included. Its pnpmfile, whose hooks run in the regen's pnpm
+process, is one such.
 
-A PR head still supplies the manifests the regen resolves, and anything
-npm or pnpm loads or executes because a file the head tracks names it.
-Its pnpmfile, whose hooks run in the regen's pnpm process, is one such.
+The action and its script run while the default-branch checkout is in
+place. The job takes `auto-rebase-lockfile-regen.sh` before any PR head
+is checked out, so a PR head that rewrites the script does not change
+the copy the job invokes. It reads the script into memory before the
+first regen, so nothing a regen runs can rewrite the script a later
+PR's regen runs.
 
 Where the default branch tracks none of those lockfiles, the job skips
 the action and the lockfile-regen pass still runs. A PR that adds the
