@@ -137,11 +137,10 @@
 #     integrity check never needs scripts to run, so none are allowed.
 #     `--ignore-scripts` does not stop pnpm loading a PR head's
 #     `.pnpmfile.cjs`, so its hooks still run in the install and can
-#     read the CodeArtifact token and the AWS session credentials
-#     (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`)
-#     the CodeArtifact step exports to every later step. The gate script
-#     starts without the OIDC token-request variables `id-token: write`
-#     sets, and the checkout persists no credential.
+#     read the CodeArtifact token. The gate script starts without the AWS
+#     session the CodeArtifact step exports to every later step and
+#     without the OIDC request variables `id-token: write` sets, and the
+#     checkout persists no credential.
 #
 # Placeholders:
 #   __DEFAULT_BRANCH__   Default branch of the target repo. The gate
@@ -260,18 +259,18 @@ jobs:
           # `packageManager` pins no pnpm version, which would redden this
           # required check on every PR. Without a root pin it is skipped,
           # and `Set up the latest pnpm` installs the latest pnpm instead.
-          # Neither runs where pnpm/action-setup throws on the root
+          # Neither runs where pnpm/action-setup cannot read the root
           # package.json, and `pnpm_root_unreadable` then tells the install
           # below to fail each pnpm manifest naming that file as the cause.
           pnpm_root_unreadable=false
           if [ "${pnpm}" = "true" ]; then
             root_pm="$(node -e '
           // The root package.json as pnpm/action-setup@73e46992 reads it:
-          // "unreadable" where the action throws on it, which is when it
-          // exists and cannot be read, does not parse as JSON, or is null;
-          // "pinned" where its packageManager is a string starting
-          // "pnpm@" with a version before any "+"; and "none" otherwise,
-          // a missing file included.
+          // "unreadable" where the action cannot read it, which is when it
+          // exists and cannot be read, does not parse as JSON, is null, or
+          // has a packageManager string starting "pnpm@" with no version
+          // before any "+"; "pinned" where that string has a version there;
+          // and "none" otherwise, a missing file included.
           const fs = require("fs");
           let manifest = {};
           try {
@@ -279,12 +278,13 @@ jobs:
           } catch (error) {
             if (error.code !== "ENOENT") manifest = null;
           }
+          const pm = manifest === null ? undefined : manifest.packageManager;
           if (manifest === null) {
             console.log("unreadable");
+          } else if (typeof pm === "string" && pm.startsWith("pnpm@")) {
+            console.log(pm.slice(5).split("+")[0] === "" ? "unreadable" : "pinned");
           } else {
-            const pm = manifest.packageManager;
-            const pinned = typeof pm === "string" && pm.startsWith("pnpm@") && pm.slice(5).split("+")[0] !== "";
-            console.log(pinned ? "pinned" : "none");
+            console.log("none");
           }
           ')"
             case "${root_pm}" in
@@ -315,10 +315,13 @@ jobs:
       # The Node version `Set up Node` installs, read from the PR head this
       # job checked out, with the lockfile regen's detection text. Guarded
       # as `Set up Node` is, so a Node version file never fails or changes
-      # the job of a repo with no Node package manager present.
+      # the job of a repo with no Node package manager present. A
+      # candidate in no accepted form fails the job.
       - name: Detect the Node version
         id: node-version
         if: ${{ steps.detect.outputs.node == 'true' }}
+        env:
+          REJECTED_CANDIDATE: fail
         run: |
           set -euo pipefail
           detected=""
@@ -502,8 +505,18 @@ jobs:
                   sys.exit(0)
           print(22)
           ')"; then
-            echo "::error::${detected}"
-            exit 1
+            # REJECTED_CANDIDATE, which each workflow sets on this step,
+            # decides what a candidate in no accepted form does: `fail`
+            # fails the step with the message as an error, and `warn`
+            # writes it as a warning and reports `rejected=true`, leaving
+            # `version` unset.
+            if [ "${REJECTED_CANDIDATE}" != "warn" ]; then
+              echo "::error::${detected}"
+              exit 1
+            fi
+            echo "::warning::${detected}"
+            echo "rejected=true" >> "${GITHUB_OUTPUT}"
+            exit 0
           fi
           node_version="${detected%%$'\n'*}"
           if [ "${detected}" != "${node_version}" ]; then
@@ -524,12 +537,13 @@ jobs:
 
       # No `version` input: the action installs the pnpm the root
       # package.json's `packageManager` pins, so the detect step arms it
-      # only where that field pins pnpm. The gate script then fails any
-      # pnpm manifest whose nearest `packageManager` pins a different
-      # version, or that has no pnpm to run at all. Both pnpm setups run
-      # BEFORE the CodeArtifact auth step, so the action's own bootstrap
-      # install resolves pnpm from the public registry rather than the
-      # repo's.
+      # only where that field pins pnpm. The gate script installs, with
+      # npm, the pnpm a manifest's nearest `packageManager` pins where
+      # that differs from this one or no pnpm can be run, and fails a
+      # manifest that pins none where no pnpm can be run. Both pnpm
+      # setups run BEFORE the CodeArtifact auth step, so the action's own
+      # bootstrap install resolves pnpm from the public registry rather
+      # than the repo's.
       - name: Set up pnpm
         if: ${{ steps.detect.outputs.pnpm == 'true' }}
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
@@ -623,13 +637,20 @@ jobs:
           # Run-all-then-fail: never short-circuit, so one PR iteration
           # surfaces every drifted package manager.
           # The gate script runs package managers on the PR head's
-          # manifests, so it starts without the variables this job's
-          # `id-token: write` puts in every step's environment, and no
-          # pnpmfile hook can mint an OIDC token.
+          # manifests, so it starts without the AWS session the
+          # CodeArtifact step exports and the OIDC request variables this
+          # job's `id-token: write` sets, keeping the package-manager
+          # configuration the CodeArtifact step wrote, so no pnpmfile hook
+          # can read the session or mint an OIDC token.
           rc=0
           for pm in "${pms[@]}"; do
             echo "=== install-gate: ${pm} ==="
             if env \
+              -u AWS_ACCESS_KEY_ID \
+              -u AWS_SECRET_ACCESS_KEY \
+              -u AWS_SESSION_TOKEN \
+              -u AWS_REGION \
+              -u AWS_DEFAULT_REGION \
               -u ACTIONS_ID_TOKEN_REQUEST_TOKEN \
               -u ACTIONS_ID_TOKEN_REQUEST_URL \
               bash .github/scripts/dependency-install-gate.sh "${pm}"; then
