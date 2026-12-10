@@ -75,7 +75,10 @@ converged.
 Each sweep replaces a pull request description that is not the one it
 renders, a hand edit included. The description therefore lists the
 files the pull request changes now, and explains the draft hold exactly
-while the pull request is held.
+while the pull request changes the sweeper repo's own sweep workflow
+under `sweeper-update-policy: manual`, the hold the sweep itself places.
+The description of a pull request a maintainer converted to a draft by
+hand explains nothing.
 
 A pull request can merge or be closed while the sweep is comparing a
 repo's files with it, which leaves that comparison out of date, so the

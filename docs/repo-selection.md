@@ -171,9 +171,10 @@ its `converge` line, the repo logs one of these:
   converger PR an earlier run left open.
 
 The dry run also logs each open PR the converger App authored on a
-managed repo as `<repo>#<N>: <outcome> — <reason>`, settled as the real
-run would leave it: in the draft state that run would set and, where it
-would move the branch, on the commit it would move it to.
+managed repo, except one the repo's line above says would be closed, as
+`<repo>#<N>: <outcome> — <reason>`, settled as the real run would leave
+it: in the draft state that run would set and, where it would move the
+branch, on the commit it would move it to.
 
 - `merged` — the real run would merge it. A PR it would first update
   reads `merged` only where the default branch requires no checks.
