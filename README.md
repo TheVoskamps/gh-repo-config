@@ -102,13 +102,22 @@ would add toil, not scrutiny. The required checks on each converger
 pull request are what still bind: a red check leaves the pull request
 open, which is the escalation to a human.
 
-On a repo stamped current, green checks do not merge a pull request on
-the work branch. No converge runs there, so the sweep leaves that pull
-request open, whatever its checks say, until the repo is next converged,
+On a repo stamped current, the sweep does not merge a pull request on
+the work branch, whatever its checks say. No converge runs there, so the
+sweep leaves that pull request open until the repo is next converged,
 when the converge closes it or brings it to that run's files. The stamp
 says the default branch already holds the current files, so such a
 pull request, an obsolete one someone reopened for instance, could only
 replace them, and the stamp would keep every later sweep from noticing.
+
+That hold is the sweep's alone. The `auto-enable-automerge` workflow
+each managed repo carries enables GitHub's native auto-merge on a pull
+request when it is reopened, unless it is a draft or carries the
+`do-not-merge` label, and native auto-merge merges it once the rules on
+the default branch are met. Under `protect-main` those include an
+approving review and a code-owner review, so green checks alone do not
+merge it: approving a reopened obsolete pull request is what lets it
+replace the current files.
 
 ### The applied version and config are an org custom property
 
