@@ -99,7 +99,7 @@ export interface MergeClientOptions {
 export type MergeOutcome =
   /** All required checks green, mergeable, and (unless dryRun) merged. */
   | "merged"
-  /** A required check is red, or GitHub reports the PR not mergeable. */
+  /** A required check is red. */
   | "blocked"
   /**
    * No required check is red but at least one is still pending, which is

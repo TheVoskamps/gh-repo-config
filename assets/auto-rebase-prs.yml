@@ -79,8 +79,8 @@ on:
     #
     # DST CHOICE (applies to the weekday window): UNION OF PDT AND PST,
     # i.e. slight over-coverage rather than a single-offset anchor.
-    # GitHub cron is UTC-only with no timezone support, so a Pacific
-    # window drifts an hour across DST and something has to give.
+    # These entries set no `timezone`, so GitHub runs them in UTC, a
+    # Pacific window drifts an hour across DST, and something has to give.
     # Anchoring on one offset is exact for eight months and an hour
     # wrong for four -- and wrong in the direction that clips a real
     # working hour. The union is never wrong in that direction; it just
