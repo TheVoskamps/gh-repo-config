@@ -149,7 +149,12 @@ export { readOrgCommunityFiles, COMMUNITY_SOURCE_REPO } from "./converge/communi
 
 export { ASSETS_DIR, readAssetText } from "./converge/assets.js";
 
-export { convergeRepoFiles, CONVERGE_BRANCH, type ConvergeResult } from "./converge/writer.js";
+export {
+  convergeRepoFiles,
+  CONVERGE_BRANCH,
+  type ConvergeOptions,
+  type ConvergeResult,
+} from "./converge/writer.js";
 
 export { reconcilePins } from "./converge/pin-reconcile.js";
 

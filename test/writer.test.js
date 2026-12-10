@@ -1527,8 +1527,8 @@ function gitRepo() {
   return {
     state,
     calls,
-    converge: (options = {}) =>
-      convergeRepoFiles(client, OWNER, REPO, false, {
+    converge: (options = {}, dryRun = false) =>
+      convergeRepoFiles(client, OWNER, REPO, dryRun, {
         ...CONVERGE_OPTIONS,
         communityFiles: {},
         ...options,
@@ -1692,4 +1692,45 @@ test("a converger PR that auto-rebase-prs rebased onto a newer default branch ke
     [CONVERGER_LOGIN, "pr-automation[bot]"],
   );
   assert.equal(repo.fileAt(repo.state.branch, ".changeset/a.md"), "a\n");
+});
+
+test("another author's commit changing the trust anchor drafts the sweeper-repo PR it is kept or replayed on (issue #92)", async () => {
+  const repo = gitRepo();
+  await repo.converge(SWEEPER_OPTIONS);
+  // The PR merges, so the default branch holds the anchor as rendered.
+  repo.state.main = repo.state.branch;
+  repo.state.pr = undefined;
+  const options = { ...SWEEPER_OPTIONS, ...EDITED };
+  const opened = await repo.converge(options);
+  assert.deepEqual(opened.changed, [AUTO_REBASE_PATH]);
+  assert.equal(opened.pullRequest.draft, false);
+
+  repo.push("alice", "Edit the sweeper", { [SWEEPER_WORKFLOW_PATH]: "mine\n" });
+
+  // Kept in place on an unchanged branch, and as a dry run reports it.
+  const dryKept = await repo.converge(options, true);
+  assert.equal(dryKept.pullRequest.unchanged, true);
+  assert.equal(dryKept.pullRequest.draft, true);
+  repo.calls.length = 0;
+  const kept = await repo.converge(options);
+  assert.equal(kept.pullRequest.unchanged, true);
+  assert.equal(kept.pullRequest.draft, true);
+  assert.deepEqual(repo.calls, ["convertPullRequestToDraft"]);
+
+  // Replayed onto a new converger commit, and as a dry run reports it.
+  repo.advanceMain({ "README.md": "hello again\n" });
+  const dryReplayed = await repo.converge(options, true);
+  assert.equal(dryReplayed.outdatedPullRequest.draft, true);
+  repo.calls.length = 0;
+  const replayed = await repo.converge(options);
+  assert.deepEqual(replayed.changed, [AUTO_REBASE_PATH]);
+  assert.equal(replayed.pullRequest.updated, true);
+  assert.equal(replayed.pullRequest.draft, true);
+  assert.equal(repo.fileAt(repo.state.branch, SWEEPER_WORKFLOW_PATH), "mine\n");
+  assert.deepEqual(repo.calls, [
+    "createCommit",
+    "createCommit",
+    "setBranchRef",
+    "convertPullRequestToDraft",
+  ]);
 });

@@ -431,9 +431,11 @@ const CONVERGE_SKIPPED_REASON =
  * Settle one listed PR of a repo in the merge pass, merging it when it is
  * green and its listed head is one the sweep may merge. The PR file
  * convergence reported on, or the one on {@link CONVERGE_BRANCH} when that
- * step failed or the repo was not due, is never merged at a head not known to
- * be this tick's commit: its checks may be green while it holds files this
- * tick did not converge the repo to. Such a PR is still reported as held for
+ * step failed or the repo was not due, is never merged at a head other than
+ * the one this tick's file convergence left on the branch: its checks may be
+ * green while it holds files this tick did not converge the repo to. That
+ * head is the converger's commit, or another author's commit kept on top of
+ * it. Such a PR is still reported as held for
  * a human when it is. Any other PR may be merged at its listed head.
  *
  * A dry run settles the PR file convergence reported on as the real run
@@ -494,7 +496,7 @@ async function settlePullRequest(
         pr,
         outcome: "awaiting-retry",
         checks: [],
-        reason: `PR head is ${pr.headSha}, not this sweep's commit ${headSha} — retrying next tick`,
+        reason: `PR head is ${pr.headSha}, not the head this sweep left on the branch, ${headSha} — retrying next tick`,
       }
     );
   }
