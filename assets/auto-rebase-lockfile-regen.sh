@@ -92,7 +92,8 @@
 #        the desync signature, its regen command failed, its regen did
 #        not make the replay pass, no pnpm can be run and its nearest
 #        `packageManager` pins none, that field cannot be read or pins a
-#        pnpm version that this script cannot install, or its directory
+#        pnpm version that this script cannot install, it is a pnpm
+#        lockfile and PNPM_ROOT_UNREADABLE is `true`, or its directory
 #        tracks both package-lock.json and pnpm-lock.yaml.
 #        The caller MUST NOT push; leave the PR for a human.
 #   3 -- nothing to do: every npm and pnpm manifest already replays
