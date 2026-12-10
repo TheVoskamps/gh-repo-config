@@ -1153,8 +1153,11 @@ jobs:
             #
             # The script runs npm and pnpm over the PR head's manifests,
             # so it starts without the AWS session, the OIDC request
-            # variables, and the App token: it keeps only the
+            # variables, and the App token's environment variable: of the
+            # credentials in its environment it keeps only the
             # package-manager configuration the CodeArtifact step wrote.
+            # The App token the checkout persisted in .git/config stays
+            # readable (see the header).
             set +e
             env \
               -u AWS_ACCESS_KEY_ID \
