@@ -16,7 +16,8 @@
  *   (force-update the ref) rather than opening a second PR — unless it
  *   already holds exactly that tree on exactly that parent, in which
  *   case it is left alone, since an identical re-push restarts the PR's
- *   checks and holds off the merge pass for nothing.
+ *   checks and holds off the merge pass for nothing. A branch whose PR was
+ *   closed without merging is reset the same way, and a new PR opened on it.
  * - **Whole-file compare.** A file differs when its content differs OR
  *   (for a script) its content matches but its mode is not `100755`.
  * - **No diff → no branch, no PR.** An already-converged repo gets no
@@ -321,9 +322,13 @@ async function attemptConverge(
       return { changed: changedPaths, noop: false };
     }
     const { number, url } = existingPr;
-    const headSha = await branchHeadHoldingTree(client, owner, repo, baseSha, (head) =>
-      commitHoldsFiles(client, owner, repo, head, existingTree, changed),
-    );
+    const branchHead = await client.findBranchHeadSha(owner, repo, CONVERGE_BRANCH);
+    const headSha =
+      branchHead === undefined
+        ? undefined
+        : await branchHeadHoldingTree(client, owner, repo, baseSha, branchHead, (head) =>
+            commitHoldsFiles(client, owner, repo, head, existingTree, changed),
+          );
     return headSha === undefined
       ? { changed: changedPaths, noop: false, outdatedPullRequest: { number, url, draft } }
       : {
@@ -333,18 +338,22 @@ async function attemptConverge(
         };
   }
 
-  // Reset the fixed work branch onto a new commit (force-update when a
-  // prior-run branch is still around), then open the PR unless one is
-  // already open for that branch (in which case the branch update
-  // already carries the new files into the existing PR). An open PR's
-  // branch that already holds this tree on this base is left untouched.
+  // Reset the fixed work branch onto a new commit, then open the PR unless
+  // one is already open for that branch (in which case the branch update
+  // already carries the new files into the existing PR). Whether the
+  // branch exists decides create versus force-update, not whether a PR is
+  // open: a PR closed without merging leaves its branch behind. An open
+  // PR's branch that already holds this tree on this base is left
+  // untouched.
+  const branchHead = await client.findBranchHeadSha(owner, repo, CONVERGE_BRANCH);
   const heldSha =
-    existingPr !== undefined
+    existingPr !== undefined && branchHead !== undefined
       ? await branchHeadHoldingTree(
           client,
           owner,
           repo,
           baseSha,
+          branchHead,
           (_, headTreeSha) => headTreeSha === treeSha,
         )
       : undefined;
@@ -353,7 +362,7 @@ async function attemptConverge(
     heldSha ??
     (await client.createCommit(owner, repo, commitMessage(changedPaths), treeSha, baseSha));
   if (!unchanged) {
-    await client.setBranchRef(owner, repo, CONVERGE_BRANCH, headSha, existingPr !== undefined);
+    await client.setBranchRef(owner, repo, CONVERGE_BRANCH, headSha, branchHead !== undefined);
   }
 
   const body = pullRequestBody(changedPaths, holdForHuman);
@@ -444,6 +453,7 @@ async function createConvergedTree(
  * and `holdsTree` accepts it. A default branch that moved since that commit
  * fails the parent test, so the branch is still reset onto the new head.
  *
+ * @param headSha the branch's head commit.
  * @param holdsTree whether the head, given as its commit SHA and tree SHA,
  *   has the tree this tick would write.
  */
@@ -452,9 +462,9 @@ async function branchHeadHoldingTree(
   owner: string,
   repo: string,
   baseSha: string,
+  headSha: string,
   holdsTree: (headSha: string, treeSha: string) => boolean | Promise<boolean>,
 ): Promise<string | undefined> {
-  const headSha = await client.getBranchHeadSha(owner, repo, CONVERGE_BRANCH);
   const head = await client.getCommit(owner, repo, headSha);
   const holds =
     head.parentShas.length === 1 &&

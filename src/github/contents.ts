@@ -17,7 +17,8 @@
  *
  * REST surface used:
  * - Repo metadata (default branch): `GET /repos/{o}/{r}`.
- * - Branch head SHA: `GET /repos/{o}/{r}/git/ref/heads/{branch}`.
+ * - Branch head SHA, or a 404 for an absent branch:
+ *   `GET /repos/{o}/{r}/git/ref/heads/{branch}`.
  * - Recursive tree read (existing path → blob or gitlink sha + mode):
  *   `GET /repos/{o}/{r}/git/trees/{sha}?recursive=1`.
  * - Blob content read (compare existing vs desired):
@@ -229,12 +230,32 @@ export class ContentsClient {
     return body.default_branch;
   }
 
-  /** Read a branch's head commit SHA. */
+  /**
+   * Read a branch's head commit SHA.
+   *
+   * @throws when the branch does not exist.
+   */
   async getBranchHeadSha(owner: string, repo: string, branch: string): Promise<string> {
+    const sha = await this.findBranchHeadSha(owner, repo, branch);
+    if (sha === undefined) {
+      throw new Error(`Failed to read ref heads/${branch} for ${owner}/${repo}: 404 Not Found`);
+    }
+    return sha;
+  }
+
+  /** Read a branch's head commit SHA, or `undefined` when the branch does not exist. */
+  async findBranchHeadSha(
+    owner: string,
+    repo: string,
+    branch: string,
+  ): Promise<string | undefined> {
     const res = await this.doFetch(
       `${this.apiBase}/repos/${owner}/${repo}/git/ref/heads/${branch}`,
       { headers: this.headers() },
     );
+    if (res.status === 404) {
+      return undefined;
+    }
     const body = await this.json<RawRef>(
       res,
       `Failed to read ref heads/${branch} for ${owner}/${repo}`,
@@ -414,17 +435,14 @@ export class ContentsClient {
   }
 
   /**
-   * Point the work branch at `commitSha`. Creates the ref when it does
-   * not exist; otherwise force-updates it (the converger owns the
-   * branch, and updating a stale prior-run branch is the intended
-   * "reset onto the current default head" behavior).
+   * Point the work branch at `commitSha`: create the ref, or force-update
+   * it when it exists (the converger owns the branch, and resetting it is
+   * the intended "reset onto the current default head" behavior).
    *
-   * @param exists `true` when the caller knows the branch exists, which
-   *   saves the create attempt. `false` claims nothing: a branch can
-   *   outlive its PR, and the create GitHub then refuses as "Reference
-   *   already exists" falls back to the force-update.
-   * @throws when GitHub refuses the create for any other reason, such as a
-   *   ruleset restricting branch creation, with GitHub's own message.
+   * @param exists whether the branch exists, as the caller read it with
+   *   {@link ContentsClient.findBranchHeadSha}.
+   * @throws when GitHub refuses the write, with GitHub's own message for a
+   *   refused create, such as a ruleset restricting branch creation.
    */
   async setBranchRef(
     owner: string,
@@ -440,16 +458,13 @@ export class ContentsClient {
         body: JSON.stringify({ ref: `refs/heads/${branch}`, sha: commitSha }),
       });
       const what = `Failed to create ref heads/${branch} for ${owner}/${repo}`;
-      if (res.status !== 422) {
-        await this.json<unknown>(res, what);
-        return;
-      }
       // GitHub answers 422 for every refused create, and only the message
-      // tells an existing branch from the rest.
-      const text = await res.text();
-      if (!text.includes("Reference already exists")) {
-        throw new Error(`${what}: 422 ${res.statusText} — ${text}`);
+      // says why.
+      if (res.status === 422) {
+        throw new Error(`${what}: 422 ${res.statusText} — ${await res.text()}`);
       }
+      await this.json<unknown>(res, what);
+      return;
     }
     const res = await this.doFetch(
       `${this.apiBase}/repos/${owner}/${repo}/git/refs/heads/${branch}`,

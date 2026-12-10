@@ -125,6 +125,7 @@ function fakeRepo({ sweeper = false } = {}) {
       if (sha === undefined) throw new Error(`no ref heads/${branch}`);
       return sha;
     },
+    findBranchHeadSha: async (o, r, branch) => (branch === "main" ? state.main : state.branch),
     readTree: async (o, r, sha) => commits.get(sha).tree,
     readBlob: async (o, r, sha) => blobs.get(sha),
     createBlob: async (o, r, content) => blobSha(content),
@@ -146,6 +147,7 @@ function fakeRepo({ sweeper = false } = {}) {
     setBranchRef: async (o, r, branch, sha, exists) =>
       write("setBranchRef", () => {
         if (exists && state.branch === undefined) throw new Error(`no ref heads/${branch}`);
+        if (!exists && state.branch !== undefined) throw new Error("Reference already exists");
         state.branch = sha;
       }),
     findOpenPullRequest: async () => {

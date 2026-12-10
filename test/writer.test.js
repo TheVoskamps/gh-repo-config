@@ -113,12 +113,24 @@ function readRoutes({ treeEntries = {}, blobs = {}, community = {} }) {
 
 // Write routes: blob/tree/commit creation, ref set, PR list/create, the
 // close and body update of `OPEN_PR_7`, and the draft-state GraphQL
-// mutations. `branchHead` is the work branch's head commit an open PR
-// reports; its default differs from the tree and parent this converge
-// writes, so the branch is reset.
-function writeRoutes({ openPr = [], branchHead = { tree: "oldtree", parents: ["oldbase"] } } = {}) {
+// mutations. `branchHead` is the work branch's head commit; its default
+// differs from the tree and parent this converge writes, so the branch is
+// reset. The work branch exists when `branchExists`, by default exactly
+// when a PR is open on it.
+function writeRoutes({
+  openPr = [],
+  branchHead = { tree: "oldtree", parents: ["oldbase"] },
+  branchExists = openPr.length > 0,
+} = {}) {
   return [
-    { match: `/git/ref/heads/${CONVERGE_BRANCH}`, body: { object: { sha: "branchhead" } } },
+    branchExists
+      ? { match: `/git/ref/heads/${CONVERGE_BRANCH}`, body: { object: { sha: "branchhead" } } }
+      : {
+          match: `/git/ref/heads/${CONVERGE_BRANCH}`,
+          status: 404,
+          statusText: "Not Found",
+          body: { message: "Not Found" },
+        },
     {
       match: "/git/commits/branchhead",
       body: {
@@ -203,7 +215,7 @@ test("empty target → all files changed, blobs+tree+commit+ref+PR created", asy
   });
 
   // A blob was created per changed file; a new ref was created (POST),
-  // not force-updated (PATCH), since no PR was open.
+  // not force-updated (PATCH), since the work branch did not exist.
   const blobPosts = fetch.calls.filter((c) => c.method === "POST" && c.url.includes("/git/blobs"));
   assert.equal(blobPosts.length, result.changed.length);
   assert.equal(
@@ -353,21 +365,28 @@ test("a work branch GitHub refuses to create throws GitHub's reason, and is not 
   );
 });
 
-test("a work branch left without an open PR is force-updated, and a new PR opened from it", async () => {
+test("a work branch left by a closed PR is force-updated without a create, and a new PR opened from it", async () => {
   const fetch = fakeFetch([
     ...readRoutes({ treeEntries: {}, blobs: {} }),
-    refCreateRefused("Reference already exists"),
-    ...writeRoutes({ openPr: [] }),
+    ...writeRoutes({ openPr: [], branchExists: true }),
   ]);
   const client = new ContentsClient({ token: "t", fetch });
   const result = await convergeRepoFiles(client, OWNER, REPO, false);
-  assert.equal(result.pullRequest.number, 42);
+  assert.deepEqual(result.pullRequest, {
+    number: 42,
+    url: "https://example/pr/42",
+    headSha: "newcommit",
+    updated: false,
+    unchanged: false,
+    draft: false,
+  });
+  assert.deepEqual(
+    commitPosts(fetch).map((c) => [c.body.tree, c.body.parents]),
+    [["newtree", ["basecommit"]]],
+  );
   assert.deepEqual(
     refWrites(fetch).map((c) => [c.method, c.body]),
-    [
-      ["POST", { ref: `refs/heads/${CONVERGE_BRANCH}`, sha: "newcommit" }],
-      ["PATCH", { sha: "newcommit", force: true }],
-    ],
+    [["PATCH", { sha: "newcommit", force: true }]],
   );
 });
 

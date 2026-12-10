@@ -628,6 +628,10 @@ test("runSweepFromEnv drives runSweep against the real CURRENT_VERSION", async (
         json: async () => ({ object: { sha: "basecommit" } }),
       };
     }
+    // No converge branch is left from an earlier sweep.
+    if (url.includes("/git/ref/heads/gh-repo-config/converge")) {
+      return { ok: false, status: 404, statusText: "Not Found", json: async () => ({}) };
+    }
     if (url.includes("/git/trees/basecommit")) {
       return {
         ok: true,
