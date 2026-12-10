@@ -84,6 +84,11 @@
 #                                              replay and the regen
 #   (x) desynced files whose names only    -> exit 3, neither rewritten,
 #       end in a lockfile name                 no npm or pnpm run
+#   (y) desynced lockfiles under           -> exit 3, neither rewritten,
+#       node_modules/ and cdk.out/ at          no npm or pnpm run
+#       paths git quotes
+#   (z) fixable desyncs at paths git       -> exit 0, both rewritten
+#       quotes, outside the excluded trees
 #
 # Exit codes:
 #   0 -- all cases pass
@@ -672,6 +677,38 @@ check "x: pnpm-named file not rewritten" \
   grep -q '^sentinel: desync$' "$REPO_X/apps/web/old-pnpm-lock.yaml"
 check_lacks "x: no npm ran" ' npm ' "$FAKE_CALL_LOG"
 check_lacks "x: no pnpm ran" ' pnpm ' "$FAKE_CALL_LOG"
+
+# ---------------------------------------------------------------
+# Case (y): desynced lockfiles under node_modules/ and cdk.out/ at paths
+# git quotes -> exit 3, neither rewritten, no npm or pnpm run
+# ---------------------------------------------------------------
+REPO_Y="$TMP/case-y"
+git_init_repo "$REPO_Y"
+git -C "$REPO_Y" config core.quotePath true
+make_manifest "$REPO_Y" "node_modules/é" "desync"
+make_pnpm_manifest "$REPO_Y" 'cdk.out/a"b' "desync"
+run_case "y: quoted paths under excluded trees ignored" 3 "$REPO_Y"
+check "y: npm lockfile not regenerated" \
+  grep -q '"sentinel": "desync"' "$REPO_Y/node_modules/é/package-lock.json"
+check "y: pnpm lockfile not regenerated" \
+  grep -q '^sentinel: desync$' "$REPO_Y/cdk.out/a\"b/pnpm-lock.yaml"
+check_lacks "y: no npm ran" ' npm ' "$FAKE_CALL_LOG"
+check_lacks "y: no pnpm ran" ' pnpm ' "$FAKE_CALL_LOG"
+
+# ---------------------------------------------------------------
+# Case (z): fixable desyncs at paths git quotes, outside the excluded
+# trees -> exit 0, both rewritten in place
+# ---------------------------------------------------------------
+REPO_Z="$TMP/case-z"
+git_init_repo "$REPO_Z"
+git -C "$REPO_Z" config core.quotePath true
+make_manifest "$REPO_Z" "apps/é" "desync"
+make_pnpm_manifest "$REPO_Z" 'apps/a"b' "desync"
+run_case "z: quoted paths outside excluded trees regenerated" 0 "$REPO_Z"
+check "z: npm lockfile regenerated" \
+  grep -q '"sentinel": "fixed"' "$REPO_Z/apps/é/package-lock.json"
+check "z: pnpm lockfile regenerated" \
+  grep -q '^sentinel: fixed$' "$REPO_Z/apps/a\"b/pnpm-lock.yaml"
 
 # ---------------------------------------------------------------
 # Summary

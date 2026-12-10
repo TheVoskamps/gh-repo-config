@@ -112,27 +112,28 @@ esac
 # greps below are belt-and-suspenders in case any such path is ever
 # force-added. A lockfile matches by its exact name at any depth, so a
 # file whose name only ends in one, such as old-package-lock.json, is
-# not a lockfile.
+# not a lockfile. Paths are NUL-terminated (`-z`), so git never quotes
+# one and the greps' `^` anchors at the path's first character.
 discover() {
   case "$MODE" in
     npm)
-      git ls-files ':(glob)**/package-lock.json' \
-        | grep -vE '(^|/)(node_modules|cdk\.out|\.build)/' || true
+      git ls-files -z ':(glob)**/package-lock.json' \
+        | grep -zvE '(^|/)(node_modules|cdk\.out|\.build)/' || true
       ;;
     pnpm)
-      git ls-files ':(glob)**/pnpm-lock.yaml' \
-        | grep -vE '(^|/)(node_modules|cdk\.out|\.build)/' || true
+      git ls-files -z ':(glob)**/pnpm-lock.yaml' \
+        | grep -zvE '(^|/)(node_modules|cdk\.out|\.build)/' || true
       ;;
     yarn)
-      git ls-files ':(glob)**/yarn.lock' \
-        | grep -vE '(^|/)(node_modules|cdk\.out|\.build)/' || true
+      git ls-files -z ':(glob)**/yarn.lock' \
+        | grep -zvE '(^|/)(node_modules|cdk\.out|\.build)/' || true
       ;;
     *)
       # pip: requirements*.txt plus pyproject.toml (the latter is
       # validate-when-present: a deps-less, config-only pyproject is
       # filtered out by declares_deps() below, not installed here).
-      git ls-files '*requirements*.txt' '*pyproject.toml' \
-        | grep -vE '(^|/)(node_modules|cdk\.out|\.build)/' || true
+      git ls-files -z '*requirements*.txt' '*pyproject.toml' \
+        | grep -zvE '(^|/)(node_modules|cdk\.out|\.build)/' || true
       ;;
   esac
 }
@@ -171,7 +172,7 @@ PY
 present_mode() {
   local m="$1" line
   MODE="$m"
-  while IFS= read -r line; do
+  while IFS= read -r -d '' line; do
     [ -z "$line" ] && continue
     if [ "${line##*/}" = "pyproject.toml" ] && ! declares_deps "$line"; then
       continue
@@ -428,7 +429,7 @@ install_one() {
 # A pyproject.toml that declares no dependencies is dropped here so it
 # never enters the run loop and never affects no-manifests-green.
 MANIFESTS=()
-while IFS= read -r line; do
+while IFS= read -r -d '' line; do
   [ -z "$line" ] && continue
   if [ "${line##*/}" = "pyproject.toml" ] && ! declares_deps "$line"; then
     echo "Skipping $line (declares no dependencies)."
