@@ -67,7 +67,7 @@ export const CONVERGE_BRANCH = "gh-repo-config/converge";
 
 /** Outcome of converging one repo's files. */
 export interface ConvergeResult {
-  /** Files that differed from the target and were written (may be empty). */
+  /** Paths of the files that differed from the default branch's (may be empty). */
   readonly changed: readonly string[];
   /**
    * The PR that carries the changes, or `undefined` when nothing

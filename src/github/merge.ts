@@ -490,14 +490,15 @@ export class MergeClient {
     if (pr.draft) {
       // GitHub rejects a merge of a draft PR outright, so evaluating one
       // would spend the check-state reads to earn a doomed merge call
-      // and a cycling `awaiting-retry` every tick. No pass of this sweep
-      // clears it, which is what makes this `awaiting-human` rather than
-      // a retry — the same settled-by-a-person shape the reserved-path
-      // case has, and the same one a PR held by both must land in. The
-      // converge pass does mark a draft ready on a sweeper repo whose
-      // policy stopped reserving the anchor (`converge/files.ts`'s
-      // `sweeperPolicyReleasesHold`); that is the sweep withdrawing its
-      // own hold, and every other draft waits for a person.
+      // and a cycling `awaiting-retry` every tick. Retrying the merge
+      // never clears it, which is what makes this `awaiting-human` rather
+      // than a retry — the same settled-by-a-person shape the
+      // reserved-path case has, and the same one a PR held by both must
+      // land in. The converge pass does mark a draft ready on a sweeper
+      // repo whose policy stopped reserving the anchor
+      // (`converge/files.ts`'s `sweeperPolicyReleasesHold`), and closes
+      // one left on its work branch when the repo has no diff to land.
+      // Every other draft waits for a person.
       return {
         pr,
         outcome: "awaiting-human",

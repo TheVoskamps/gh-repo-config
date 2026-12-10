@@ -35,7 +35,7 @@ interface SemverCore {
  * (`1.2.3-rc.1`, `1.2.3+build5`). Returns `undefined` for a value that
  * has no parseable numeric core (including an empty or absent stamp, or
  * a core followed by anything other than end-of-string / `-` / `+`),
- * which the caller treats as "never (validly) stamped" and therefore
+ * which the caller treats as no finished converge on record and therefore
  * behind — the fail-safe direction. This is deliberately *not* a loose
  * "starts with digits" match: a corrupted stamp like `1.2.3junk` or
  * `1.2.3.4` must fail to parse and fall into the re-converge path rather

@@ -5,9 +5,9 @@ import { runSweep } from "../dist/index.js";
 // The #16 ordering gate: the protect-main ruleset step runs (and the repo
 // is stamped) only once the repo's file convergence has reached the
 // default branch this tick — file convergence was a no-op (nothing to
-// merge) OR its converger PR merged this tick. When the file PR is opened
-// this tick but not merged, the ruleset is deferred and the repo is not
-// stamped.
+// merge) OR the PR it wrote merged this tick. When that PR has not merged,
+// or another converger-authored PR merged this tick, the ruleset is
+// deferred and the repo is not stamped.
 
 function fakeClient({ repos }) {
   const stamped = [];
@@ -275,7 +275,7 @@ test("without a ruleset step injected, stamping keeps pre-#16 behavior (no order
   const report = await runSweep(client, "O", V, {
     log: () => {},
     // A file PR was opened but not merged — yet with no ruleset step,
-    // stamping is gated on the converge steps alone.
+    // an unmerged PR does not withhold the stamp.
     converge: () => ({
       changed: [".github/dependabot.yml"],
       pullRequest: { number: 1, url: "u", updated: false },
