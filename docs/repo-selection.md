@@ -159,16 +159,17 @@ its `converge` line, the repo logs one of these:
   converger PR carrying those files.
 - `<n> file(s) would change (dry-run, PR #<N> would be updated) (<url>)`
   — a converger PR is open, and the real run moves its branch to a new
-  commit: the branch holds other files, or the default branch moved
-  since it was written.
+  commit: the branch is in any state but the one `PR #<N> unchanged`
+  reports.
 - `PR #<N> unchanged (<url>)` — the open converger PR already holds the
   files on the default branch's current head, and the real run leaves
   its branch alone.
 - `no diff, no PR` — the default branch already holds every rendered
-  file.
+  file apart from `uses:` pins it holds newer.
 - `no diff, obsolete PR #<N> would be closed (<url>)` — the default
-  branch already holds every rendered file, and the real run closes the
-  converger PR an earlier run left open.
+  branch already holds every rendered file apart from `uses:` pins it
+  holds newer, and the real run closes the converger PR an earlier run
+  left open.
 
 The dry run also logs each open PR the converger App authored on a
 managed repo, except one the repo's line above says would be closed, as
@@ -192,7 +193,8 @@ branch, on the commit it would move it to.
   - the repo is stamped current, so no converge ran, and the PR is on
     the converger's branch, `gh-repo-config/converge`. It stays open
     until the repo is next converged;
-  - the PR is listed at another head than the one the converge read.
+  - the PR is listed at another head than the one the converge left on
+    the branch.
 
 Let the next scheduled tick run, or dispatch the workflow without
 `dry-run`.

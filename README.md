@@ -81,8 +81,9 @@ opens a new pull request.
 
 A converge that finds its pull request open, and still has files to
 change, replaces a description that is not the one it renders, a hand
-edit included. The description it renders lists the files the pull
-request changes, and explains the draft hold exactly while the pull
+edit included. The description it renders lists the files the
+converger's commit changes, leaving out those only another author's
+commit changes, and explains the draft hold exactly while the pull
 request changes the sweeper repo's own sweep workflow under
 `sweeper-update-policy: manual`, the hold the sweep itself places. For a
 pull request a maintainer converted to a draft by hand it explains
