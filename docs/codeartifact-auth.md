@@ -321,6 +321,17 @@ from:
 The job holds an App token that can push, so it runs the default
 branch's copy of the action and its script, never a PR head's.
 
+Where the default branch tracks none of those lockfiles, the job skips
+the action and the lockfile-regen pass still runs. A PR that adds the
+repo's first lockfile is therefore regenerated without the CodeArtifact
+credential, and a private package in it leaves the PR for a human.
+
+The regen replays and regenerates a pnpm lockfile with the pnpm its
+nearest `packageManager` pins, and installs that pnpm with npm when the
+job set up a different one. That install runs after the action, so with
+an unscoped `CODEARTIFACT_ROLE` (§4) it resolves `pnpm` from
+CodeArtifact, and the CodeArtifact repository must be able to serve it.
+
 ### What the regen process starts without
 
 The regen script runs npm and pnpm over a PR head's manifests, and
@@ -347,7 +358,31 @@ session, nor the means to mint a fresh OIDC token, nor the App token.
 One credential stays readable to the process: the App token
 `actions/checkout` persists in `.git/config`. That exposure predates the
 CodeArtifact step and is unchanged by it. Every regen and replay runs
-with `--ignore-scripts`, so no package script runs to read it.
+with `--ignore-scripts`, so no package script runs to read it or the
+CodeArtifact token.
+
+### A PR head's `.pnpmfile.cjs` still runs
+
+`--ignore-scripts` does not stop pnpm loading a PR head's
+`.pnpmfile.cjs`. Its hooks run inside the pnpm process, in the regen and
+in the install gate alike, and can read whatever that process can:
+
+| Credential | Install gate | Regen |
+| --- | --- | --- |
+| CodeArtifact token | readable | readable |
+| AWS session credentials | readable: the gate script starts with them in its environment | not in the environment |
+| OIDC request variables | not in the environment | not in the environment |
+| App token | absent: the gate's checkout persists no credential | readable in `.git/config` |
+
+So a `.pnpmfile.cjs` on a PR head can read the persisted App token in
+the regen, and the CodeArtifact token in both. The exposure is bounded
+by who can open a PR on the repo, and the regen skips a PR whose head is
+a fork.
+
+Neither script passes `--ignore-pnpmfile`. pnpm 9 and 10 then leave the
+lockfile's `pnpmfileChecksum` uncomputed, so the frozen replay of an
+in-sync lockfile fails with `ERR_PNPM_LOCKFILE_CONFIG_MISMATCH` in every
+repo that has a pnpmfile.
 
 ## Using the action from a repo-owned workflow
 
