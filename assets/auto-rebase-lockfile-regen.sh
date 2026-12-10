@@ -110,14 +110,16 @@ set -uo pipefail
 # into the pipe then dies of SIGPIPE, and pipefail turns a match into a
 # failure (exit 141).
 
-# Discover tracked lockfiles matching $1, excluding generated/vendored
-# trees with the same exclusions as dependency-install-gate.sh, so the
-# regen touches no lockfile the gate does not replay. `git ls-files`
-# lists only tracked files, so gitignored generated manifests under
-# node_modules/ / cdk.out/ / .build/ never appear; the grep is
-# belt-and-suspenders in case any such path is ever force-added.
+# Discover tracked lockfiles named exactly $1 at any depth, so a file
+# whose name only ends in it, such as old-package-lock.json, is not one,
+# excluding generated/vendored trees with the same exclusions as
+# dependency-install-gate.sh, so the regen touches no lockfile the gate
+# does not replay. `git ls-files` lists only tracked files, so gitignored
+# generated manifests under node_modules/ / cdk.out/ / .build/ never
+# appear; the grep is belt-and-suspenders in case any such path is ever
+# force-added.
 discover() {
-  git ls-files "$1" \
+  git ls-files ":(glob)**/$1" \
     | grep -vE '(^|/)(node_modules|cdk\.out|\.build)/' || true
 }
 
@@ -166,13 +168,13 @@ NPM_LOCKFILES=()
 while IFS= read -r line; do
   [ -z "$line" ] && continue
   NPM_LOCKFILES+=("$line")
-done < <(discover '*package-lock.json')
+done < <(discover package-lock.json)
 
 PNPM_LOCKFILES=()
 while IFS= read -r line; do
   [ -z "$line" ] && continue
   PNPM_LOCKFILES+=("$line")
-done < <(discover '*pnpm-lock.yaml')
+done < <(discover pnpm-lock.yaml)
 
 if [ "${#NPM_LOCKFILES[@]}" -eq 0 ] && [ "${#PNPM_LOCKFILES[@]}" -eq 0 ]; then
   echo "No npm or pnpm lockfiles discovered. Nothing to regenerate."
