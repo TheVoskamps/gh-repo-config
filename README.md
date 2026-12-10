@@ -82,9 +82,8 @@ A pull request can merge or be closed while the sweep is comparing a
 repo's files with it, which leaves that comparison out of date, so the
 converge starts over on the default branch as it then stands. After a
 few attempts that each end that way the sweep fails the repo, naming the
-pull request, and leaves it unstamped for the next run: a pull-request
-list that keeps showing a merged pull request as open would otherwise
-hold the sweep on one repo without end.
+pull request, and leaves it unstamped for the next run, so no sweep
+stays on one repo without end.
 
 ### Converger pull requests merge unattended
 
