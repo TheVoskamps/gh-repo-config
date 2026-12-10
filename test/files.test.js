@@ -1476,6 +1476,79 @@ test("the install gate discovers a lockfile by its exact name at any depth, neve
   ]);
 });
 
+test("the CodeQL language detection and the pin gate exclude a vendored path git would quote, and find one elsewhere by its real path", () => {
+  // Runs the asset `name` with `args` in a git repo tracking `tree`.
+  const run = (name, args, tree) => {
+    const dir = mkdtempSync(join(tmpdir(), "gh-repo-config-test-"));
+    try {
+      const repo = join(dir, "repo");
+      for (const [path, body] of Object.entries(tree)) {
+        mkdirSync(dirname(join(repo, path)), { recursive: true });
+        writeFileSync(join(repo, path), body);
+      }
+      gitTrack(repo);
+      writeFileSync(join(dir, "script.sh"), readAssetText(name));
+      return spawnSync("bash", [join(dir, "script.sh"), ...args], { cwd: repo, encoding: "utf8" });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+  const languages = (tree) => {
+    const r = run("codeql-language-present.sh", ["--list"], tree);
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    return r.stdout.split("\n").filter(Boolean);
+  };
+  const ecosystems = (tree) => {
+    const r = run("dependency-pinned-gate.sh", ["--present"], tree);
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    return JSON.parse(r.stdout);
+  };
+
+  // A non-ASCII byte, a `"` and a tab each make git quote the path.
+  assert.deepEqual(
+    languages({
+      "node_modules/é/a.py": "",
+      'vendor/a"b/main.go': "",
+      "apps/.build/a\tb/x.rb": "",
+      "cdk.out/é/a.ts": "",
+    }),
+    ["actions"],
+  );
+  assert.deepEqual(languages({ "apps/é/a.py": "", 'svc/a"b/main.go': "" }), [
+    "python",
+    "go",
+    "actions",
+  ]);
+
+  assert.deepEqual(
+    ecosystems({
+      "node_modules/é/package.json": "{}",
+      'cdk.out/a"b/requirements.txt': "requests==2.32.3\n",
+      "apps/.build/a\tb/go.mod": "module x\n",
+      ".build/é/Dockerfile": "FROM node:22\n",
+    }),
+    [],
+  );
+  assert.deepEqual(ecosystems({ "apps/é/package.json": "{}", 'svc/a"b/go.mod': "module x\n" }), [
+    "npm",
+    "go",
+  ]);
+
+  // A run classifies a manifest at its real path, and a vendored
+  // pnpm-workspace.yaml git would quote never nests under the root's.
+  const npm = run("dependency-pinned-gate.sh", ["npm"], {
+    "pnpm-workspace.yaml": "packages:\n  - 'apps/*'\n",
+    "node_modules/é/pnpm-workspace.yaml": "packages: []\n",
+    "apps/é/package.json": '{"dependencies":{"left-pad":"^1.3.0"}}',
+  });
+  assert.equal(npm.status, 1, npm.stdout + npm.stderr);
+  assert.match(npm.stdout, /^OK: no nested pnpm workspace roots$/m);
+  assert.match(
+    npm.stdout,
+    /^::error file=apps\/é\/package\.json::Pin check failed for apps\/é\/package\.json: non-exact\b/m,
+  );
+});
+
 test("the gate and the regen run every pnpm install with --ignore-scripts and without --ignore-pnpmfile, and read pnpm's version from stdout alone", () => {
   for (const name of ["dependency-install-gate.sh", "auto-rebase-lockfile-regen.sh"]) {
     const script = readAssetText(name);
