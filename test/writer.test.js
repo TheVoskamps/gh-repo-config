@@ -8,6 +8,7 @@ import {
   COMMUNITY_FILE_PATHS,
   COMMUNITY_SOURCE_REPO,
   CONVERGE_BRANCH,
+  describeConvergeResult,
   FILE_MODE,
   GITLINK_MODE,
   SWEEPER_WORKFLOW_PATH,
@@ -45,6 +46,10 @@ function fakeFetch(routes) {
 const OWNER = "TheVoskamps";
 const REPO = "example";
 const CTX = { org: OWNER, repo: REPO, defaultBranch: "main" };
+// The converger App, whose bot account authors its own commits.
+const APP_SLUG = "converger-app";
+const CONVERGER_LOGIN = `${APP_SLUG}[bot]`;
+const CONVERGE_OPTIONS = { appSlug: APP_SLUG };
 
 // Build a base64 blob body for a given content string.
 function blobBody(content) {
@@ -113,10 +118,10 @@ function readRoutes({ treeEntries = {}, blobs = {}, community = {} }) {
 
 // Write routes: blob/tree/commit creation, ref set, PR list/create, the
 // close and body update of `OPEN_PR_7`, and the draft-state GraphQL
-// mutations. `branchHead` is the work branch's head commit; its default
-// differs from the tree and parent this converge writes, so the branch is
-// reset. The work branch exists when `branchExists`, by default exactly
-// when a PR is open on it.
+// mutations. `branchHead` is the work branch's only commit past the default
+// branch, the converger's; its default differs from the tree and parent
+// this converge writes, so the branch is reset. The work branch exists when
+// `branchExists`, by default exactly when a PR is open on it.
 function writeRoutes({
   openPr = [],
   branchHead = { tree: "oldtree", parents: ["oldbase"] },
@@ -132,11 +137,21 @@ function writeRoutes({
           body: { message: "Not Found" },
         },
     {
-      match: "/git/commits/branchhead",
+      match: "/compare/basecommit...branchhead",
       body: {
-        sha: "branchhead",
-        tree: { sha: branchHead.tree },
-        parents: branchHead.parents.map((sha) => ({ sha })),
+        total_commits: 1,
+        commits: [
+          {
+            sha: "branchhead",
+            commit: {
+              message: "Converge repo configuration\n",
+              tree: { sha: branchHead.tree },
+              author: { name: CONVERGER_LOGIN, email: "bot@example", date: "2026-01-01T00:00:00Z" },
+            },
+            author: { login: CONVERGER_LOGIN },
+            parents: branchHead.parents.map((sha) => ({ sha })),
+          },
+        ],
       },
     },
     { match: "/git/blobs", method: "POST", body: { sha: "newblob" } },
@@ -180,7 +195,7 @@ test("no diff → no branch, no PR (complete no-op)", async () => {
   }
   const fetch = fakeFetch([...readRoutes({ treeEntries, blobs }), ...writeRoutes()]);
   const client = new ContentsClient({ token: "t", fetch });
-  const result = await convergeRepoFiles(client, OWNER, REPO, false);
+  const result = await convergeRepoFiles(client, OWNER, REPO, false, CONVERGE_OPTIONS);
 
   assert.equal(result.noop, true);
   assert.deepEqual(result.changed, []);
@@ -198,7 +213,7 @@ test("empty target → all files changed, blobs+tree+commit+ref+PR created", asy
     ...writeRoutes({ openPr: [] }),
   ]);
   const client = new ContentsClient({ token: "t", fetch });
-  const result = await convergeRepoFiles(client, OWNER, REPO, false);
+  const result = await convergeRepoFiles(client, OWNER, REPO, false, CONVERGE_OPTIONS);
 
   assert.equal(result.noop, false);
   assert.equal(
@@ -270,7 +285,7 @@ test("a repo differing from the payload only in pins it holds newer is a no-op, 
   for (const dryRun of [false, true]) {
     const fetch = fakeFetch([...readRoutes({ treeEntries, blobs }), ...writeRoutes()]);
     const client = new ContentsClient({ token: "t", fetch });
-    assert.deepEqual(await convergeRepoFiles(client, OWNER, REPO, dryRun), {
+    assert.deepEqual(await convergeRepoFiles(client, OWNER, REPO, dryRun, CONVERGE_OPTIONS), {
       changed: [],
       noop: true,
     });
@@ -288,7 +303,7 @@ test("a repo pinning an action older than the payload gets the payload's pin", a
   };
   const fetch = fakeFetch([...readRoutes({ treeEntries, blobs }), ...writeRoutes()]);
   const client = new ContentsClient({ token: "t", fetch });
-  const result = await convergeRepoFiles(client, OWNER, REPO, false);
+  const result = await convergeRepoFiles(client, OWNER, REPO, false, CONVERGE_OPTIONS);
   assert.ok(result.changed.includes(file.path));
   const written = fetch.calls
     .filter((c) => c.method === "POST" && c.url.endsWith("/git/blobs"))
@@ -300,7 +315,7 @@ test("no diff closes the PR an earlier tick left open, and a dry run only report
   for (const dryRun of [false, true]) {
     const fetch = fakeFetch([...convergedRoutes(), ...writeRoutes({ openPr: [OPEN_PR_7] })]);
     const client = new ContentsClient({ token: "t", fetch });
-    assert.deepEqual(await convergeRepoFiles(client, OWNER, REPO, dryRun), {
+    assert.deepEqual(await convergeRepoFiles(client, OWNER, REPO, dryRun, CONVERGE_OPTIONS), {
       changed: [],
       noop: true,
       closedPullRequest: { number: 7, url: "https://example/pr/7" },
@@ -322,7 +337,7 @@ test("no diff throws when the obsolete PR cannot be closed", async () => {
   ]);
   const client = new ContentsClient({ token: "t", fetch });
   await assert.rejects(
-    () => convergeRepoFiles(client, OWNER, REPO, false),
+    () => convergeRepoFiles(client, OWNER, REPO, false, CONVERGE_OPTIONS),
     /Failed to close .*#7: 500/,
   );
 });
@@ -341,7 +356,13 @@ test("closePullRequest and updatePullRequestBody patch the PR, and a close repor
 
 test("an open PR's body is replaced only when it is not the one this tick renders", async () => {
   const opened = fakeFetch([...readRoutes({}), ...writeRoutes()]);
-  await convergeRepoFiles(new ContentsClient({ token: "t", fetch: opened }), OWNER, REPO, false);
+  await convergeRepoFiles(
+    new ContentsClient({ token: "t", fetch: opened }),
+    OWNER,
+    REPO,
+    false,
+    CONVERGE_OPTIONS,
+  );
   const { body } = createdPr(opened);
   for (const [current, updates] of [
     [body, []],
@@ -353,7 +374,7 @@ test("an open PR's body is replaced only when it is not the one this tick render
       ...writeRoutes({ openPr: [{ ...OPEN_PR_7, body: current }] }),
     ]);
     const client = new ContentsClient({ token: "t", fetch });
-    await convergeRepoFiles(client, OWNER, REPO, false);
+    await convergeRepoFiles(client, OWNER, REPO, false, CONVERGE_OPTIONS);
     assert.deepEqual(
       writes(fetch).filter(([, path]) => path === "pulls/7"),
       updates,
@@ -364,7 +385,7 @@ test("an open PR's body is replaced only when it is not the one this tick render
 test("the open PR is read before the default branch, so a merge between the two reads is seen", async () => {
   const fetch = fakeFetch([...convergedRoutes(), ...writeRoutes()]);
   const client = new ContentsClient({ token: "t", fetch });
-  await convergeRepoFiles(client, OWNER, REPO, false);
+  await convergeRepoFiles(client, OWNER, REPO, false, CONVERGE_OPTIONS);
   const at = (part) => fetch.calls.findIndex((c) => c.url.includes(part));
   assert.ok(at("/pulls?state=open") !== -1);
   assert.ok(at("/pulls?state=open") < at("/git/ref/heads/main"));
@@ -376,7 +397,7 @@ test("only a PR into the default branch is taken for the converger's own", async
     ...writeRoutes({ openPr: [OPEN_PR_7] }),
   ]);
   const client = new ContentsClient({ token: "t", fetch });
-  await convergeRepoFiles(client, OWNER, REPO, false);
+  await convergeRepoFiles(client, OWNER, REPO, false, CONVERGE_OPTIONS);
   const bases = fetch.calls
     .filter((c) => c.url.includes("/pulls?state=open"))
     .map((c) => new URL(c.url).searchParams.get("base"));
@@ -402,7 +423,7 @@ test("a work branch GitHub refuses to create throws GitHub's reason, and is not 
   ]);
   const client = new ContentsClient({ token: "t", fetch });
   await assert.rejects(
-    () => convergeRepoFiles(client, OWNER, REPO, false),
+    () => convergeRepoFiles(client, OWNER, REPO, false, CONVERGE_OPTIONS),
     /Failed to create ref heads\/gh-repo-config\/converge .*: 422 .*Repository rule violations found/,
   );
   assert.deepEqual(
@@ -417,7 +438,7 @@ test("a work branch left by a closed PR is force-updated without a create, and a
     ...writeRoutes({ openPr: [], branchExists: true }),
   ]);
   const client = new ContentsClient({ token: "t", fetch });
-  const result = await convergeRepoFiles(client, OWNER, REPO, false);
+  const result = await convergeRepoFiles(client, OWNER, REPO, false, CONVERGE_OPTIONS);
   assert.deepEqual(result.pullRequest, {
     number: 42,
     url: "https://example/pr/42",
@@ -442,7 +463,7 @@ test("scripts land with mode 100755 in the created tree", async () => {
     ...writeRoutes({ openPr: [] }),
   ]);
   const client = new ContentsClient({ token: "t", fetch });
-  await convergeRepoFiles(client, OWNER, REPO, false);
+  await convergeRepoFiles(client, OWNER, REPO, false, CONVERGE_OPTIONS);
 
   const treePost = fetch.calls.find((c) => c.method === "POST" && c.url.includes("/git/trees"));
   const scriptEntries = treePost.body.tree.filter((e) => e.path.endsWith(".sh"));
@@ -471,7 +492,7 @@ test("right-content-wrong-mode script counts as differing", async () => {
   }
   const fetch = fakeFetch([...readRoutes({ treeEntries, blobs }), ...writeRoutes({ openPr: [] })]);
   const client = new ContentsClient({ token: "t", fetch });
-  const result = await convergeRepoFiles(client, OWNER, REPO, false);
+  const result = await convergeRepoFiles(client, OWNER, REPO, false, CONVERGE_OPTIONS);
 
   assert.equal(result.noop, false);
   // Only the .sh files differ (their mode is wrong); .yml files match.
@@ -486,7 +507,7 @@ test("existing open converger PR → branch is force-updated, no second PR", asy
     ...writeRoutes({ openPr }),
   ]);
   const client = new ContentsClient({ token: "t", fetch });
-  const result = await convergeRepoFiles(client, OWNER, REPO, false);
+  const result = await convergeRepoFiles(client, OWNER, REPO, false, CONVERGE_OPTIONS);
 
   assert.deepEqual(result.pullRequest, {
     number: 7,
@@ -536,7 +557,7 @@ test("an open converger PR whose branch already holds this tree on this base is 
     ...writeRoutes({ openPr: [OPEN_PR_7], branchHead: CONVERGED_HEAD }),
   ]);
   const client = new ContentsClient({ token: "t", fetch });
-  const result = await convergeRepoFiles(client, OWNER, REPO, false);
+  const result = await convergeRepoFiles(client, OWNER, REPO, false, CONVERGE_OPTIONS);
 
   assert.equal(result.noop, false);
   assert.deepEqual(result.pullRequest, {
@@ -569,7 +590,7 @@ test("an open converger PR is still reset when the default branch moved or the t
       ...writeRoutes({ openPr: [OPEN_PR_7], branchHead }),
     ]);
     const client = new ContentsClient({ token: "t", fetch });
-    const result = await convergeRepoFiles(client, OWNER, REPO, false);
+    const result = await convergeRepoFiles(client, OWNER, REPO, false, CONVERGE_OPTIONS);
 
     const label = JSON.stringify(branchHead);
     assert.equal(result.pullRequest.updated, true, label);
@@ -590,7 +611,7 @@ test("an open converger PR is still reset when the default branch moved or the t
 test("dryRun → diffs computed, nothing written", async () => {
   const fetch = fakeFetch([...readRoutes({ treeEntries: {}, blobs: {} }), ...writeRoutes()]);
   const client = new ContentsClient({ token: "t", fetch });
-  const result = await convergeRepoFiles(client, OWNER, REPO, true);
+  const result = await convergeRepoFiles(client, OWNER, REPO, true, CONVERGE_OPTIONS);
 
   assert.equal(result.noop, false);
   assert.equal(
@@ -634,7 +655,13 @@ test("a dry run takes a branch for current only when its submodule gitlinks matc
       ...writeRoutes({ openPr: [OPEN_PR_7], branchHead: CONVERGED_HEAD }),
     ]);
     const client = new ContentsClient({ token: "t", fetch });
-    const { pullRequest, outdatedPullRequest } = await convergeRepoFiles(client, OWNER, REPO, true);
+    const { pullRequest, outdatedPullRequest } = await convergeRepoFiles(
+      client,
+      OWNER,
+      REPO,
+      true,
+      CONVERGE_OPTIONS,
+    );
 
     const pr = { number: 7, url: "https://example/pr/7" };
     assert.deepEqual(
@@ -662,7 +689,7 @@ test("a submodule gitlink at a desired file's path counts as no file there, and 
   const treeEntries = Object.fromEntries(desired.map((f) => [f.path, gitlink("pin1")]));
   const fetch = fakeFetch([...readRoutes({ treeEntries }), ...writeRoutes()]);
   const client = new ContentsClient({ token: "t", fetch });
-  const result = await convergeRepoFiles(client, OWNER, REPO, true);
+  const result = await convergeRepoFiles(client, OWNER, REPO, true, CONVERGE_OPTIONS);
 
   assert.deepEqual(
     result.changed,
@@ -679,7 +706,7 @@ test("bare target: all four community files are seeded alongside the other paylo
     ...writeRoutes({ openPr: [] }),
   ]);
   const client = new ContentsClient({ token: "t", fetch });
-  const result = await convergeRepoFiles(client, OWNER, REPO, false);
+  const result = await convergeRepoFiles(client, OWNER, REPO, false, CONVERGE_OPTIONS);
 
   for (const path of COMMUNITY_PATHS) {
     assert.ok(result.changed.includes(path), `${path} should be seeded`);
@@ -695,7 +722,7 @@ test("target with its own LICENSE at root keeps it byte-for-byte (never overwrit
   const blobs = { "own-license-sha": "totally different content" };
   const fetch = fakeFetch([...readRoutes({ treeEntries, blobs }), ...writeRoutes({ openPr: [] })]);
   const client = new ContentsClient({ token: "t", fetch });
-  const result = await convergeRepoFiles(client, OWNER, REPO, false);
+  const result = await convergeRepoFiles(client, OWNER, REPO, false, CONVERGE_OPTIONS);
 
   assert.equal(result.changed.includes("LICENSE"), false);
   // No blob read was issued for the existing LICENSE — the seed-if-absent
@@ -714,7 +741,7 @@ test("target with its own LICENSE under .github/ keeps it (honored location)", a
   const blobs = { "gh-license-sha": "own copy under .github/" };
   const fetch = fakeFetch([...readRoutes({ treeEntries, blobs }), ...writeRoutes({ openPr: [] })]);
   const client = new ContentsClient({ token: "t", fetch });
-  const result = await convergeRepoFiles(client, OWNER, REPO, false);
+  const result = await convergeRepoFiles(client, OWNER, REPO, false, CONVERGE_OPTIONS);
 
   assert.equal(result.changed.includes("LICENSE"), false);
 });
@@ -726,7 +753,7 @@ test("target with its own LICENSE under docs/ keeps it (honored location)", asyn
   const blobs = { "docs-license-sha": "own copy under docs/" };
   const fetch = fakeFetch([...readRoutes({ treeEntries, blobs }), ...writeRoutes({ openPr: [] })]);
   const client = new ContentsClient({ token: "t", fetch });
-  const result = await convergeRepoFiles(client, OWNER, REPO, false);
+  const result = await convergeRepoFiles(client, OWNER, REPO, false, CONVERGE_OPTIONS);
 
   assert.equal(result.changed.includes("LICENSE"), false);
 });
@@ -745,7 +772,7 @@ test("idempotent re-run: a target already seeded with the converger's own commun
   }
   const fetch = fakeFetch([...readRoutes({ treeEntries, blobs }), ...writeRoutes()]);
   const client = new ContentsClient({ token: "t", fetch });
-  const result = await convergeRepoFiles(client, OWNER, REPO, false);
+  const result = await convergeRepoFiles(client, OWNER, REPO, false, CONVERGE_OPTIONS);
 
   assert.equal(result.noop, true);
   for (const path of COMMUNITY_PATHS) {
@@ -766,7 +793,10 @@ test("readTree throws on a truncated tree rather than converging blind", async (
     { match: "/pulls?state=open", body: [] },
   ]);
   const client = new ContentsClient({ token: "t", fetch });
-  await assert.rejects(() => convergeRepoFiles(client, OWNER, REPO, false), /truncated/);
+  await assert.rejects(
+    () => convergeRepoFiles(client, OWNER, REPO, false, CONVERGE_OPTIONS),
+    /truncated/,
+  );
 });
 
 // Issue #90: community-file seed content comes from the org's `.github`
@@ -778,7 +808,7 @@ test("bare target: the seeded community files carry the org's .github-repo conte
     ...writeRoutes({ openPr: [] }),
   ]);
   const client = new ContentsClient({ token: "t", fetch });
-  const result = await convergeRepoFiles(client, OWNER, REPO, false);
+  const result = await convergeRepoFiles(client, OWNER, REPO, false, CONVERGE_OPTIONS);
   for (const path of COMMUNITY_PATHS) {
     assert.ok(result.changed.includes(path), `${path} seeded`);
   }
@@ -805,7 +835,7 @@ test("a file absent from the org's .github repo is silently not seeded; the othe
     ...writeRoutes({ openPr: [] }),
   ]);
   const client = new ContentsClient({ token: "t", fetch });
-  const result = await convergeRepoFiles(client, OWNER, REPO, false);
+  const result = await convergeRepoFiles(client, OWNER, REPO, false, CONVERGE_OPTIONS);
   assert.equal(result.noop, false);
   assert.equal(result.changed.includes("LICENSE"), false);
   for (const path of ["CONTRIBUTORS", "PATENTS", "PRIOR_ART.md"]) {
@@ -825,7 +855,7 @@ test("an org with no .github repo at all seeds no community file, and the conver
     ...writeRoutes({ openPr: [] }),
   ]);
   const client = new ContentsClient({ token: "t", fetch });
-  const result = await convergeRepoFiles(client, OWNER, REPO, false);
+  const result = await convergeRepoFiles(client, OWNER, REPO, false, CONVERGE_OPTIONS);
   assert.equal(result.noop, false);
   for (const path of COMMUNITY_PATHS) {
     assert.equal(result.changed.includes(path), false, `${path} not seeded`);
@@ -849,6 +879,7 @@ test("caller-supplied communityFiles are used as-is and the org's .github repo i
   ]);
   const client = new ContentsClient({ token: "t", fetch });
   const result = await convergeRepoFiles(client, OWNER, REPO, false, {
+    ...CONVERGE_OPTIONS,
     communityFiles: { LICENSE: "supplied license\n" },
   });
   assert.ok(result.changed.includes("LICENSE"));
@@ -866,7 +897,7 @@ test("a non-404 failure reading the org's .github repo propagates rather than si
   ]);
   const client = new ContentsClient({ token: "t", fetch });
   await assert.rejects(
-    () => convergeRepoFiles(client, OWNER, REPO, false),
+    () => convergeRepoFiles(client, OWNER, REPO, false, CONVERGE_OPTIONS),
     /Failed to read CONTRIBUTORS from TheVoskamps\/\.github: 500/,
   );
 });
@@ -890,7 +921,7 @@ test("readOrgCommunityFiles returns exactly the present files, decoded (issue #9
 // is the hold itself — nothing merges a draft, so it does not depend on
 // a `protect-main` ruleset a first-tick sweeper repo has not got yet, nor
 // on `auto-enable-automerge.yml` declining to enable native auto-merge.
-const SWEEPER_OPTIONS = { sweeperRepo: `${OWNER}/${REPO}` };
+const SWEEPER_OPTIONS = { ...CONVERGE_OPTIONS, sweeperRepo: `${OWNER}/${REPO}` };
 
 // The PR-create call's request body, or undefined when none was made.
 function createdPr(fetch) {
@@ -908,6 +939,7 @@ test("a sweeper-repo PR carrying the trust anchor is opened as a draft under man
   ]);
   const client = new ContentsClient({ token: "t", fetch });
   const result = await convergeRepoFiles(client, OWNER, REPO, false, {
+    ...CONVERGE_OPTIONS,
     ...SWEEPER_OPTIONS,
     sweeperUpdatePolicy: "manual",
   });
@@ -944,7 +976,10 @@ test("under auto, and on any repo that is not the sweeper, the PR is not a draft
       ...writeRoutes({ openPr: [] }),
     ]);
     const client = new ContentsClient({ token: "t", fetch });
-    const result = await convergeRepoFiles(client, OWNER, REPO, false, options);
+    const result = await convergeRepoFiles(client, OWNER, REPO, false, {
+      ...CONVERGE_OPTIONS,
+      ...options,
+    });
     assert.equal(result.pullRequest.draft, false, JSON.stringify(options));
     assert.equal(createdPr(fetch).draft, false, JSON.stringify(options));
     assert.equal(createdPr(fetch).body.includes("draft"), false);
@@ -1036,7 +1071,10 @@ test("an already-draft converger PR is left alone, and a non-anchor update never
       ...writeRoutes({ openPr }),
     ]);
     const client = new ContentsClient({ token: "t", fetch });
-    const result = await convergeRepoFiles(client, OWNER, REPO, false, options);
+    const result = await convergeRepoFiles(client, OWNER, REPO, false, {
+      ...CONVERGE_OPTIONS,
+      ...options,
+    });
     assert.equal(result.pullRequest.draft, expectDraft);
     assert.deepEqual(graphqlCalls(fetch), []);
   }
@@ -1061,6 +1099,7 @@ test("under auto, a draft converger PR left by manual is marked ready for review
   ]);
   const client = new ContentsClient({ token: "t", fetch });
   const result = await convergeRepoFiles(client, OWNER, REPO, false, {
+    ...CONVERGE_OPTIONS,
     ...SWEEPER_OPTIONS,
     sweeperUpdatePolicy: "auto",
   });
@@ -1096,6 +1135,7 @@ test("under off, a draft converger PR left by manual is marked ready for review 
   ]);
   const client = new ContentsClient({ token: "t", fetch });
   const result = await convergeRepoFiles(client, OWNER, REPO, false, {
+    ...CONVERGE_OPTIONS,
     ...SWEEPER_OPTIONS,
     sweeperUpdatePolicy: "off",
   });
@@ -1145,7 +1185,10 @@ test("under off, a tick with no diff against the default branch closes the held 
     }),
   ]);
   const client = new ContentsClient({ token: "t", fetch });
-  const result = await convergeRepoFiles(client, OWNER, REPO, false, options);
+  const result = await convergeRepoFiles(client, OWNER, REPO, false, {
+    ...CONVERGE_OPTIONS,
+    ...options,
+  });
 
   assert.equal(result.noop, true);
   assert.deepEqual(graphqlCalls(fetch), []);
@@ -1175,7 +1218,10 @@ test("a draft converger PR is left alone on a repo the release does not cover (i
       ...writeRoutes({ openPr }),
     ]);
     const client = new ContentsClient({ token: "t", fetch });
-    const result = await convergeRepoFiles(client, OWNER, REPO, false, options);
+    const result = await convergeRepoFiles(client, OWNER, REPO, false, {
+      ...CONVERGE_OPTIONS,
+      ...options,
+    });
     assert.equal(result.pullRequest.draft, true, JSON.stringify(options));
     assert.deepEqual(graphqlCalls(fetch), []);
   }
@@ -1204,6 +1250,7 @@ test("a GraphQL error on the ready-for-review conversion throws rather than repo
   await assert.rejects(
     () =>
       convergeRepoFiles(client, OWNER, REPO, false, {
+        ...CONVERGE_OPTIONS,
         ...SWEEPER_OPTIONS,
         sweeperUpdatePolicy: "auto",
       }),
@@ -1262,6 +1309,7 @@ test("an unchanged converger PR still gets the draft hold and the hold release (
     ]);
     const client = new ContentsClient({ token: "t", fetch });
     const result = await convergeRepoFiles(client, OWNER, REPO, false, {
+      ...CONVERGE_OPTIONS,
       ...SWEEPER_OPTIONS,
       sweeperUpdatePolicy: policy,
     });
@@ -1290,4 +1338,358 @@ test("readFileIfPresent: 404 → undefined, a directory listing → undefined, a
   assert.equal(await client.readFileIfPresent(OWNER, ".github", "dir"), undefined);
   assert.equal(await client.readFileIfPresent(OWNER, ".github", "plain"), "raw text");
   assert.equal(await client.readFileIfPresent(OWNER, ".github", "LICENSE"), "decoded\n");
+});
+
+test("listBranchCommits reads every page of the comparison, oldest first, with each commit's author", async () => {
+  const raw = (sha, login) => ({
+    sha,
+    commit: {
+      message: `msg ${sha}`,
+      tree: { sha: `tree-${sha}` },
+      author: { name: "N", email: "e@example", date: "2026-01-01T00:00:00Z" },
+    },
+    author: login === undefined ? null : { login },
+    parents: [{ sha: `parent-${sha}` }],
+  });
+  const fetch = fakeFetch([
+    {
+      match: "/compare/base...head?per_page=100&page=1",
+      body: { total_commits: 2, commits: [raw("one", "alice")] },
+    },
+    {
+      match: "/compare/base...head?per_page=100&page=2",
+      body: { total_commits: 2, commits: [raw("two", undefined)] },
+    },
+  ]);
+  const client = new ContentsClient({ token: "t", fetch });
+  const author = { name: "N", email: "e@example", date: "2026-01-01T00:00:00Z" };
+  assert.deepEqual(await client.listBranchCommits(OWNER, REPO, "base", "head"), [
+    {
+      sha: "one",
+      treeSha: "tree-one",
+      parentShas: ["parent-one"],
+      message: "msg one",
+      author,
+      authorLogin: "alice",
+    },
+    {
+      sha: "two",
+      treeSha: "tree-two",
+      parentShas: ["parent-two"],
+      message: "msg two",
+      author,
+      authorLogin: undefined,
+    },
+  ]);
+});
+
+// Commits other authors add to an open converger PR's branch.
+
+/**
+ * An in-memory repo behind the ContentsClient methods `convergeRepoFiles`
+ * calls, with history: `main` starts as one commit holding a README, and
+ * `push`, `merge`, `advanceMain` and `rebaseOntoMain` act as other people
+ * and workflows would. A tree's SHA is its sorted entries, a commit's
+ * `c<n>` in creation order, and each commit's author login the one its
+ * author email was made from. A commit created with no author is the
+ * converger App's bot's, as GitHub records it for the App's token.
+ */
+function gitRepo() {
+  const blobs = new Map();
+  const trees = new Map();
+  const commits = new Map();
+  const logins = new Map();
+  const calls = [];
+  const state = { main: undefined, branch: undefined, pr: undefined, body: "" };
+
+  const blob = (content) => {
+    const sha = `blob:${content}`;
+    blobs.set(sha, content);
+    return sha;
+  };
+  const treeSha = (tree) => {
+    const sha = JSON.stringify([...tree].sort(([a], [b]) => (a < b ? -1 : 1)));
+    trees.set(sha, tree);
+    return sha;
+  };
+  const authorOf = (login) => {
+    const email = `${login}@example`;
+    logins.set(email, login);
+    return { name: login, email, date: "2026-02-02T00:00:00Z" };
+  };
+  const CONVERGER_AUTHOR = authorOf(CONVERGER_LOGIN);
+  const commit = (tree, parentShas, message, author) => {
+    const sha = `c${commits.size + 1}`;
+    commits.set(sha, { tree, parentShas, message, author });
+    return sha;
+  };
+  const withFiles = (sha, files) => {
+    const tree = new Map(commits.get(sha).tree);
+    for (const [path, content] of Object.entries(files)) {
+      tree.set(path, { sha: blob(content), mode: FILE_MODE.regular });
+    }
+    return tree;
+  };
+  const sameEntry = (a, b) => a?.sha === b?.sha && a?.mode === b?.mode;
+  // The tree `sha` would have with the files `from` changed against its
+  // first parent laid over it.
+  const replayed = (sha, from) => {
+    const before = commits.get(commits.get(from).parentShas[0]).tree;
+    const after = commits.get(from).tree;
+    const tree = new Map(commits.get(sha).tree);
+    for (const path of new Set([...before.keys(), ...after.keys()])) {
+      if (sameEntry(before.get(path), after.get(path))) continue;
+      if (after.has(path)) tree.set(path, after.get(path));
+      else tree.delete(path);
+    }
+    return tree;
+  };
+  const reachable = (sha, seen = new Set()) => {
+    if (!seen.has(sha)) {
+      seen.add(sha);
+      for (const parent of commits.get(sha).parentShas) reachable(parent, seen);
+    }
+    return seen;
+  };
+  // As GitHub's comparison lists them: `head`'s commits `base` lacks,
+  // oldest first.
+  const log = (base, head) => {
+    const inBase = reachable(base);
+    return [...reachable(head)]
+      .filter((sha) => !inBase.has(sha))
+      .sort((a, b) => Number(a.slice(1)) - Number(b.slice(1)))
+      .map((sha) => {
+        const c = commits.get(sha);
+        return {
+          sha,
+          treeSha: treeSha(c.tree),
+          parentShas: c.parentShas,
+          message: c.message,
+          author: c.author,
+          authorLogin: logins.get(c.author.email),
+        };
+      });
+  };
+
+  state.main = commit(
+    new Map([["README.md", { sha: blob("hello\n"), mode: FILE_MODE.regular }]]),
+    [],
+    "Initial commit",
+    authorOf("dev"),
+  );
+
+  const client = {
+    getDefaultBranch: async () => "main",
+    findOpenPullRequest: async () =>
+      state.pr === undefined
+        ? undefined
+        : { number: state.pr, url: "u", nodeId: "n", draft: false, body: state.body },
+    getBranchHeadSha: async () => state.main,
+    findBranchHeadSha: async (o, r, branch) => (branch === "main" ? state.main : state.branch),
+    readTree: async (o, r, sha) => new Map(commits.get(sha).tree),
+    readBlob: async (o, r, sha) => blobs.get(sha),
+    createBlob: async (o, r, content) => blob(content),
+    createTree: async (o, r, base, entries) => {
+      const tree = new Map(commits.get(base).tree);
+      for (const { path, mode, sha } of entries) {
+        if (sha === null) tree.delete(path);
+        else tree.set(path, { sha, mode });
+      }
+      return treeSha(tree);
+    },
+    createCommit: async (o, r, message, tree, parent, author = CONVERGER_AUTHOR) => {
+      calls.push("createCommit");
+      return commit(trees.get(tree), [parent], message, author);
+    },
+    listBranchCommits: async (o, r, base, head) => log(base, head),
+    setBranchRef: async (o, r, branch, sha, exists) => {
+      calls.push("setBranchRef");
+      assert.equal(exists, state.branch !== undefined);
+      state.branch = sha;
+    },
+    createPullRequest: async (o, r, branch, base, title, body) => {
+      calls.push("createPullRequest");
+      state.pr = 1;
+      state.body = body;
+      return { number: 1, url: "u" };
+    },
+    updatePullRequestBody: async (o, r, number, body) => {
+      state.body = body;
+    },
+    convertPullRequestToDraft: async () => calls.push("convertPullRequestToDraft"),
+    markPullRequestReadyForReview: async () => calls.push("markPullRequestReadyForReview"),
+    closePullRequest: async () => {
+      state.pr = undefined;
+      return true;
+    },
+  };
+
+  return {
+    state,
+    calls,
+    converge: (options = {}) =>
+      convergeRepoFiles(client, OWNER, REPO, false, {
+        ...CONVERGE_OPTIONS,
+        communityFiles: {},
+        ...options,
+      }),
+    /** Another author's commit of `files` on top of the work branch. */
+    push(login, message, files) {
+      state.branch = commit(
+        withFiles(state.branch, files),
+        [state.branch],
+        message,
+        authorOf(login),
+      );
+      return state.branch;
+    },
+    /** A merge of `other` into the work branch. */
+    merge(login, other) {
+      const tree = commits.get(state.branch).tree;
+      state.branch = commit(tree, [state.branch, other], `Merge ${other}`, authorOf(login));
+      return state.branch;
+    },
+    /** A commit of `files` on the default branch, or with `aside` off it. */
+    advanceMain(files, { aside = false } = {}) {
+      const sha = commit(withFiles(state.main, files), [state.main], "Main work", authorOf("dev"));
+      if (!aside) state.main = sha;
+      return sha;
+    },
+    /** `auto-rebase-prs` rebasing the work branch onto the default branch. */
+    rebaseOntoMain() {
+      let head = state.main;
+      for (const c of log(state.main, state.branch)) {
+        head = commit(replayed(head, c.sha), [head], c.message, c.author);
+      }
+      state.branch = head;
+    },
+    /** The work branch's commits the default branch lacks, oldest first. */
+    branchLog: () => log(state.main, state.branch),
+    fileAt: (sha, path) => blobs.get(commits.get(sha).tree.get(path)?.sha),
+  };
+}
+
+// The config change the tests below converge to: it renders a different
+// auto-rebase-prs.yml.
+const EDITED = { autoRebaseSchedule: ["7 7 * * *"] };
+const AUTO_REBASE_PATH = ".github/workflows/auto-rebase-prs.yml";
+
+test("a converger commit already holding this tree on this base, with another author's commit on top, is unchanged", async () => {
+  const repo = gitRepo();
+  await repo.converge();
+  const other = repo.push("pr-automation[bot]", "Add a changeset", { ".changeset/a.md": "a\n" });
+  repo.calls.length = 0;
+  const result = await repo.converge();
+
+  assert.deepEqual(result.pullRequest, {
+    number: 1,
+    url: "u",
+    headSha: other,
+    updated: false,
+    unchanged: true,
+    draft: false,
+  });
+  assert.deepEqual(repo.calls, []);
+  assert.equal(repo.state.branch, other);
+});
+
+test("a new converger commit has every other author's commit replayed on it, in order, with author and message", async () => {
+  for (const [label, change, options] of [
+    ["the base moves", (repo) => repo.advanceMain({ "README.md": "hello again\n" }), {}],
+    ["the desired files change", () => {}, EDITED],
+  ]) {
+    const repo = gitRepo();
+    await repo.converge();
+    const kept = [
+      repo.push("pr-automation[bot]", "Add a changeset", { ".changeset/a.md": "a\n" }),
+      repo.push("alice", "Add notes", { "notes.txt": "notes\n" }),
+    ];
+    const keptLog = repo.branchLog().filter((c) => kept.includes(c.sha));
+    change(repo);
+    const result = await repo.converge(options);
+
+    const branch = repo.branchLog();
+    assert.deepEqual(
+      branch.map((c) => [c.authorLogin, c.message, c.author]),
+      [
+        [CONVERGER_LOGIN, branch[0].message, branch[0].author],
+        ...keptLog.map((c) => [c.authorLogin, c.message, c.author]),
+      ],
+      label,
+    );
+    assert.match(branch[0].message, /^Converge repo configuration/, label);
+    assert.deepEqual(branch[0].parentShas, [repo.state.main], label);
+    assert.equal(result.pullRequest.headSha, repo.state.branch, label);
+    assert.equal(result.pullRequest.updated, true, label);
+    assert.equal(result.droppedCommits, undefined, label);
+    assert.equal(repo.fileAt(repo.state.branch, ".changeset/a.md"), "a\n", label);
+    assert.equal(repo.fileAt(repo.state.branch, "notes.txt"), "notes\n", label);
+  }
+});
+
+test("a kept commit that no longer applies is dropped and named, and a later one that applies is replayed", async () => {
+  const repo = gitRepo();
+  await repo.converge();
+  const clash = repo.push("alice", "Edit the workflow", { [AUTO_REBASE_PATH]: "mine\n" });
+  repo.push("bob", "Add notes", { "notes.txt": "notes\n" });
+  repo.calls.length = 0;
+  const result = await repo.converge(EDITED);
+
+  assert.deepEqual(result.droppedCommits, [clash]);
+  assert.deepEqual(
+    repo.branchLog().map((c) => [c.authorLogin, c.message.split("\n")[0]]),
+    [
+      [CONVERGER_LOGIN, "Converge repo configuration"],
+      ["bob", "Add notes"],
+    ],
+  );
+  assert.notEqual(repo.fileAt(repo.state.branch, AUTO_REBASE_PATH), "mine\n");
+  assert.match(
+    describeConvergeResult(result, false),
+    new RegExp(`could not be replayed: ${clash}$`),
+  );
+  // The PR is not held for a person over it.
+  assert.equal(result.pullRequest.draft, false);
+  assert.deepEqual(
+    repo.calls.filter((c) => c !== "createCommit" && c !== "setBranchRef"),
+    [],
+  );
+});
+
+test("a merge of commits the default branch holds is dropped silently, and any other merge is dropped and named", async () => {
+  const repo = gitRepo();
+  await repo.converge();
+  const aside = repo.advanceMain({ "side.txt": "side\n" }, { aside: true });
+  repo.advanceMain({ "README.md": "hello again\n" });
+  repo.merge("alice", repo.state.main);
+  const foreign = repo.merge("alice", aside);
+  const result = await repo.converge();
+
+  assert.deepEqual(result.droppedCommits, [foreign]);
+  // The merged side commit is a commit of its own on the branch, and applies.
+  assert.deepEqual(
+    repo.branchLog().map((c) => c.message.split("\n")[0]),
+    ["Converge repo configuration", "Main work"],
+  );
+});
+
+test("a converger PR that auto-rebase-prs rebased onto a newer default branch keeps another author's commit", async () => {
+  const repo = gitRepo();
+  await repo.converge();
+  repo.push("pr-automation[bot]", "Add a changeset", { ".changeset/a.md": "a\n" });
+  repo.advanceMain({ "README.md": "hello again\n" });
+  repo.rebaseOntoMain();
+  const rebased = repo.state.branch;
+  const result = await repo.converge();
+
+  assert.equal(result.pullRequest.unchanged, true);
+  assert.equal(repo.state.branch, rebased);
+
+  repo.advanceMain({ "README.md": "and again\n" });
+  await repo.converge();
+  assert.deepEqual(
+    repo.branchLog().map((c) => c.authorLogin),
+    [CONVERGER_LOGIN, "pr-automation[bot]"],
+  );
+  assert.equal(repo.fileAt(repo.state.branch, ".changeset/a.md"), "a\n");
 });

@@ -101,7 +101,8 @@ export {
   type ContentsClientOptions,
   type TreeFile,
   type ExistingEntry,
-  type CommitInfo,
+  type BranchCommit,
+  type CommitAuthor,
   type PullRequestResult,
   type OpenPullRequestRef,
 } from "./github/contents.js";

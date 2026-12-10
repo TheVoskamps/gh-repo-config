@@ -16,8 +16,11 @@
  *   (force-update the ref) rather than opening a second PR — unless it
  *   already holds exactly that tree on exactly that parent, in which
  *   case it is left alone, since an identical re-push restarts the PR's
- *   checks and holds off the merge pass for nothing. A branch whose PR was
- *   closed without merging is reset the same way, and a new PR opened on it.
+ *   checks and holds off the merge pass for nothing. Commits other authors
+ *   added on an open PR's branch are replayed onto the new commit, and
+ *   left in place on top of one left alone. A branch whose PR was closed
+ *   without merging is reset the same way, keeping none of its commits,
+ *   and a new PR opened on it.
  * - **Whole-file compare.** A file differs when its content differs OR
  *   (for a script) its content matches but its mode is not `100755`. The
  *   content compared and written is the desired content with every
@@ -64,6 +67,7 @@ import {
   ContentsClient,
   FILE_MODE,
   GITLINK_MODE,
+  type BranchCommit,
   type ExistingEntry,
   type PullRequestResult,
 } from "../github/contents.js";
@@ -108,6 +112,14 @@ export interface ConvergeResult {
     readonly url: string;
     readonly draft: boolean;
   };
+  /**
+   * The SHAs of the commits other authors added to the PR's branch that
+   * could not be replayed onto this tick's converger commit, and so are no
+   * longer on the branch, oldest first. Absent when none was dropped. A
+   * merge commit whose merged parents the default branch already holds is
+   * dropped without being named here: the new base holds what it merged.
+   */
+  readonly droppedCommits?: readonly string[];
   /** `true` when nothing differed, so there is no PR to wait on. */
   readonly noop: boolean;
   /**
@@ -115,6 +127,17 @@ export interface ConvergeResult {
    * close. Absent when none was open, or when something differed.
    */
   readonly closedPullRequest?: { readonly number: number; readonly url: string };
+}
+
+/** What {@link convergeRepoFiles} takes beyond the repo it converges. */
+export interface ConvergeOptions extends DesiredFilesOptions {
+  /**
+   * The converger App's slug. A commit on {@link CONVERGE_BRANCH} is the
+   * converger's own only when GitHub attributes its author to
+   * `<appSlug>[bot]`, the identity the merge pass matches the converger's
+   * PRs by; every other commit is another author's, and is kept.
+   */
+  readonly appSlug: string;
 }
 
 /**
@@ -171,9 +194,16 @@ function hasOwnCopy(desired: DesiredFile, existingPaths: ReadonlySet<string>): b
  * The commit's base is always the **current default-branch head**, so a
  * stale prior-run branch is reset onto the latest default head rather
  * than stacked on an outdated base — the "update the existing branch"
- * path the issue calls for. An open PR's branch whose head already has
- * this tree and that single parent gets no commit and no ref update,
- * and its result carries `unchanged: true`.
+ * path the issue calls for. An open PR's branch whose converger commit
+ * already has this tree and that single parent, with nothing but other
+ * authors' commits after it, gets no commit and no ref update, and its
+ * result carries `unchanged: true`.
+ *
+ * Commits other authors added to an open PR's branch are kept: when the
+ * branch moves to a new converger commit, each is replayed on top of it in
+ * its original order, with its original author and message. A commit that
+ * no longer applies is dropped and named in
+ * {@link ConvergeResult.droppedCommits}; the PR is not held for it.
  *
  * An open PR that merges or closes while the files are compared and the
  * tree is built, or that merges before a tick with no diff closes it,
@@ -185,17 +215,18 @@ function hasOwnCopy(desired: DesiredFile, existingPaths: ReadonlySet<string>): b
  * @param owner the target repo's owner (org/user).
  * @param repo the target repo's name (without owner).
  * @param dryRun when `true`, decide and report diffs without writing.
- * @param options the per-org inputs {@link buildDesiredFiles} takes.
- *   When `communityFiles` is absent it is read here from the owner's
- *   `.github` repo ({@link readOrgCommunityFiles}); a sweep converging
- *   many repos of one org passes it in, read once, instead.
+ * @param options the converger App's slug, and the per-org inputs
+ *   {@link buildDesiredFiles} takes. When `communityFiles` is absent it is
+ *   read here from the owner's `.github` repo ({@link readOrgCommunityFiles});
+ *   a sweep converging many repos of one org passes it in, read once,
+ *   instead.
  */
 export async function convergeRepoFiles(
   client: ContentsClient,
   owner: string,
   repo: string,
   dryRun: boolean,
-  options: DesiredFilesOptions = {},
+  options: ConvergeOptions,
 ): Promise<ConvergeResult> {
   const communityFiles = options.communityFiles ?? (await readOrgCommunityFiles(client, owner));
   for (let attempt = 1; ; attempt++) {
@@ -226,7 +257,7 @@ async function attemptConverge(
   owner: string,
   repo: string,
   dryRun: boolean,
-  options: DesiredFilesOptions,
+  options: ConvergeOptions,
 ): Promise<ConvergeResult | { readonly gonePullRequest: number }> {
   const defaultBranch = await client.getDefaultBranch(owner, repo);
   const ctx: RepoContext = { org: owner, repo, defaultBranch };
@@ -324,53 +355,74 @@ async function attemptConverge(
   const releaseHold = existingPr?.draft === true && sweeperPolicyReleasesHold(owner, repo, options);
   const draft = (existingPr?.draft === true || holdForHuman) && !releaseHold;
 
+  const convergerLogin = `${options.appSlug}[bot]`;
+  const isConvergers = (commit: BranchCommit): boolean => commit.authorLogin === convergerLogin;
+
   if (treeSha === undefined) {
     if (existingPr === undefined) {
       return { changed: changedPaths, noop: false };
     }
     const { number, url } = existingPr;
     const branchHead = await client.findBranchHeadSha(owner, repo, CONVERGE_BRANCH);
-    const headSha =
-      branchHead === undefined
-        ? undefined
-        : await branchHeadHoldingTree(client, owner, repo, baseSha, branchHead, (head) =>
-            commitHoldsFiles(client, owner, repo, head, existingTree, changed),
-          );
-    return headSha === undefined
+    const held =
+      branchHead !== undefined &&
+      (await branchHoldsTree(
+        await client.listBranchCommits(owner, repo, baseSha, branchHead),
+        baseSha,
+        isConvergers,
+        (commit) => commitHoldsFiles(client, owner, repo, commit.sha, existingTree, changed),
+      ));
+    return branchHead === undefined || !held
       ? { changed: changedPaths, noop: false, outdatedPullRequest: { number, url, draft } }
       : {
           changed: changedPaths,
-          pullRequest: { number, url, headSha, updated: false, unchanged: true, draft },
+          pullRequest: { number, url, headSha: branchHead, updated: false, unchanged: true, draft },
           noop: false,
         };
   }
 
-  // Reset the fixed work branch onto a new commit, then open the PR unless
-  // one is already open for that branch (in which case the branch update
-  // already carries the new files into the existing PR). Whether the
+  // Reset the fixed work branch onto a new commit, replaying onto it every
+  // commit another author added to an open PR's branch, then open the PR
+  // unless one is already open for that branch (in which case the branch
+  // update already carries the new files into the existing PR). Whether the
   // branch exists decides create versus force-update, not whether a PR is
-  // open: a PR closed without merging leaves its branch behind. An open
-  // PR's branch that already holds this tree on this base is left
-  // untouched.
+  // open: a PR closed without merging leaves its branch behind, and its
+  // commits are not kept. An open PR's branch whose converger commit already
+  // holds this tree on this base is left untouched.
   const branchHead = await client.findBranchHeadSha(owner, repo, CONVERGE_BRANCH);
-  const heldSha =
+  const branchCommits =
     existingPr !== undefined && branchHead !== undefined
-      ? await branchHeadHoldingTree(
-          client,
-          owner,
-          repo,
-          baseSha,
-          branchHead,
-          (_, headTreeSha) => headTreeSha === treeSha,
-        )
-      : undefined;
-  const unchanged = heldSha !== undefined;
-  const headSha =
-    heldSha ??
-    (await client.createCommit(owner, repo, commitMessage(changedPaths), treeSha, baseSha));
-  if (!unchanged) {
+      ? await client.listBranchCommits(owner, repo, baseSha, branchHead)
+      : [];
+  const unchanged = await branchHoldsTree(
+    branchCommits,
+    baseSha,
+    isConvergers,
+    (commit) => commit.treeSha === treeSha,
+  );
+  let headSha: string;
+  let droppedCommits: readonly string[] = [];
+  if (unchanged && branchHead !== undefined) {
+    headSha = branchHead;
+  } else {
+    const convergerSha = await client.createCommit(
+      owner,
+      repo,
+      commitMessage(changedPaths),
+      treeSha,
+      baseSha,
+    );
+    ({ headSha, droppedCommits } = await replayCommits(
+      client,
+      owner,
+      repo,
+      convergerSha,
+      branchCommits.filter((c) => !isConvergers(c)),
+      new Set(branchCommits.map((c) => c.sha)),
+    ));
     await client.setBranchRef(owner, repo, CONVERGE_BRANCH, headSha, branchHead !== undefined);
   }
+  const dropped = droppedCommits.length > 0 ? { droppedCommits } : {};
 
   const body = pullRequestBody(changedPaths, holdForHuman);
   if (existingPr) {
@@ -407,6 +459,7 @@ async function attemptConverge(
         draft,
       },
       ...(bodyUpdateError !== undefined ? { bodyUpdateError } : {}),
+      ...dropped,
       noop: false,
     };
   }
@@ -455,29 +508,118 @@ async function createConvergedTree(
 }
 
 /**
- * {@link CONVERGE_BRANCH}'s head SHA when that head is already the commit
- * this tick would write, else `undefined`: its only parent is `baseSha`
- * and `holdsTree` accepts it. A default branch that moved since that commit
- * fails the parent test, so the branch is still reset onto the new head.
+ * Whether {@link CONVERGE_BRANCH} already holds the converger commit this
+ * tick would write: the first of `commits` is the converger's, its only
+ * parent is `baseSha`, `holdsTree` accepts it, and every commit after it is
+ * another author's. A default branch that moved since that commit fails the
+ * parent test, so the branch is still moved onto the new head.
  *
- * @param headSha the branch's head commit.
- * @param holdsTree whether the head, given as its commit SHA and tree SHA,
- *   has the tree this tick would write.
+ * @param commits the branch's commits the default branch's head lacks,
+ *   oldest first.
+ * @param holdsTree whether a commit has the tree this tick would write.
  */
-async function branchHeadHoldingTree(
+async function branchHoldsTree(
+  commits: readonly BranchCommit[],
+  baseSha: string,
+  isConvergers: (commit: BranchCommit) => boolean,
+  holdsTree: (commit: BranchCommit) => boolean | Promise<boolean>,
+): Promise<boolean> {
+  const [first, ...rest] = commits;
+  return (
+    first !== undefined &&
+    isConvergers(first) &&
+    first.parentShas.length === 1 &&
+    first.parentShas[0] === baseSha &&
+    !rest.some(isConvergers) &&
+    (await holdsTree(first))
+  );
+}
+
+/** Whether two tree entries name the same content at the same mode, or are both absent. */
+function sameEntry(a: ExistingEntry | undefined, b: ExistingEntry | undefined): boolean {
+  return a?.sha === b?.sha && a?.mode === b?.mode;
+}
+
+/**
+ * Replay `commits` onto `ontoSha` in order, each as a new commit with the
+ * original's author and message, and return the last commit created.
+ *
+ * A non-merge commit is replayed by laying the files it changed over the
+ * tree it lands on, and applies only when each of those files holds there
+ * exactly what it held in the commit's parent. A merge commit is never
+ * replayed: one whose merged parents are all reachable from the default
+ * branch's head is dropped silently, since the new base holds what it
+ * merged. Every other commit that does not apply is dropped and named in
+ * `droppedCommits`, and the commits after it are still replayed.
+ *
+ * @param branchShas every commit on the branch that the default branch's
+ *   head lacks. A parent of a branch commit that is not among them is
+ *   reachable from that head.
+ */
+async function replayCommits(
   client: ContentsClient,
   owner: string,
   repo: string,
-  baseSha: string,
-  headSha: string,
-  holdsTree: (headSha: string, treeSha: string) => boolean | Promise<boolean>,
-): Promise<string | undefined> {
-  const head = await client.getCommit(owner, repo, headSha);
-  const holds =
-    head.parentShas.length === 1 &&
-    head.parentShas[0] === baseSha &&
-    (await holdsTree(headSha, head.treeSha));
-  return holds ? headSha : undefined;
+  ontoSha: string,
+  commits: readonly BranchCommit[],
+  branchShas: ReadonlySet<string>,
+): Promise<{ headSha: string; droppedCommits: string[] }> {
+  let headSha = ontoSha;
+  const droppedCommits: string[] = [];
+  if (commits.length === 0) {
+    return { headSha, droppedCommits };
+  }
+  const trees = new Map<string, Map<string, ExistingEntry>>();
+  const treeOf = async (sha: string): Promise<Map<string, ExistingEntry>> => {
+    const tree = trees.get(sha) ?? (await client.readTree(owner, repo, sha));
+    trees.set(sha, tree);
+    return tree;
+  };
+  const landing = new Map(await client.readTree(owner, repo, ontoSha));
+  for (const commit of commits) {
+    if (commit.parentShas.length > 1) {
+      if (commit.parentShas.slice(1).some((sha) => branchShas.has(sha))) {
+        droppedCommits.push(commit.sha);
+      }
+      continue;
+    }
+    const before =
+      commit.parentShas.length === 0
+        ? new Map<string, ExistingEntry>()
+        : await treeOf(commit.parentShas[0]);
+    const after = await treeOf(commit.sha);
+    const paths = [...new Set([...before.keys(), ...after.keys()])].filter(
+      (path) => !sameEntry(before.get(path), after.get(path)),
+    );
+    if (paths.some((path) => !sameEntry(landing.get(path), before.get(path)))) {
+      droppedCommits.push(commit.sha);
+      continue;
+    }
+    const entries = paths.map((path) => {
+      const entry = after.get(path);
+      return entry
+        ? { path, mode: entry.mode, sha: entry.sha }
+        : { path, mode: before.get(path)?.mode ?? FILE_MODE.regular, sha: null };
+    });
+    const treeSha = await client.createTree(owner, repo, headSha, entries);
+    headSha = await client.createCommit(
+      owner,
+      repo,
+      commit.message,
+      treeSha,
+      headSha,
+      commit.author,
+    );
+    for (const path of paths) {
+      const entry = after.get(path);
+      if (entry) {
+        landing.set(path, entry);
+      } else {
+        landing.delete(path);
+      }
+    }
+  }
+  return { headSha, droppedCommits };
 }
 
 /**

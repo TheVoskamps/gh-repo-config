@@ -131,14 +131,36 @@ function fakeRepo({ sweeper = false } = {}) {
     createBlob: async (o, r, content) => blobSha(content),
     createTree: async (o, r, baseSha, entries) => {
       const tree = new Map(commits.get(baseSha).tree);
-      for (const { path, mode, sha } of entries) tree.set(path, { sha, mode });
+      for (const { path, mode, sha } of entries) {
+        if (sha === null) tree.delete(path);
+        else tree.set(path, { sha, mode });
+      }
       treesBySha.set(treeSha(tree), tree);
       return treeSha(tree);
     },
-    getCommit: async (o, r, sha) => ({
-      treeSha: treeSha(commits.get(sha).tree),
-      parentShas: commits.get(sha).parentShas,
-    }),
+    // Every commit here is the converger's, the default branch's merges
+    // included, so all of them are listed as the converger App's.
+    listBranchCommits: async (o, r, baseSha, headSha) => {
+      const reachable = (sha, seen = new Set()) => {
+        if (!seen.has(sha)) {
+          seen.add(sha);
+          for (const parent of commits.get(sha).parentShas) reachable(parent, seen);
+        }
+        return seen;
+      };
+      const inBase = reachable(baseSha);
+      return [...reachable(headSha)]
+        .filter((sha) => !inBase.has(sha))
+        .sort((a, b) => Number(a.slice(1)) - Number(b.slice(1)))
+        .map((sha) => ({
+          sha,
+          treeSha: treeSha(commits.get(sha).tree),
+          parentShas: commits.get(sha).parentShas,
+          message: "Converge repo configuration\n",
+          author: { name: "conv[bot]", email: "conv@example", date: "2026-01-01T00:00:00Z" },
+          authorLogin: "conv[bot]",
+        }));
+    },
     createCommit: async (o, r, message, tree, parent) => {
       const sha = `c${commits.size}`;
       commits.set(sha, { tree: treesBySha.get(tree), parentShas: [parent] });
@@ -273,7 +295,11 @@ function fakeRepo({ sweeper = false } = {}) {
       converge: (name) =>
         name === NEXT_REPO
           ? { changed: [], noop: true }
-          : convergeRepoFiles(contents, ORG, REPO, dryRun, { ...options, ...policyOptions }),
+          : convergeRepoFiles(contents, ORG, REPO, dryRun, {
+              appSlug: "conv",
+              ...options,
+              ...policyOptions,
+            }),
       convergeRuleset: () => ({ outcome: "unchanged" }),
       mergeClient,
       appSlug: "conv",

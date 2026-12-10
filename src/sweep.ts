@@ -377,7 +377,8 @@ function markFailed(results: SweepRepoResult[], repo: string, reason: string): v
  * updated", "PR #12 unchanged", "no diff, no PR", "no diff, obsolete
  * PR #12 closed", or "3 file(s) would change (dry-run, PR #12 would be
  * updated)". A PR description that could not be updated is named after the
- * PR, with the error.
+ * PR, with the error, and so is each commit another author added to the
+ * PR's branch that was dropped because it could not be replayed.
  */
 export function describeConvergeResult(result: ConvergeResult, dryRun: boolean): string {
   if (result.noop) {
@@ -403,7 +404,11 @@ export function describeConvergeResult(result: ConvergeResult, dryRun: boolean):
     result.bodyUpdateError === undefined
       ? ""
       : `; description not updated — ${result.bodyUpdateError}`;
-  return `PR #${pr.number} ${verb} (${pr.url})${bodyError}`;
+  const dropped =
+    result.droppedCommits === undefined
+      ? ""
+      : `; dropped commit(s) that could not be replayed: ${result.droppedCommits.join(", ")}`;
+  return `PR #${pr.number} ${verb} (${pr.url})${bodyError}${dropped}`;
 }
 
 /**
@@ -1484,6 +1489,7 @@ export async function runSweepFromEnv(env: NodeJS.ProcessEnv = process.env): Pro
     ...(config.configHash !== undefined ? { configHash: config.configHash } : {}),
     converge: async (repo: string) =>
       convergeRepoFiles(contentsClient, org, repo, dryRun, {
+        appSlug,
         ...renderOptions,
         communityFiles: await resolveCommunityFiles(),
         // The sweeper-workflow payload (issue #92) lands on the one repo

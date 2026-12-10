@@ -23,8 +23,8 @@
  *   `GET /repos/{o}/{r}/git/trees/{sha}?recursive=1`.
  * - Blob content read (compare existing vs desired):
  *   `GET /repos/{o}/{r}/git/blobs/{sha}`.
- * - Commit read (tree + parents of the work branch's head):
- *   `GET /repos/{o}/{r}/git/commits/{sha}`.
+ * - The work branch's commits the default branch lacks (tree, parents,
+ *   message, author): `GET /repos/{o}/{r}/compare/{base}...{head}`.
  * - Create blob / tree / commit:
  *   `POST /repos/{o}/{r}/git/blobs|trees|commits`.
  * - Create / update the work-branch ref:
@@ -105,15 +105,43 @@ interface RawCreated {
   readonly sha: string;
 }
 
-interface RawCommit {
-  readonly tree: { readonly sha: string };
+/** A commit's git author, as a commit records it. */
+export interface CommitAuthor {
+  readonly name: string;
+  readonly email: string;
+  /** ISO 8601 timestamp. */
+  readonly date: string;
+}
+
+interface RawComparedCommit {
+  readonly sha: string;
+  readonly commit: {
+    readonly message: string;
+    readonly tree: { readonly sha: string };
+    readonly author: CommitAuthor;
+  };
+  /** The GitHub account the author's email belongs to, `null` when none. */
+  readonly author: { readonly login: string } | null;
   readonly parents: readonly { readonly sha: string }[];
 }
 
-/** A commit's tree and parents, as the write path compares them. */
-export interface CommitInfo {
+interface RawComparison {
+  readonly total_commits: number;
+  readonly commits: readonly RawComparedCommit[];
+}
+
+/** One commit on a branch, as the write path classifies and replays it. */
+export interface BranchCommit {
+  readonly sha: string;
   readonly treeSha: string;
   readonly parentShas: readonly string[];
+  readonly message: string;
+  readonly author: CommitAuthor;
+  /**
+   * The login of the GitHub account GitHub attributes the commit's author
+   * to, or `undefined` when it attributes it to none.
+   */
+  readonly authorLogin: string | undefined;
 }
 
 interface RawContentsFile {
@@ -152,19 +180,21 @@ export interface PullRequestResult {
   readonly number: number;
   readonly url: string;
   /**
-   * The commit holding this tick's files at the head of the PR's branch.
-   * The merge pass merges the PR at no other head, since the repo is
-   * stamped on that merge and another head can hold an earlier config's
-   * files.
+   * The head of the PR's branch as this tick left it: the converger commit
+   * holding this tick's files, or the last of the commits other authors
+   * added on top of it. The merge pass merges the PR at no other head,
+   * since the repo is stamped on that merge and another head can hold an
+   * earlier config's files.
    */
   readonly headSha: string;
   /** `true` when an existing open PR's branch was updated in place. */
   readonly updated: boolean;
   /**
    * `true` when an existing open PR's branch already held this tick's
-   * commit content — same tree, parented on the current default-branch
-   * head — so no commit was created and the ref was left alone. Pushing
-   * an identical commit would restart the PR's checks for nothing.
+   * converger commit — same tree, parented on the current default-branch
+   * head, with nothing but other authors' commits after it — so no commit
+   * was created and the ref was left alone. Pushing an identical commit
+   * would restart the PR's checks for nothing.
    */
   readonly unchanged: boolean;
   /**
@@ -366,16 +396,17 @@ export class ContentsClient {
   }
 
   /**
-   * Create a tree rooted at `baseTreeSha` with the given file entries
-   * overlaid. Each entry's `mode` is recorded on its tree entry (this is
-   * how scripts get `100755`, which the contents API cannot do).
-   * Returns the new tree SHA.
+   * Create a tree rooted at `baseTreeSha` with the given entries overlaid.
+   * Each entry's `mode` is recorded on its tree entry (this is how scripts
+   * get `100755`, which the contents API cannot do). An entry whose `sha`
+   * is `null` removes its path, and one with {@link GITLINK_MODE} pins a
+   * submodule. Returns the new tree SHA.
    */
   async createTree(
     owner: string,
     repo: string,
     baseTreeSha: string,
-    entries: readonly { path: string; mode: string; sha: string }[],
+    entries: readonly { path: string; mode: string; sha: string | null }[],
   ): Promise<string> {
     const res = await this.doFetch(`${this.apiBase}/repos/${owner}/${repo}/git/trees`, {
       method: "POST",
@@ -385,7 +416,7 @@ export class ContentsClient {
         tree: entries.map((e) => ({
           path: e.path,
           mode: e.mode,
-          type: "blob",
+          type: e.mode === GITLINK_MODE ? "commit" : "blob",
           sha: e.sha,
         })),
       }),
@@ -395,31 +426,67 @@ export class ContentsClient {
   }
 
   /**
-   * Read a commit's tree SHA and parent SHAs. The write path compares
-   * them against the commit it is about to create, since a commit with
-   * the same tree and parents carries nothing the existing one does not.
+   * List the commits reachable from `headSha` that `baseSha` does not
+   * contain, oldest first, as `git log --reverse base..head` would.
+   *
+   * @throws when GitHub's comparison lists fewer commits than it counts,
+   *   since a partial list would leave commits out of a replay.
    */
-  async getCommit(owner: string, repo: string, sha: string): Promise<CommitInfo> {
-    const res = await this.doFetch(`${this.apiBase}/repos/${owner}/${repo}/git/commits/${sha}`, {
-      headers: this.headers(),
-    });
-    const body = await this.json<RawCommit>(
-      res,
-      `Failed to read commit ${sha} for ${owner}/${repo}`,
-    );
-    return {
-      treeSha: body.tree.sha,
-      parentShas: body.parents.map((p) => p.sha),
-    };
+  async listBranchCommits(
+    owner: string,
+    repo: string,
+    baseSha: string,
+    headSha: string,
+  ): Promise<BranchCommit[]> {
+    const commits: BranchCommit[] = [];
+    for (let page = 1; ; page++) {
+      const res = await this.doFetch(
+        `${this.apiBase}/repos/${owner}/${repo}/compare/${baseSha}...${headSha}?per_page=100&page=${page}`,
+        { headers: this.headers() },
+      );
+      const body = await this.json<RawComparison>(
+        res,
+        `Failed to compare ${baseSha}...${headSha} for ${owner}/${repo}`,
+      );
+      for (const c of body.commits) {
+        commits.push({
+          sha: c.sha,
+          treeSha: c.commit.tree.sha,
+          parentShas: c.parents.map((p) => p.sha),
+          message: c.commit.message,
+          author: {
+            name: c.commit.author.name,
+            email: c.commit.author.email,
+            date: c.commit.author.date,
+          },
+          authorLogin: c.author?.login,
+        });
+      }
+      if (commits.length >= body.total_commits) {
+        return commits;
+      }
+      if (body.commits.length === 0) {
+        throw new Error(
+          `Comparing ${baseSha}...${headSha} for ${owner}/${repo} listed ` +
+            `${commits.length} of ${body.total_commits} commits`,
+        );
+      }
+    }
   }
 
-  /** Create a commit with the given tree and parent; returns its SHA. */
+  /**
+   * Create a commit with the given tree and parent; returns its SHA.
+   *
+   * @param author the git author to record, such as a replayed commit's
+   *   original one. Absent, GitHub records the token's own identity.
+   */
   async createCommit(
     owner: string,
     repo: string,
     message: string,
     treeSha: string,
     parentSha: string,
+    author?: CommitAuthor,
   ): Promise<string> {
     const res = await this.doFetch(`${this.apiBase}/repos/${owner}/${repo}/git/commits`, {
       method: "POST",
@@ -428,6 +495,7 @@ export class ContentsClient {
         message,
         tree: treeSha,
         parents: [parentSha],
+        ...(author !== undefined ? { author } : {}),
       }),
     });
     const body = await this.json<RawCreated>(res, `Failed to create commit for ${owner}/${repo}`);
