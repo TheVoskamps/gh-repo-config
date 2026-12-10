@@ -741,7 +741,7 @@ test("the install gate and the lockfile regen take Node from the repo, falling b
   ]) {
     fails("mise.toml", "mise", mise(body));
   }
-  // A mise file that does not parse as TOML specifies Node, and fails.
+  // A mise file that does not parse as TOML specifies Node, and is rejected.
   for (const body of ["[tools\nnode = 20\n", "20\n", '[tools]\nnode = "18"\nnode = "20"\n']) {
     fails("mise.toml", "mise", mise(body), "text that does not parse as TOML");
   }
@@ -765,7 +765,7 @@ test("the install gate and the lockfile regen take Node from the repo, falling b
     mise(`[tools]\nnode = { version = ${hex} }\n`),
     `[tools] node = {"version": ${hex.slice(0, 288)}...`,
   );
-  // However deeply a [tools] node nests, the step fails with the error.
+  // However deeply a [tools] node nests, the step rejects it with the message.
   for (const depth of [10, 100, 300, 1000, 5000]) {
     fails("mise.toml", "mise", mise(`[tools]\nnode = ${"[".repeat(depth)}${"]".repeat(depth)}\n`));
   }
@@ -796,7 +796,7 @@ test("the install gate and the lockfile regen take Node from the repo, falling b
   }
 
   // A symlink, a candidate reached through one, and a candidate that is
-  // not a regular file each fail.
+  // not a regular file are each rejected.
   fails(".nvmrc", "plain", { real: "20\n" }, "a symlink", { links: { ".nvmrc": "real" } });
   fails(".tool-versions", "tool-versions", { real: "node 20\n" }, "a symlink", {
     links: { ".tool-versions": "real" },
