@@ -72,11 +72,10 @@ pull request an earlier run left open: it was rendered from an earlier
 config or release, and merging it would undo the state that run found
 converged.
 
-GitHub does not rewrite a pull request's description when its branch
-moves, so each sweep replaces a description that is not the one it
-renders, a hand edit included. The description then lists the files the
-pull request changes now, and explains the draft hold exactly while the
-pull request is held.
+Each sweep replaces a pull request description that is not the one it
+renders, a hand edit included. The description therefore lists the
+files the pull request changes now, and explains the draft hold exactly
+while the pull request is held.
 
 A pull request can merge or be closed while the sweep is comparing a
 repo's files with it, which leaves that comparison out of date, so the

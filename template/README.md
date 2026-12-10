@@ -275,8 +275,10 @@ A name is read in any letter case.
 Any other entry fails the tick, naming the key and the entry: one with a
 tab or a doubled, leading or trailing space, a value outside its field's
 range such as `60 * * * *`, a `7` for Sunday, a range that runs
-backwards such as `22-4`, or `?`, `L` or `@daily`. The check is there to
-keep an entry GitHub Actions rejects out of the rendered workflow.
+backwards such as `22-4`, or `?`, `L` or `@daily`. The fields, their
+ranges and the `*`, `,`, `-` and `/` operators are the ones GitHub's
+documentation gives for a `schedule:` entry, and the check keeps every
+other entry out of the rendered workflow.
 
 ```json
 {
@@ -296,10 +298,11 @@ The entry rule is the one `auto-rebase-schedule` has: both keys accept
 and reject exactly the same entries, and an entry outside the rule fails
 the tick, under every `sweeper-update-policy`.
 
-It is a list because GitHub cron is UTC, and a local-time window that
-crosses the UTC date line takes more than one entry. The example runs
-the sweep hourly from 10:00 through 23:00 Pacific Standard Time, Monday
-to Friday:
+It is a list because each entry is rendered as a cron string with no
+time zone, which GitHub Actions runs in UTC, and a local-time window
+that crosses the UTC date line takes more than one entry. The example
+runs the sweep hourly from 10:00 through 23:00 Pacific Standard Time,
+Monday to Friday:
 
 ```json
 {

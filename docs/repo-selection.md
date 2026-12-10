@@ -180,8 +180,7 @@ would move the branch, on the commit it would move it to.
 - `pending` — a required check has yet to pass. On a PR the real run
   would update that is every required check, since none has run on the
   new commit.
-- `blocked` — a required check is red, or GitHub reports the PR not
-  mergeable.
+- `blocked` — a required check is red.
 - `awaiting-human` — the PR is a draft, or changes the sweeper repo's
   own sweep workflow under `sweeper-update-policy: manual`. A draft the
   real run would mark ready is read on its checks instead.
