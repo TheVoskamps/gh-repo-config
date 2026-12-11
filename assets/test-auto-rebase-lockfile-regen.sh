@@ -22,8 +22,9 @@
 #     the nearest `packageManager` pins a pnpm version other than the
 #     installed one that cannot be installed; OR no pnpm can be run, no
 #     `packageManager` pins one, and the latest pnpm cannot be
-#     installed; OR one directory tracks both
-#     package-lock.json and pnpm-lock.yaml.
+#     installed; OR PNPM_ROOT_UNREADABLE is `true` for a pnpm
+#     lockfile; OR one directory tracks both package-lock.json and
+#     pnpm-lock.yaml.
 #
 # Each fake keys its behavior off a sentinel string in its lockfile so
 # each case is deterministic. The regen step writes a "fixed" sentinel
