@@ -392,11 +392,10 @@ export class MergeClient {
    * (`GET /repos/{owner}/{repo}/pulls/{number}/files`), paginated.
    *
    * Used only by the human-approval exclusion in
-   * {@link evaluateHold}: a converger PR is one commit against a
-   * payload set of a few dozen files, so the first page all but always
-   * covers it, but the loop is written to page anyway rather than
-   * silently truncating at 100 and merging a PR whose reserved path sat
-   * on page two.
+   * {@link evaluateHold}. It pages rather than stopping at 100, since a PR
+   * whose reserved path sat on page two would otherwise merge: a converger
+   * PR's payload set is a few dozen files, but the commits other authors
+   * add to its branch can change any number more.
    */
   async listChangedFiles(owner: string, repo: string, number: number): Promise<string[]> {
     const perPage = 100;

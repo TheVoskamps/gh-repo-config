@@ -156,7 +156,7 @@ export {
   type ConvergeResult,
 } from "./converge/writer.js";
 
-export { reconcilePins } from "./converge/pin-reconcile.js";
+export { reconcilePins, type TagCommitReader } from "./converge/pin-reconcile.js";
 
 export {
   RepoSettingsClient,

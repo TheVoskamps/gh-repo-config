@@ -18,14 +18,16 @@
  *   case it is left alone, since an identical re-push restarts the PR's
  *   checks and holds off the merge pass for nothing. Commits other authors
  *   added on an open PR's branch are replayed onto the new commit, and
- *   left in place on top of one left alone. A branch whose PR was closed
+ *   left in place on top of one left alone, except one that changes a file
+ *   the converger writes, which is dropped. A branch whose PR was closed
  *   without merging is reset the same way, keeping none of its commits,
  *   and a new PR opened on it.
  * - **Whole-file compare.** A file differs when its content differs OR
  *   (for a script) its content matches but its mode is not `100755`. The
  *   content compared and written is the desired content with every
- *   `uses:` pin the target holds at a newer release kept at the target's
- *   pin ({@link reconcilePins}), so the sweep never moves a pin backwards.
+ *   `uses:` pin the target holds at a newer release, at that release's own
+ *   commit, kept at the target's pin ({@link reconcilePins}), so the sweep
+ *   never moves a pin backwards.
  * - **No diff → no branch, no PR.** An already-converged repo gets no
  *   commit, and an open PR left on the work branch is closed: it was
  *   rendered from an earlier config or release, and merging it would undo
@@ -113,7 +115,8 @@ export interface ConvergeResult {
    * Under `dryRun`, the open PR whose branch a real run would move to a new
    * converger commit, because the branch does not hold a converger commit
    * with this tick's files on the default branch's current head, followed by
-   * nothing but other authors' commits. The branch head's checks say nothing
+   * nothing but other authors' commits that leave those files as it has
+   * them. The branch head's checks say nothing
    * about the commit the real run would merge. `draft` is the state a real
    * run would leave the PR in.
    */
@@ -125,15 +128,18 @@ export interface ConvergeResult {
   /**
    * The SHAs of the commits other authors added to the PR's branch that
    * could not be replayed onto this tick's converger commit, and so are no
-   * longer on the branch, oldest first. Absent when none was dropped. A
-   * merge commit whose merged parents the default branch already holds is
-   * dropped without being named here: the new base holds what it merged.
+   * longer on the branch, in the branch's order; under `dryRun`, the ones a
+   * real run would drop, beside {@link outdatedPullRequest}. Absent when none
+   * was dropped. A merge commit whose merged parents the default branch
+   * already holds is dropped without being named here: the new base holds
+   * what it merged.
    */
   readonly droppedCommits?: readonly string[];
   /**
    * The SHAs of the commits other authors added that the PR's branch keeps,
    * or under `dryRun` would keep, and whose GitHub author is not an App the
-   * repo's `protect-main` ruleset lists as a bypass actor, oldest first: as
+   * repo's `protect-main` ruleset lists as a bypass actor, in the branch's
+   * order: as
    * they stand on the branch, or under `dryRun` as the authors pushed them.
    * Absent when there is none. The sweep merges through the converger App's
    * bypass of that ruleset's reviews, so such a PR is held for a person:
@@ -222,13 +228,15 @@ function hasOwnCopy(desired: DesiredFile, existingPaths: ReadonlySet<string>): b
  * stale prior-run branch is reset onto the latest default head rather
  * than stacked on an outdated base. An open PR's branch whose converger commit
  * already has this tree and that single parent, with nothing but other
- * authors' commits after it, gets no commit and no ref update, and its
- * result carries `unchanged: true`.
+ * authors' commits after it that leave this tree's changed files as it has
+ * them, gets no commit and no ref update, and its result carries
+ * `unchanged: true`.
  *
  * Commits other authors added to an open PR's branch are kept: when the
  * branch moves to a new converger commit, each is replayed on top of it in
  * its original order, with its original author and message. A commit that
- * no longer applies is dropped and named in
+ * changes a file the converger commit writes, or no longer applies, is
+ * dropped and named in
  * {@link ConvergeResult.droppedCommits}; the PR is not held for it. A kept
  * commit whose author is no App on the repo's `protect-main` bypass list
  * holds the PR for a person, and is named in
@@ -313,6 +321,17 @@ async function attemptConverge(
   // Determine which desired files differ. Read the existing blob content
   // only for paths that exist (so a large tree with no matching paths
   // costs no blob reads).
+  const tagCommits = new Map<string, Promise<string | undefined>>();
+  const tagCommit = (repository: string, tag: string): Promise<string | undefined> => {
+    const key = `${repository}@${tag}`;
+    let read = tagCommits.get(key);
+    if (read === undefined) {
+      const [actionOwner, actionRepo] = repository.split("/");
+      read = client.findTagCommitSha(actionOwner, actionRepo, tag);
+      tagCommits.set(key, read);
+    }
+    return read;
+  };
   const changed: DesiredFile[] = [];
   for (const file of desired) {
     // Seed-if-absent community files (issue #18): skip entirely — never
@@ -323,9 +342,13 @@ async function attemptConverge(
     }
     const existing = existingBlobs.get(file.path);
     const existingContent = existing ? await client.readBlob(owner, repo, existing.sha) : undefined;
-    // A pin the repo holds at a newer release than the payload stays, so a
-    // file that differs only in such pins is not written at all.
-    const reconciled = { ...file, content: reconcilePins(file.content, existingContent) };
+    // A pin the repo holds at a newer release than the payload, at that
+    // release's commit, stays, so a file that differs only in such pins is
+    // not written at all.
+    const reconciled = {
+      ...file,
+      content: await reconcilePins(file.content, existingContent, tagCommit),
+    };
     if (fileDiffers(reconciled, existing, existingContent)) {
       changed.push(reconciled);
     }
@@ -413,6 +436,12 @@ async function attemptConverge(
     unreviewed: readonly BranchCommit[],
   ): { unreviewedCommits?: readonly string[] } =>
     unreviewed.length > 0 ? { unreviewedCommits: unreviewed.map((c) => c.sha) } : {};
+  const droppedField = (
+    droppedCommits: readonly string[],
+  ): { droppedCommits?: readonly string[] } =>
+    droppedCommits.length > 0 ? { droppedCommits } : {};
+  const readTree = (sha: string): Promise<ReadonlyMap<string, ExistingEntry>> =>
+    client.readTree(owner, repo, sha);
   // Whether a branch head left as it stands, on top of `commits`, differs
   // from the default branch's head at a reserved path. Its tree is read only
   // on a repo that reserves any, and only when another author's commit is
@@ -450,13 +479,19 @@ async function attemptConverge(
         : await client.listBranchCommits(owner, repo, baseSha, branchHead);
     const held =
       branchHead !== undefined &&
-      (await branchHoldsTree(branchCommits, baseSha, isConvergers, (commit) =>
-        commitHoldsFiles(client, owner, repo, commit.sha, existingTree, changed),
+      (await branchHoldsTree(
+        branchCommits,
+        baseSha,
+        isConvergers,
+        (commit) => commitHoldsFiles(client, owner, repo, commit.sha, existingTree, changed),
+        changedPaths,
+        readTree,
       ));
     // The head a real run would leave: the branch as it stands, or a new
     // converger commit with the commits that would apply replayed on it.
     let othersHold: boolean;
     let kept: readonly BranchCommit[];
+    let droppedCommits: readonly string[] = [];
     if (held) {
       othersHold = await headTouchesReserved(branchHead, branchCommits);
       kept = branchCommits.slice(1);
@@ -464,6 +499,7 @@ async function attemptConverge(
       const plan = await planFor(branchCommits);
       othersHold = touchesReserved(plan.pathsOffBase);
       kept = plan.steps.map((s) => s.commit);
+      droppedCommits = plan.droppedCommits;
     }
     const unreviewed = await unreviewedAmong(kept);
     const draft = draftFor(touchesReserved(changedPaths) || othersHold || unreviewed.length > 0);
@@ -472,6 +508,7 @@ async function attemptConverge(
           changed: changedPaths,
           noop: false,
           outdatedPullRequest: { number, url, draft },
+          ...droppedField(droppedCommits),
           ...unreviewedField(unreviewed),
         }
       : {
@@ -500,6 +537,8 @@ async function attemptConverge(
     baseSha,
     isConvergers,
     (commit) => commit.treeSha === treeSha,
+    changedPaths,
+    readTree,
   );
   let headSha: string;
   let droppedCommits: readonly string[] = [];
@@ -525,7 +564,6 @@ async function attemptConverge(
     othersHold = touchesReserved(plan.pathsOffBase);
     await client.setBranchRef(owner, repo, CONVERGE_BRANCH, headSha, branchHead !== undefined);
   }
-  const dropped = droppedCommits.length > 0 ? { droppedCommits } : {};
   const anchorHold = touchesReserved(changedPaths) || othersHold;
   const unreviewed = await unreviewedAmong(kept);
   const holdForHuman = anchorHold || unreviewed.length > 0;
@@ -567,7 +605,7 @@ async function attemptConverge(
         draft,
       },
       ...(bodyUpdateError !== undefined ? { bodyUpdateError } : {}),
-      ...dropped,
+      ...droppedField(droppedCommits),
       ...unreviewedField(unreviewed),
       noop: false,
     };
@@ -618,30 +656,51 @@ async function createConvergedTree(
 
 /**
  * Whether {@link CONVERGE_BRANCH} already holds the converger commit this
- * tick would write: the first of `commits` is the converger's, its only
- * parent is `baseSha`, `holdsTree` accepts it, and every commit after it is
- * another author's. A default branch that moved since that commit fails the
- * parent test, so the branch is still moved onto the new head.
+ * tick would write, with nothing after it that this tick would not keep:
+ * the first of `commits` is the converger's, its only parent is `baseSha`,
+ * `holdsTree` accepts it, every commit after it is another author's, and
+ * none of those holds anything at `changedPaths` but what the converger
+ * commit holds there. A default branch that moved since that commit fails
+ * the parent test, and another author's commit that changes a file this tick
+ * writes fails the last, so either way the branch is moved to a new
+ * converger commit.
  *
- * @param commits the branch's commits the default branch's head lacks,
- *   oldest first.
+ * @param commits the branch's commits the default branch's head lacks, each
+ *   after its parents, as {@link ContentsClient.listBranchCommits} lists them.
  * @param holdsTree whether a commit has the tree this tick would write.
+ * @param changedPaths the paths this tick's converger commit writes.
+ * @param readTree reads a commit's tree.
  */
 async function branchHoldsTree(
   commits: readonly BranchCommit[],
   baseSha: string,
   isConvergers: (commit: BranchCommit) => boolean,
   holdsTree: (commit: BranchCommit) => boolean | Promise<boolean>,
+  changedPaths: readonly string[],
+  readTree: (sha: string) => Promise<ReadonlyMap<string, ExistingEntry>>,
 ): Promise<boolean> {
   const [first, ...rest] = commits;
-  return (
-    first !== undefined &&
-    isConvergers(first) &&
-    first.parentShas.length === 1 &&
-    first.parentShas[0] === baseSha &&
-    !rest.some(isConvergers) &&
-    (await holdsTree(first))
-  );
+  if (
+    first === undefined ||
+    !isConvergers(first) ||
+    first.parentShas.length !== 1 ||
+    first.parentShas[0] !== baseSha ||
+    rest.some(isConvergers) ||
+    !(await holdsTree(first))
+  ) {
+    return false;
+  }
+  if (rest.length === 0) {
+    return true;
+  }
+  const convergerTree = await readTree(first.sha);
+  for (const commit of rest) {
+    const tree = await readTree(commit.sha);
+    if (changedPaths.some((path) => !sameEntry(convergerTree.get(path), tree.get(path)))) {
+      return false;
+    }
+  }
+  return true;
 }
 
 /** Whether two tree entries name the same content at the same mode, or are both absent. */
@@ -661,12 +720,12 @@ function pathsBetween(
 
 /** How {@link planReplay} would replay other authors' commits onto a converger commit. */
 interface ReplayPlan {
-  /** The commits that apply, oldest first, each with the tree entries it lays down. */
+  /** The commits that apply, in the branch's order, each with the tree entries it lays down. */
   readonly steps: readonly {
     readonly commit: BranchCommit;
     readonly entries: readonly { path: string; mode: string; sha: string | null }[];
   }[];
-  /** The commits that do not apply and are named as dropped, oldest first. */
+  /** The commits that do not apply and are named as dropped, in the branch's order. */
   readonly droppedCommits: readonly string[];
   /** The paths the replayed commits leave differing from the default branch head's tree. */
   readonly pathsOffBase: readonly string[];
@@ -678,13 +737,13 @@ interface ReplayPlan {
  * run predicts the very head a real run builds.
  *
  * A non-merge commit is replayed by laying the files it changed over the
- * tree it lands on, and applies only when each of those files holds there
- * exactly what it held in the commit's parent. A converger file is compared
- * by content and mode, since a dry run has no blob SHA for it. A merge
- * commit is never replayed: one whose merged parents are all reachable from
- * the default branch's head is dropped silently, since the new base holds
- * what it merged. Every other commit that does not apply is dropped and
- * named in `droppedCommits`, and the commits after it are still replayed.
+ * tree it lands on, and applies only when it changes none of `changed`'s
+ * files, which the converger wins, and each file it changes holds there
+ * exactly what it held in the commit's parent. A merge commit is never
+ * replayed: one whose merged parents are all reachable from the default
+ * branch's head is dropped silently, since the new base holds what it
+ * merged. Every other commit that does not apply is dropped and named in
+ * `droppedCommits`, and the commits after it are still replayed.
  *
  * @param baseTree the default branch head's tree.
  * @param branchShas every commit on the branch that the default branch's
@@ -702,25 +761,18 @@ async function planReplay(
 ): Promise<ReplayPlan> {
   const steps: ReplayPlan["steps"][number][] = [];
   const droppedCommits: string[] = [];
+  // The tree the next commit lands on, but at `changed`'s paths, which no
+  // replayed commit touches and the converger commit's tree holds instead.
   const landing = new Map(baseTree);
-  // The converger's files no replayed commit has overwritten yet.
-  const pending = new Map(changed.map((f) => [f.path, f]));
+  const convergerPaths = new Set(changed.map((f) => f.path));
   const trees = new Map<string, Map<string, ExistingEntry>>();
   const treeOf = async (sha: string): Promise<Map<string, ExistingEntry>> => {
     const tree = trees.get(sha) ?? (await client.readTree(owner, repo, sha));
     trees.set(sha, tree);
     return tree;
   };
-  const landsOn = async (path: string, entry: ExistingEntry | undefined): Promise<boolean> => {
-    const file = pending.get(path);
-    if (file === undefined) {
-      return sameEntry(landing.get(path), entry);
-    }
-    return (
-      entry?.mode === fileMode(file) &&
-      (await client.readBlob(owner, repo, entry.sha)) === file.content
-    );
-  };
+  const landsOn = (path: string, entry: ExistingEntry | undefined): boolean =>
+    !convergerPaths.has(path) && sameEntry(landing.get(path), entry);
   for (const commit of commits) {
     if (commit.parentShas.length > 1) {
       if (commit.parentShas.slice(1).some((sha) => branchShas.has(sha))) {
@@ -734,14 +786,7 @@ async function planReplay(
         : await treeOf(commit.parentShas[0]);
     const after = await treeOf(commit.sha);
     const paths = pathsBetween(before, after);
-    let applies = true;
-    for (const path of paths) {
-      if (!(await landsOn(path, before.get(path)))) {
-        applies = false;
-        break;
-      }
-    }
-    if (!applies) {
+    if (!paths.every((path) => landsOn(path, before.get(path)))) {
       droppedCommits.push(commit.sha);
       continue;
     }
@@ -755,7 +800,6 @@ async function planReplay(
       }),
     });
     for (const path of paths) {
-      pending.delete(path);
       const entry = after.get(path);
       if (entry) {
         landing.set(path, entry);

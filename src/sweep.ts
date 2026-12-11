@@ -382,7 +382,8 @@ function markFailed(results: SweepRepoResult[], repo: string, reason: string): v
  * PR #12 closed", or "3 file(s) would change (dry-run, PR #12 would be
  * updated)". A PR description that could not be updated is named after the
  * PR, with the error, and so is each commit another author added to the
- * PR's branch that was dropped because it could not be replayed.
+ * PR's branch that was dropped, or under a dry run would be, because it
+ * could not be replayed.
  */
 export function describeConvergeResult(result: ConvergeResult, dryRun: boolean): string {
   if (result.noop) {
@@ -396,11 +397,16 @@ export function describeConvergeResult(result: ConvergeResult, dryRun: boolean):
     // dryRun with a diff no open PR carries: files would change but no PR
     // is opened or updated.
     const outdated = result.outdatedPullRequest;
+    const wouldDrop =
+      result.droppedCommits === undefined
+        ? ""
+        : `; would drop commit(s) that could not be replayed: ${result.droppedCommits.join(", ")}`;
     return (
       `${result.changed.length} file(s) would change (dry-run, ` +
       (outdated === undefined
         ? "no PR)"
-        : `PR #${outdated.number} would be updated) (${outdated.url})`)
+        : `PR #${outdated.number} would be updated) (${outdated.url})`) +
+      wouldDrop
     );
   }
   const verb = pr.unchanged ? "unchanged" : pr.updated ? "updated" : "opened";

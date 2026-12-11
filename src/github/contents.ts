@@ -25,6 +25,9 @@
  *   `GET /repos/{o}/{r}/git/blobs/{sha}`.
  * - The work branch's commits the default branch lacks (tree, parents,
  *   message, author): `GET /repos/{o}/{r}/compare/{base}...{head}`.
+ * - The commit an action's release tag names, or a 404 for an absent tag:
+ *   `GET /repos/{o}/{r}/git/ref/tags/{tag}`, then
+ *   `GET /repos/{o}/{r}/git/tags/{sha}` per annotated tag it points through.
  * - Create blob / tree / commit:
  *   `POST /repos/{o}/{r}/git/blobs|trees|commits`.
  * - Create / update the work-branch ref:
@@ -82,6 +85,11 @@ interface RawRepo {
 
 interface RawRef {
   readonly object: { readonly sha: string };
+}
+
+/** A tag ref, or an annotated tag object, and the object it points at. */
+interface RawTagTarget {
+  readonly object: { readonly sha: string; readonly type: string };
 }
 
 interface RawTreeEntry {
@@ -192,7 +200,8 @@ export interface PullRequestResult {
   /**
    * `true` when an existing open PR's branch already held this tick's
    * converger commit — same tree, parented on the current default-branch
-   * head, with nothing but other authors' commits after it — so no commit
+   * head, with nothing but other authors' commits after it, none changing a
+   * file that converger commit writes — so no commit
    * was created and the ref was left alone. Pushing an identical commit
    * would restart the PR's checks for nothing.
    */
@@ -291,6 +300,36 @@ export class ContentsClient {
       `Failed to read ref heads/${branch} for ${owner}/${repo}`,
     );
     return body.object.sha;
+  }
+
+  /**
+   * Read the commit a tag names, following an annotated tag through to its
+   * target, or `undefined` when the repo has no such tag or the token cannot
+   * see the repo, or the tag names no commit.
+   */
+  async findTagCommitSha(owner: string, repo: string, tag: string): Promise<string | undefined> {
+    const res = await this.doFetch(`${this.apiBase}/repos/${owner}/${repo}/git/ref/tags/${tag}`, {
+      headers: this.headers(),
+    });
+    if (res.status === 404) {
+      return undefined;
+    }
+    let target = (
+      await this.json<RawTagTarget>(res, `Failed to read ref tags/${tag} for ${owner}/${repo}`)
+    ).object;
+    while (target.type === "tag") {
+      const tagRes = await this.doFetch(
+        `${this.apiBase}/repos/${owner}/${repo}/git/tags/${target.sha}`,
+        { headers: this.headers() },
+      );
+      target = (
+        await this.json<RawTagTarget>(
+          tagRes,
+          `Failed to read tag object ${target.sha} for ${owner}/${repo}`,
+        )
+      ).object;
+    }
+    return target.type === "commit" ? target.sha : undefined;
   }
 
   /**
@@ -427,12 +466,54 @@ export class ContentsClient {
 
   /**
    * List the commits reachable from `headSha` that `baseSha` does not
-   * contain, oldest first, as `git log --reverse base..head` would.
+   * contain, each after every parent of its own among them, and a merge's
+   * first parent's line before its other parents'. The order is walked
+   * from `headSha` along the parent links, never taken from the
+   * comparison's: GitHub does not promise that one follows ancestry, and a
+   * replayed commit keeps an author date older than the commit it sits on.
    *
    * @throws when GitHub's comparison lists fewer commits than it counts,
    *   since a partial list would leave commits out of a replay.
    */
   async listBranchCommits(
+    owner: string,
+    repo: string,
+    baseSha: string,
+    headSha: string,
+  ): Promise<BranchCommit[]> {
+    const listed = await this.compareCommits(owner, repo, baseSha, headSha);
+    const bySha = new Map(listed.map((c) => [c.sha, c]));
+    const ordered: BranchCommit[] = [];
+    const visited = new Set<string>();
+    // An explicit stack rather than recursion, so a long branch cannot
+    // overflow the call stack. A commit is emitted once every parent of its
+    // own among the listed ones has been.
+    const stack: { sha: string; expanded: boolean }[] = [{ sha: headSha, expanded: false }];
+    for (let top = stack.pop(); top !== undefined; top = stack.pop()) {
+      const commit = bySha.get(top.sha);
+      if (commit === undefined) {
+        continue;
+      }
+      if (top.expanded) {
+        ordered.push(commit);
+        continue;
+      }
+      if (visited.has(top.sha)) {
+        continue;
+      }
+      visited.add(top.sha);
+      stack.push({ sha: top.sha, expanded: true });
+      for (const parent of [...commit.parentShas].reverse()) {
+        if (!visited.has(parent)) {
+          stack.push({ sha: parent, expanded: false });
+        }
+      }
+    }
+    return ordered;
+  }
+
+  /** The commits GitHub's comparison of `baseSha...headSha` lists, every page. */
+  private async compareCommits(
     owner: string,
     repo: string,
     baseSha: string,
