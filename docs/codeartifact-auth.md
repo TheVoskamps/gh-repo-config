@@ -337,15 +337,21 @@ the action and the lockfile-regen pass still runs. A PR that adds the
 repo's first lockfile is therefore regenerated without the CodeArtifact
 credential, and a private package in it leaves the PR for a human.
 
-### The pinned pnpm resolves through CodeArtifact
+### A pnpm the regen or the gate installs resolves through CodeArtifact
 
 The regen replays and regenerates a pnpm lockfile, and the install gate
 installs a pnpm manifest, with the pnpm its nearest `packageManager`
 pins. Each installs that pnpm with npm when the job set up a different
-version, or when no pnpm can be run. That install runs after the
-action, so with an unscoped `CODEARTIFACT_ROLE` (§4) it resolves `pnpm`
-from CodeArtifact, and the CodeArtifact repository must be able to
-serve it.
+version, or when no pnpm can be run.
+
+Where no pnpm can be run and no `packageManager` pins one for a
+lockfile, the regen installs the latest pnpm with npm and regenerates
+with that. The gate installs none in that case and fails the manifest.
+
+Each of these installs runs after the action, so with an unscoped
+`CODEARTIFACT_ROLE` (§4) it resolves `pnpm` from CodeArtifact, and the
+CodeArtifact repository must be able to serve the version asked for:
+the pinned one, or for the regen's unpinned case the latest release.
 
 ### What the regen and gate processes start without
 
