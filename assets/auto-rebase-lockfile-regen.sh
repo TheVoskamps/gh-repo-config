@@ -58,8 +58,12 @@
 #     pins no pnpm, it is replayed and regenerated with the latest pnpm,
 #     which this script installs for it with npm the same way; where that
 #     install fails, the lockfile is UNFIXABLE, with an error naming it.
-#     Every pnpm lockfile is UNFIXABLE, with an error naming the root
-#     package.json as the cause, when PNPM_ROOT_UNREADABLE is `true`.
+#     When PNPM_ROOT_UNREADABLE is `true`, the workflow set up no pnpm,
+#     and the PR head's root package.json decides in place of the
+#     default branch's: where pnpm/action-setup could read it, each
+#     lockfile gets its pinned or the latest pnpm as where no pnpm can
+#     be run; where it could not, every pnpm lockfile is UNFIXABLE, with
+#     an error naming the root package.json as the cause.
 #   - A directory tracking both package-lock.json and pnpm-lock.yaml is
 #     UNFIXABLE and neither lockfile is regenerated: which one the
 #     project means is not this script's call.
@@ -96,7 +100,8 @@
 #        be run and its nearest `packageManager` pins none) and that
 #        cannot be installed, that field cannot be read or pins a pnpm
 #        version that this script cannot install, it is a pnpm lockfile
-#        and PNPM_ROOT_UNREADABLE is `true`, or its directory
+#        and PNPM_ROOT_UNREADABLE is `true` and pnpm/action-setup
+#        cannot read the PR head's root package.json, or its directory
 #        tracks both package-lock.json and pnpm-lock.yaml.
 #        The caller MUST NOT push; leave the PR for a human.
 #   3 -- nothing to do: every npm and pnpm manifest already replays
@@ -195,6 +200,41 @@ if [ "${#PNPM_LOCKFILES[@]}" -gt 0 ]; then
   echo "Discovered ${#PNPM_LOCKFILES[@]} pnpm lockfile(s):"
   printf '  %s\n' "${PNPM_LOCKFILES[@]}"
   echo
+fi
+
+# Where PNPM_ROOT_UNREADABLE says the workflow set up no pnpm because of
+# the default branch's root package.json, the PR head's root package.json,
+# in the working directory, decides instead. HEAD_ROOT_PM is its class, as
+# the workflow's `Detect a pinned pnpm` step classifies the default
+# branch's: "unreadable" leaves each pnpm lockfile for a human, and
+# "pinned" or "none" lets select_pnpm choose a pnpm as it does where no
+# pnpm can be run.
+HEAD_ROOT_PM=""
+if [ "${PNPM_ROOT_UNREADABLE:-}" = "true" ] && [ "${#PNPM_LOCKFILES[@]}" -gt 0 ]; then
+  root_pm="$(node -e '
+// The root package.json as pnpm/action-setup@73e46992 reads it:
+// "unreadable" where the action cannot read it, which is when it
+// exists and cannot be read, does not parse as JSON, is null, or
+// has a packageManager string starting "pnpm@" with no version
+// before any "+"; "pinned" where that string has a version there;
+// and "none" otherwise, a missing file included.
+const fs = require("fs");
+let manifest = {};
+try {
+  manifest = JSON.parse(fs.readFileSync("package.json", "utf8"));
+} catch (error) {
+  if (error.code !== "ENOENT") manifest = null;
+}
+const pm = manifest === null ? undefined : manifest.packageManager;
+if (manifest === null) {
+  console.log("unreadable");
+} else if (typeof pm === "string" && pm.startsWith("pnpm@")) {
+  console.log(pm.slice(5).split("+")[0] === "" ? "unreadable" : "pinned");
+} else {
+  console.log("none");
+}
+  ')" || root_pm="unreadable"
+  HEAD_ROOT_PM="$root_pm"
 fi
 
 changed=()      # lockfiles regenerated and now replaying cleanly
@@ -314,8 +354,9 @@ install_latest_pnpm() {
 # which install_pinned_pnpm installs, when it pins another or no pnpm can
 # be run, and the latest pnpm, which install_latest_pnpm installs, when
 # it pins none and no pnpm can be run. When PNPM_ROOT_UNREADABLE says no
-# pnpm was set up because of the root package.json, the field cannot be
-# read, or the pnpm it needs cannot be installed, print an error naming
+# pnpm was set up because of the default branch's root package.json and
+# HEAD_ROOT_PM says the PR head's cannot be read either, the field cannot
+# be read, or the pnpm it needs cannot be installed, print an error naming
 # <lockfile> and fail. The installed version is read outside the
 # repo, so no project's `packageManager` can change which pnpm answers,
 # and from stdout alone, so a warning pnpm or Node writes to stderr is
@@ -323,8 +364,8 @@ install_latest_pnpm() {
 select_pnpm() {
   local lockfile="$1" dir="$2" pm pinned installed
   PNPM_CMD=pnpm
-  if [ "${PNPM_ROOT_UNREADABLE:-}" = "true" ]; then
-    echo "::error file=$lockfile::pnpm/action-setup cannot read the default branch's root package.json (it cannot be read, does not parse as JSON, is null, or its packageManager names pnpm with no version), so no pnpm was set up; running no pnpm install for $lockfile. Leaving for a human."
+  if [ "${PNPM_ROOT_UNREADABLE:-}" = "true" ] && [ "$HEAD_ROOT_PM" = "unreadable" ]; then
+    echo "::error file=$lockfile::pnpm/action-setup cannot read the root package.json on the default branch or on the PR head (it cannot be read, does not parse as JSON, is null, or its packageManager names pnpm with no version), so no pnpm was set up or can be chosen from it; running no pnpm install for $lockfile. Leaving for a human."
     return 1
   fi
   if ! pm="$(nearest_package_manager "$dir")"; then
