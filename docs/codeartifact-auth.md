@@ -203,7 +203,7 @@ What happens when they drift:
 
 | Drift | Consequence |
 | --- | --- |
-| Repo has the **variable** but is **not** in the trust policy | The action arms, `AssumeRoleWithWebIdentity` is denied, the role-assumption step fails (there is no `continue-on-error`), and since the auth step runs inside `install-gate-required` itself — a **required check** — that check fails. **Every PR on that repo is blocked, with no mechanism by which it could go green.** Where the default branch tracks a Node lockfile, the `rebase` job of `auto-rebase-prs.yml` fails at the same step, before any of its passes, so that run rebases no PR, regenerates no lockfile and REST-merges nothing. |
+| Repo has the **variable** but is **not** in the trust policy | The action arms, `AssumeRoleWithWebIdentity` is denied, and the role-assumption step fails. In `install-gate-required` that step has no `continue-on-error`, and the job is itself a **required check**, so that check fails. **Every PR on that repo is blocked, with no mechanism by which it could go green.** Where the default branch tracks a Node lockfile, the `rebase` job of `auto-rebase-prs.yml` shows the same step as failed and skips only its lockfile-regen pass, so that run regenerates no lockfile and still rebases and REST-merges. |
 | Repo is in the **trust policy** but does **not** have the variable | The action no-ops. Installs and lockfile regens resolve from the public registry and fail on any private package. Nothing is blocked spuriously, and nothing is granted that was not already grantable. |
 
 The first row is the failure this whole payload exists to eliminate,
@@ -316,7 +316,12 @@ from:
 | --- | --- | --- |
 | Checkout when the action runs | the PR head | the default branch |
 | Armed when | a Node package manager is present on the PR head | the default branch tracks a `package-lock.json`, `pnpm-lock.yaml` or `yarn.lock`; one under `node_modules`, `cdk.out` or `.build` does not count |
-| On a failed role assumption | the required check fails | the job fails and none of its passes run |
+| On a failed role assumption | the required check fails | the auth step shows as failed and only the lockfile-regen pass is skipped; the rebase and REST-merge passes run |
+
+The rebase and REST-merge passes resolve no packages, so a failed role
+assumption costs the job only the pass that needs the credential. The
+install gate has no such pass to fall back on: its install is the
+check.
 
 The job holds an App token that can push, so every script the job
 itself invokes is the default branch's copy. A PR head still supplies
@@ -326,11 +331,17 @@ tracks included. Its pnpmfile, whose hooks run in the regen's pnpm
 process, is one such.
 
 The action and its script run while the default-branch checkout is in
-place. The job takes `auto-rebase-lockfile-regen.sh` before any PR head
-is checked out, so a PR head that rewrites the script does not change
-the copy the job invokes. It reads the script into memory before the
-first regen, so nothing a regen runs can rewrite the script a later
+place. The job takes the default branch's copy of
+`auto-rebase-lockfile-regen.sh` before any PR head is checked out, and
+the regen runs that copy, so a PR head that rewrites the script does
+not change what the job invokes. It reads the script into memory before
+the first regen, so nothing a regen runs can rewrite the script a later
 PR's regen runs.
+
+Where the default branch has no
+`.github/scripts/auto-rebase-lockfile-regen.sh`, the job writes a
+warning naming the missing script and skips only the lockfile-regen
+pass. The rebase and REST-merge passes run.
 
 Where the default branch tracks none of those lockfiles, the job skips
 the action and the lockfile-regen pass still runs. A PR that adds the
