@@ -236,8 +236,9 @@ function hasOwnCopy(desired: DesiredFile, existingPaths: ReadonlySet<string>): b
  * branch moves to a new converger commit, each is replayed on top of it in
  * its original order, with its original author and message. A commit that
  * changes a file the converger commit writes, or no longer applies, is
- * dropped and named in
- * {@link ConvergeResult.droppedCommits}; the PR is not held for it. A kept
+ * dropped and named in {@link ConvergeResult.droppedCommits}, save a merge
+ * of commits the default branch already holds, which is dropped unnamed;
+ * the PR is not held for it. A kept
  * commit whose author is no App on the repo's `protect-main` bypass list
  * holds the PR for a person, and is named in
  * {@link ConvergeResult.unreviewedCommits}.
@@ -252,7 +253,8 @@ function hasOwnCopy(desired: DesiredFile, existingPaths: ReadonlySet<string>): b
  * @param owner the target repo's owner (org/user).
  * @param repo the target repo's name (without owner).
  * @param dryRun when `true`, decide and report diffs without writing.
- * @param options the converger App's slug, and the per-org inputs
+ * @param options the converger App's slug, the reader of the repo's
+ *   `protect-main` bypass Apps, and the per-org inputs
  *   {@link buildDesiredFiles} takes. When `communityFiles` is absent it is
  *   read here from the owner's `.github` repo ({@link readOrgCommunityFiles});
  *   a sweep converging many repos of one org passes it in, read once,
