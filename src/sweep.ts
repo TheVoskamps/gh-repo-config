@@ -13,9 +13,9 @@
  * function itself stays convergence-agnostic and tests supply their own
  * stub. `runSweepFromEnv` wires in the real converge step (issue #14,
  * `convergeRepoFiles` in `./converge/writer.js`), which renders this
- * slice's payload set and opens/updates one PR per repo. GHAS toggles
- * (issue #15), CodeQL default-setup, and the `protect-main` and
- * `protect-converge` rulesets (issue #16) all wire in the same way.
+ * slice's payload set and opens/updates one PR per repo. GHAS toggles,
+ * CodeQL default-setup, and the `protect-main` and `protect-converge`
+ * rulesets all wire in the same way.
  *
  * Independent of the skip decision, every *managed* repo also
  * gets a merge pass: list the converger App's own open PRs on that
@@ -238,7 +238,7 @@ export interface SweepReport {
    */
   readonly defaultSetupResults: readonly SweepDefaultSetupResult[];
   /**
-   * Per-repo ruleset convergence outcome (issue #16) — `protect-main`'s
+   * Per-repo ruleset convergence outcome — `protect-main`'s
    * created / updated / unchanged, plus any uninstalled bypass Apps and
    * whether `code_quality` was skipped, and `protect-converge`'s outcome
    * when that ruleset was converged. Only present for
@@ -248,7 +248,7 @@ export interface SweepReport {
    */
   readonly rulesetResults: readonly SweepRulesetResult[];
   /**
-   * Repos whose `protect-main` ruleset step was deferred this tick
+   * Repos whose ruleset step was deferred this tick
    * because the default branch is not known to hold this tick's files:
    * their file convergence PR has not merged (checks pending), or the
    * merge pass merged another converger-authored PR, which can have
@@ -1569,7 +1569,7 @@ export async function runSweepFromEnv(env: NodeJS.ProcessEnv = process.env): Pro
     // converger PR merged this tick.
     deleteStaleConfigurations: (repo: string) =>
       deleteStaleConfigurations(codeScanningClient, org, repo, dryRun),
-    // The real ruleset convergence step (issue #16). Runs in the
+    // The real ruleset convergence step. Runs in the
     // ordering-gated pass after the merge pass: create/converge
     // `protect-main`, then `protect-converge` from the Apps on
     // `protect-main`'s bypass list, whatever org rulesets also apply.
