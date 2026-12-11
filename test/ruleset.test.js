@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   convergeProtectMainRuleset,
+  readProtectMainBypassAppIds,
   buildDesiredRuleset,
   unionBypassActors,
   orgRulesetGoverns,
@@ -839,4 +840,28 @@ test("converge: integration_id inside required_status_checks entries is never dr
   const result = await convergeProtectMainRuleset(client, "O", "r", "main", APPS, false);
   assert.equal(result.outcome, "unchanged");
   assert.equal(calls.length, 0);
+});
+
+test("readProtectMainBypassAppIds reads the App bypass actors of the repo's own protect-main only", async () => {
+  const bypass_actors = [
+    { actor_id: 5, actor_type: "RepositoryRole", bypass_mode: "pull_request" },
+    { actor_id: 11, actor_type: "Integration", bypass_mode: "pull_request" },
+    { actor_id: 12, actor_type: "Integration", bypass_mode: "always" },
+  ];
+  const { client } = fakeClient({
+    listRulesets: async () => [
+      { id: 3, name: RULESET_NAME, source_type: "Organization" },
+      { id: 7, name: RULESET_NAME, source_type: "Repository" },
+    ],
+    getRuleset: async (o, r, id) => {
+      assert.equal(id, 7);
+      return { id, bypass_actors };
+    },
+  });
+  assert.deepEqual([...(await readProtectMainBypassAppIds(client, "O", "r"))], [11, 12]);
+
+  const { client: bare } = fakeClient({
+    listRulesets: async () => [{ id: 3, name: RULESET_NAME, source_type: "Organization" }],
+  });
+  assert.deepEqual([...(await readProtectMainBypassAppIds(bare, "O", "r"))], []);
 });

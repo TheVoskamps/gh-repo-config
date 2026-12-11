@@ -535,6 +535,31 @@ export async function convergeProtectMainRuleset(
 }
 
 /**
+ * The app_ids of the Apps the repo's own `protect-main` ruleset lists as
+ * bypass actors, in any bypass mode. Empty when the repo has no such ruleset,
+ * as before the ruleset step first creates it or once an org ruleset governs
+ * the default branch.
+ */
+export async function readProtectMainBypassAppIds(
+  client: RulesetsClient,
+  owner: string,
+  repo: string,
+): Promise<ReadonlySet<number>> {
+  const summary = (await client.listRulesets(owner, repo)).find(
+    (r) => r.name === RULESET_NAME && r.source_type !== "Organization",
+  );
+  if (summary === undefined) {
+    return new Set();
+  }
+  const { bypass_actors } = await client.getRuleset(owner, repo, summary.id);
+  return new Set(
+    bypass_actors.flatMap((a) =>
+      a.actor_type === "Integration" && a.actor_id !== null ? [a.actor_id] : [],
+    ),
+  );
+}
+
+/**
  * Run a create/update write, retrying once without the `code_quality`
  * rule when the first attempt returns a `code_quality`-attributable 422.
  * Returns whether the rule ended up dropped.

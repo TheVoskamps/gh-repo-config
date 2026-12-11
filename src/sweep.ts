@@ -37,7 +37,10 @@
  * opened that PR as a draft, which is what also stops GitHub's own
  * native auto-merge, a mechanism this pass has no say over — and the
  * draft half additionally covers a PR a maintainer drafts by hand,
- * which the reservation never sees. Nor does the pass merge a PR whose
+ * which the reservation never sees. It also settles as `awaiting-human` a
+ * converger PR whose branch keeps another author's commit that no App on the
+ * repo's `protect-main` bypass list authored, since its merge would bypass
+ * that ruleset's reviews. Nor does the pass merge a PR whose
  * head this tick's file convergence meant to close or replace and did not,
  * or the PR on the converge branch of a repo that was not due
  * ({@link settlePullRequest}).
@@ -112,6 +115,7 @@ import {
 import { RulesetsClient, type RulesetsClientOptions } from "./github/rulesets.js";
 import {
   convergeProtectMainRuleset,
+  readProtectMainBypassAppIds,
   type AppBypass,
   type RulesetConvergeResult,
 } from "./converge/ruleset.js";
@@ -435,8 +439,10 @@ const CONVERGE_SKIPPED_REASON =
  * the one this tick's file convergence left on the branch: its checks may be
  * green while it holds files this tick did not converge the repo to. That
  * head is the converger's commit, or another author's commit kept on top of
- * it. Such a PR is still reported as held for a human when it is. Any other
- * PR may be merged at its listed head.
+ * it. Such a PR is still reported as held for a human when it is, and so is
+ * one whose branch keeps another author's commit that no App on the repo's
+ * `protect-main` bypass list authored, which is never merged. Any other PR
+ * may be merged at its listed head.
  *
  * A dry run settles the PR file convergence reported on as the real run
  * would leave it: with that run's draft state and, when its branch would
@@ -481,6 +487,17 @@ async function settlePullRequest(
   }
 
   const asLeft = { ...pr, draft: left.draft };
+  // The merge below bypasses `protect-main`'s reviews as the converger App,
+  // so a PR keeping a commit no bypass App authored is left to a person
+  // whatever its checks say, even when it is listed ready.
+  if (written.unreviewedCommits !== undefined) {
+    return {
+      pr: asLeft,
+      outcome: "awaiting-human",
+      checks: [],
+      reason: `carries commit(s) by authors that are no protect-main bypass App: ${written.unreviewedCommits.join(", ")}`,
+    };
+  }
   // The list can lag behind this tick's push to the branch and show the
   // head it replaced.
   const headSha = written.pullRequest?.headSha;
@@ -1493,6 +1510,17 @@ export async function runSweepFromEnv(env: NodeJS.ProcessEnv = process.env): Pro
     converge: async (repo: string) =>
       convergeRepoFiles(contentsClient, org, repo, dryRun, {
         appSlug,
+        // An App's commits are authored by its `<slug>[bot]` account, and the
+        // ruleset names the App by app_id, which the installations map back
+        // to its slug.
+        bypassAppLogins: async () => {
+          const appIds = await readProtectMainBypassAppIds(rulesetsClient, org, repo);
+          return new Set(
+            [...installations]
+              .filter(([, installation]) => appIds.has(installation.appId))
+              .map(([slug]) => `${slug}[bot]`),
+          );
+        },
         ...renderOptions,
         communityFiles: await resolveCommunityFiles(),
         // The sweeper-workflow payload (issue #92) lands on the one repo

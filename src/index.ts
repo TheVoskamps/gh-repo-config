@@ -211,6 +211,7 @@ export {
 
 export {
   convergeProtectMainRuleset,
+  readProtectMainBypassAppIds,
   buildDesiredRuleset,
   unionBypassActors,
   orgRulesetGoverns,

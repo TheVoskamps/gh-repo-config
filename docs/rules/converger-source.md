@@ -1,13 +1,15 @@
 # Converger source
 
-## Both locks on a sweeper-repo PR stay
+## Both locks on a held converger PR stay
 
 A converger PR touching a path `sweeperHumanApprovalPaths` reserves is
 held twice: `src/converge/writer.ts` puts it in draft state, which binds
 every merge mechanism including GitHub-native auto-merge, and the merge
 pass's `humanApprovalPaths` refuses it, which holds it while a human has
-marked it ready without merging. Neither lock is removed as redundant
-with the other.
+marked it ready without merging. A converger PR keeping another author's
+commit that no `protect-main` bypass App authored is held the same two
+ways, the merge pass refusing it on the writer's `unreviewedCommits`.
+Neither lock is removed as redundant with the other.
 
 ## The sweeper hold policy has one definition
 

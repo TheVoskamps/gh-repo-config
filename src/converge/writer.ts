@@ -54,6 +54,13 @@
  *   the release runs instead: a draft PR on that same branch is marked
  *   ready, since nothing else would ever lift a hold the org has
  *   stopped asking for.
+ * - **A PR keeping an unreviewed commit is a draft.** On any repo, a PR
+ *   whose branch keeps another author's commit whose GitHub author is not
+ *   an App the repo's `protect-main` ruleset lists as a bypass actor is held
+ *   the same way, since the sweep's merge bypasses that ruleset's reviews.
+ *   A draft whose description carries this hold's note is marked ready on
+ *   the first tick with a diff that keeps no such commit and has no other
+ *   hold.
  */
 import {
   buildDesiredFiles,
@@ -123,6 +130,16 @@ export interface ConvergeResult {
    * dropped without being named here: the new base holds what it merged.
    */
   readonly droppedCommits?: readonly string[];
+  /**
+   * The SHAs of the commits other authors added that the PR's branch keeps,
+   * or under `dryRun` would keep, and whose GitHub author is not an App the
+   * repo's `protect-main` ruleset lists as a bypass actor, oldest first: as
+   * they stand on the branch, or under `dryRun` as the authors pushed them.
+   * Absent when there is none. The sweep merges through the converger App's
+   * bypass of that ruleset's reviews, so such a PR is held for a person:
+   * {@link pullRequest} or {@link outdatedPullRequest} is a draft.
+   */
+  readonly unreviewedCommits?: readonly string[];
   /** `true` when nothing differed, so there is no PR to wait on. */
   readonly noop: boolean;
   /**
@@ -142,6 +159,12 @@ export interface ConvergeOptions extends DesiredFilesOptions {
    * branch as {@link convergeRepoFiles} describes.
    */
   readonly appSlug: string;
+  /**
+   * Reads the `<slug>[bot]` logins of the Apps the repo's `protect-main`
+   * ruleset lists as bypass actors. Called only when another author's commit
+   * is kept on the PR's branch, to tell whether it may merge unattended.
+   */
+  readonly bypassAppLogins: () => Promise<ReadonlySet<string>>;
 }
 
 /**
@@ -206,7 +229,10 @@ function hasOwnCopy(desired: DesiredFile, existingPaths: ReadonlySet<string>): b
  * branch moves to a new converger commit, each is replayed on top of it in
  * its original order, with its original author and message. A commit that
  * no longer applies is dropped and named in
- * {@link ConvergeResult.droppedCommits}; the PR is not held for it.
+ * {@link ConvergeResult.droppedCommits}; the PR is not held for it. A kept
+ * commit whose author is no App on the repo's `protect-main` bypass list
+ * holds the PR for a person, and is named in
+ * {@link ConvergeResult.unreviewedCommits}.
  *
  * An open PR that merges or closes while the files are compared and the
  * tree is built, or that merges before a tick with no diff closes it,
@@ -356,16 +382,37 @@ async function attemptConverge(
   const reserved = sweeperHumanApprovalPaths(owner, repo, options);
   const touchesReserved = (paths: readonly string[]): boolean =>
     paths.some((p) => reserved.includes(p));
-  // Under a policy that no longer reserves the anchor (`auto`, or `off`), a
-  // draft on this branch is a hold the sweep itself placed and whose
-  // justification is gone, and only the sweep can lift it — nothing else
-  // ever marks a converger PR ready.
-  const releaseHold = existingPr?.draft === true && sweeperPolicyReleasesHold(owner, repo, options);
+  // A draft on this branch that nothing holds this tick is a hold the sweep
+  // itself placed and whose justification is gone, under a policy that no
+  // longer reserves the anchor (`auto`, or `off`), or when its description
+  // carries the note of an unreviewed-commit hold. Only the sweep can lift
+  // it — nothing else ever marks a converger PR ready.
+  const releasesHold = (holdForHuman: boolean): boolean =>
+    existingPr?.draft === true &&
+    !holdForHuman &&
+    (sweeperPolicyReleasesHold(owner, repo, options) ||
+      existingPr.body.includes(UNREVIEWED_HOLD_NOTE));
   const draftFor = (holdForHuman: boolean): boolean =>
-    (existingPr?.draft === true || holdForHuman) && !releaseHold;
+    holdForHuman || (existingPr?.draft === true && !releasesHold(holdForHuman));
 
   const convergerLogin = `${options.appSlug}[bot]`;
   const isConvergers = (commit: BranchCommit): boolean => commit.authorLogin === convergerLogin;
+  // The commits among `kept`, other authors' commits the branch keeps, whose
+  // GitHub author is no App on the repo's `protect-main` bypass list. The
+  // merge pass merges through the converger App's bypass of that ruleset's
+  // reviews, so any of them holds the PR for a person, who merges it under
+  // those reviews. The bypass list is read only when a commit is kept.
+  const unreviewedAmong = async (kept: readonly BranchCommit[]): Promise<BranchCommit[]> => {
+    if (kept.length === 0) {
+      return [];
+    }
+    const bypassLogins = await options.bypassAppLogins();
+    return kept.filter((c) => c.authorLogin === undefined || !bypassLogins.has(c.authorLogin));
+  };
+  const unreviewedField = (
+    unreviewed: readonly BranchCommit[],
+  ): { unreviewedCommits?: readonly string[] } =>
+    unreviewed.length > 0 ? { unreviewedCommits: unreviewed.map((c) => c.sha) } : {};
   // Whether a branch head left as it stands, on top of `commits`, differs
   // from the default branch's head at a reserved path. Its tree is read only
   // on a repo that reserves any, and only when another author's commit is
@@ -408,17 +455,29 @@ async function attemptConverge(
       ));
     // The head a real run would leave: the branch as it stands, or a new
     // converger commit with the commits that would apply replayed on it.
-    const othersHold =
-      reserved.length > 0 &&
-      (held
-        ? await headTouchesReserved(branchHead, branchCommits)
-        : touchesReserved((await planFor(branchCommits)).pathsOffBase));
-    const draft = draftFor(touchesReserved(changedPaths) || othersHold);
+    let othersHold: boolean;
+    let kept: readonly BranchCommit[];
+    if (held) {
+      othersHold = await headTouchesReserved(branchHead, branchCommits);
+      kept = branchCommits.slice(1);
+    } else {
+      const plan = await planFor(branchCommits);
+      othersHold = touchesReserved(plan.pathsOffBase);
+      kept = plan.steps.map((s) => s.commit);
+    }
+    const unreviewed = await unreviewedAmong(kept);
+    const draft = draftFor(touchesReserved(changedPaths) || othersHold || unreviewed.length > 0);
     return branchHead === undefined || !held
-      ? { changed: changedPaths, noop: false, outdatedPullRequest: { number, url, draft } }
+      ? {
+          changed: changedPaths,
+          noop: false,
+          outdatedPullRequest: { number, url, draft },
+          ...unreviewedField(unreviewed),
+        }
       : {
           changed: changedPaths,
           pullRequest: { number, url, headSha: branchHead, updated: false, unchanged: true, draft },
+          ...unreviewedField(unreviewed),
           noop: false,
         };
   }
@@ -445,9 +504,12 @@ async function attemptConverge(
   let headSha: string;
   let droppedCommits: readonly string[] = [];
   let othersHold: boolean;
+  // Other authors' commits on the head this tick leaves, as they stand there.
+  let kept: readonly BranchCommit[];
   if (unchanged && branchHead !== undefined) {
     headSha = branchHead;
     othersHold = await headTouchesReserved(branchHead, branchCommits);
+    kept = branchCommits.slice(1);
   } else {
     const convergerSha = await client.createCommit(
       owner,
@@ -457,16 +519,19 @@ async function attemptConverge(
       baseSha,
     );
     const plan = await planFor(branchCommits);
-    headSha = await replayCommits(client, owner, repo, convergerSha, plan);
+    kept = await replayCommits(client, owner, repo, convergerSha, plan);
+    headSha = kept.at(-1)?.sha ?? convergerSha;
     droppedCommits = plan.droppedCommits;
     othersHold = touchesReserved(plan.pathsOffBase);
     await client.setBranchRef(owner, repo, CONVERGE_BRANCH, headSha, branchHead !== undefined);
   }
   const dropped = droppedCommits.length > 0 ? { droppedCommits } : {};
-  const holdForHuman = touchesReserved(changedPaths) || othersHold;
+  const anchorHold = touchesReserved(changedPaths) || othersHold;
+  const unreviewed = await unreviewedAmong(kept);
+  const holdForHuman = anchorHold || unreviewed.length > 0;
   const draft = draftFor(holdForHuman);
 
-  const body = pullRequestBody(changedPaths, holdForHuman);
+  const body = pullRequestBody(changedPaths, anchorHold, unreviewed.length > 0);
   if (existingPr) {
     if (holdForHuman && !existingPr.draft) {
       await client.convertPullRequestToDraft(owner, repo, existingPr.number, existingPr.nodeId);
@@ -475,7 +540,7 @@ async function attemptConverge(
     // converger commit — by the reset above, or because it already did —
     // because under `off` that commit's tree is what drops the anchor from
     // the branch.
-    if (releaseHold) {
+    if (releasesHold(holdForHuman)) {
       await client.markPullRequestReadyForReview(owner, repo, existingPr.number, existingPr.nodeId);
     }
     // Compared rather than tied to the branch moving: a policy change alters
@@ -503,6 +568,7 @@ async function attemptConverge(
       },
       ...(bodyUpdateError !== undefined ? { bodyUpdateError } : {}),
       ...dropped,
+      ...unreviewedField(unreviewed),
       noop: false,
     };
   }
@@ -703,8 +769,9 @@ async function planReplay(
 
 /**
  * Write `plan`'s commits onto `ontoSha`, each as a new commit with the
- * original's author and message, and return the branch's new head: the
- * last commit written, or `ontoSha` when the plan has none.
+ * original's author and message, and return the commits written, oldest
+ * first. Each keeps the original's `authorLogin`, since GitHub attributes
+ * the author by the email the replay keeps.
  */
 async function replayCommits(
   client: ContentsClient,
@@ -712,11 +779,12 @@ async function replayCommits(
   repo: string,
   ontoSha: string,
   plan: ReplayPlan,
-): Promise<string> {
+): Promise<BranchCommit[]> {
+  const replayed: BranchCommit[] = [];
   let headSha = ontoSha;
   for (const { commit, entries } of plan.steps) {
     const treeSha = await client.createTree(owner, repo, headSha, entries);
-    headSha = await client.createCommit(
+    const sha = await client.createCommit(
       owner,
       repo,
       commit.message,
@@ -724,8 +792,10 @@ async function replayCommits(
       headSha,
       commit.author,
     );
+    replayed.push({ ...commit, sha, treeSha, parentShas: [headSha] });
+    headSha = sha;
   }
-  return headSha;
+  return replayed;
 }
 
 /**
@@ -771,30 +841,54 @@ function commitMessage(paths: readonly string[]): string {
 }
 
 /**
+ * The note a held PR's body carries while another author's commit that no
+ * `protect-main` bypass App wrote holds it. A draft whose body carries it is
+ * one the sweep placed for that hold, and the sweep lifts it once no such
+ * commit is kept.
+ */
+const UNREVIEWED_HOLD_NOTE =
+  "\nThis PR carries commits by authors that are not Apps on this repo's\n" +
+  "`protect-main` bypass list. The sweep merges through the converger App's\n" +
+  "bypass of that ruleset's reviews, so it keeps such a PR a **draft** and\n" +
+  "never merges it. Review those commits, then mark the PR ready for review\n" +
+  "and merge it under `protect-main`'s reviews in one sitting: every sweep\n" +
+  "that converges this repo while such a commit is kept re-applies the draft.\n";
+
+/**
  * The PR body for a converge PR, listing the changed paths. An open PR
  * whose body is any other text has it replaced, hand edits included.
  *
- * @param heldForHuman append the note explaining the draft state, so
- *   the reviewer of a held PR learns why it is a draft without going to
- *   read the converger's source.
+ * The two flags append the notes explaining the draft state, so the
+ * reviewer of a held PR learns why it is a draft without going to read the
+ * converger's source.
+ *
+ * @param anchorHold the PR is held because it changes the sweeper repo's
+ *   trust anchor.
+ * @param unreviewedHold the PR is held because it keeps another author's
+ *   commit that no `protect-main` bypass App wrote.
  */
-function pullRequestBody(paths: readonly string[], heldForHuman: boolean): string {
-  const body =
+function pullRequestBody(
+  paths: readonly string[],
+  anchorHold: boolean,
+  unreviewedHold: boolean,
+): string {
+  let body =
     "Automated repo-configuration convergence by the gh-repo-config sweep.\n\n" +
     "Changed files:\n\n" +
     paths.map((p) => `- \`${p}\``).join("\n") +
     "\n";
-  if (!heldForHuman) {
-    return body;
+  if (anchorHold) {
+    body +=
+      "\nThis PR changes this repo's own sweeper workflow — the org's trust\n" +
+      "anchor, where the release attestation verify and the version pin\n" +
+      "live. Under `sweeper-update-policy: manual` the converger keeps such\n" +
+      "a PR a **draft** so that nothing can merge it unattended. Read the\n" +
+      "diff, then mark it ready for review and merge it in one sitting: every\n" +
+      "sweep re-applies the draft, so marking it ready and leaving it open\n" +
+      "gets it drafted again on the next one.\n";
   }
-  return (
-    body +
-    "\nThis PR changes this repo's own sweeper workflow — the org's trust\n" +
-    "anchor, where the release attestation verify and the version pin\n" +
-    "live. Under `sweeper-update-policy: manual` the converger keeps such\n" +
-    "a PR a **draft** so that nothing can merge it unattended. Read the\n" +
-    "diff, then mark it ready for review and merge it in one sitting: every\n" +
-    "sweep re-applies the draft, so marking it ready and leaving it open\n" +
-    "gets it drafted again on the next one.\n"
-  );
+  if (unreviewedHold) {
+    body += UNREVIEWED_HOLD_NOTE;
+  }
+  return body;
 }

@@ -49,7 +49,13 @@ const CTX = { org: OWNER, repo: REPO, defaultBranch: "main" };
 // The converger App, whose bot account authors its own commits.
 const APP_SLUG = "converger-app";
 const CONVERGER_LOGIN = `${APP_SLUG}[bot]`;
-const CONVERGE_OPTIONS = { appSlug: APP_SLUG };
+// The PR-automation App, the one App the repo's `protect-main` ruleset lists
+// as a bypass actor besides the converger.
+const BYPASS_LOGIN = "pr-automation[bot]";
+const CONVERGE_OPTIONS = {
+  appSlug: APP_SLUG,
+  bypassAppLogins: async () => new Set([CONVERGER_LOGIN, BYPASS_LOGIN]),
+};
 
 // Build a base64 blob body for a given content string.
 function blobBody(content) {
@@ -1400,7 +1406,7 @@ function gitRepo() {
   const commits = new Map();
   const logins = new Map();
   const calls = [];
-  const state = { main: undefined, branch: undefined, pr: undefined, body: "" };
+  const state = { main: undefined, branch: undefined, pr: undefined, body: "", draft: false };
 
   const blob = (content) => {
     const sha = `blob:${content}`;
@@ -1483,7 +1489,7 @@ function gitRepo() {
     findOpenPullRequest: async () =>
       state.pr === undefined
         ? undefined
-        : { number: state.pr, url: "u", nodeId: "n", draft: false, body: state.body },
+        : { number: state.pr, url: "u", nodeId: "n", draft: state.draft, body: state.body },
     getBranchHeadSha: async () => state.main,
     findBranchHeadSha: async (o, r, branch) => (branch === "main" ? state.main : state.branch),
     readTree: async (o, r, sha) => new Map(commits.get(sha).tree),
@@ -1507,17 +1513,24 @@ function gitRepo() {
       assert.equal(exists, state.branch !== undefined);
       state.branch = sha;
     },
-    createPullRequest: async (o, r, branch, base, title, body) => {
+    createPullRequest: async (o, r, branch, base, title, body, draft) => {
       calls.push("createPullRequest");
       state.pr = 1;
       state.body = body;
+      state.draft = draft;
       return { number: 1, url: "u" };
     },
     updatePullRequestBody: async (o, r, number, body) => {
       state.body = body;
     },
-    convertPullRequestToDraft: async () => calls.push("convertPullRequestToDraft"),
-    markPullRequestReadyForReview: async () => calls.push("markPullRequestReadyForReview"),
+    convertPullRequestToDraft: async () => {
+      calls.push("convertPullRequestToDraft");
+      state.draft = true;
+    },
+    markPullRequestReadyForReview: async () => {
+      calls.push("markPullRequestReadyForReview");
+      state.draft = false;
+    },
     closePullRequest: async () => {
       state.pr = undefined;
       return true;
@@ -1640,8 +1653,9 @@ test("a new converger commit has every other author's commit replayed on it, in 
 test("a kept commit that no longer applies is dropped and named, and a later one that applies is replayed", async () => {
   const repo = gitRepo();
   await repo.converge();
+  // alice is no bypass App, so only the drop keeps her commit from holding the PR.
   const clash = repo.push("alice", "Edit the workflow", { [AUTO_REBASE_PATH]: "mine\n" });
-  repo.push("bob", "Add notes", { "notes.txt": "notes\n" });
+  repo.push(BYPASS_LOGIN, "Add notes", { "notes.txt": "notes\n" });
   repo.calls.length = 0;
   const result = await repo.converge(EDITED);
 
@@ -1650,9 +1664,10 @@ test("a kept commit that no longer applies is dropped and named, and a later one
     repo.branchLog().map((c) => [c.authorLogin, c.message.split("\n")[0]]),
     [
       [CONVERGER_LOGIN, "Converge repo configuration"],
-      ["bob", "Add notes"],
+      [BYPASS_LOGIN, "Add notes"],
     ],
   );
+  assert.equal(result.unreviewedCommits, undefined);
   assert.notEqual(repo.fileAt(repo.state.branch, AUTO_REBASE_PATH), "mine\n");
   assert.match(
     describeConvergeResult(result, false),
@@ -1715,7 +1730,8 @@ test("another author's commit changing the trust anchor drafts the sweeper-repo 
   assert.deepEqual(opened.changed, [AUTO_REBASE_PATH]);
   assert.equal(opened.pullRequest.draft, false);
 
-  repo.push("alice", "Edit the sweeper", { [SWEEPER_WORKFLOW_PATH]: "mine\n" });
+  // A bypass App's commit, so the anchor is the only hold.
+  repo.push(BYPASS_LOGIN, "Edit the sweeper", { [SWEEPER_WORKFLOW_PATH]: "mine\n" });
 
   // Kept in place on an unchanged branch, and as a dry run reports it.
   const dryKept = await repo.converge(options, true);
@@ -1727,7 +1743,9 @@ test("another author's commit changing the trust anchor drafts the sweeper-repo 
   assert.equal(kept.pullRequest.draft, true);
   assert.deepEqual(repo.calls, ["convertPullRequestToDraft"]);
 
-  // Replayed onto a new converger commit, and as a dry run reports it.
+  // Replayed onto a new converger commit, and as a dry run reports it, after
+  // a maintainer marked the PR ready without merging it.
+  repo.state.draft = false;
   repo.advanceMain({ "README.md": "hello again\n" });
   const dryReplayed = await repo.converge(options, true);
   assert.equal(dryReplayed.outdatedPullRequest.draft, true);
@@ -1775,8 +1793,8 @@ test("a merge on an unchanged sweeper-repo branch that keeps an older trust anch
   const { repo, options, older, rendered } = await sweeperRepoWithNewerAnchorPin();
   // The merge's first parent holds the anchor it keeps, so against that
   // parent it changes nothing; against the default branch it moves the
-  // anchor back.
-  repo.mergeInto("alice", older, { [SWEEPER_WORKFLOW_PATH]: rendered });
+  // anchor back. A bypass App's merge, so the anchor is the only hold.
+  repo.mergeInto(BYPASS_LOGIN, older, { [SWEEPER_WORKFLOW_PATH]: rendered });
 
   const dry = await repo.converge(options, true);
   assert.equal(dry.pullRequest.unchanged, true);
@@ -1837,10 +1855,11 @@ test("another author's commit on the converger's own changed file is replayed by
   repo.state.pr = undefined;
   const options = { ...SWEEPER_OPTIONS, ...EDITED };
   await repo.converge(options);
-  // bob's commit changes a file the converger's own commit writes, so it
-  // applies only when the dry run compares that file by content.
-  repo.push("alice", "Edit the sweeper", { [SWEEPER_WORKFLOW_PATH]: "mine\n" });
-  repo.push("bob", "Edit auto-rebase", { [AUTO_REBASE_PATH]: "bob\n" });
+  // The second commit changes a file the converger's own commit writes, so it
+  // applies only when the dry run compares that file by content. Both are a
+  // bypass App's, so the anchor is the only hold.
+  repo.push(BYPASS_LOGIN, "Edit the sweeper", { [SWEEPER_WORKFLOW_PATH]: "mine\n" });
+  repo.push(BYPASS_LOGIN, "Edit auto-rebase", { [AUTO_REBASE_PATH]: "bob\n" });
   repo.advanceMain({ "README.md": "hello again\n" });
 
   const dry = await repo.converge(options, true);
@@ -1849,4 +1868,100 @@ test("another author's commit on the converger's own changed file is replayed by
   assert.equal(real.droppedCommits, undefined);
   assert.equal(real.pullRequest.draft, true);
   assert.equal(repo.fileAt(repo.state.branch, AUTO_REBASE_PATH), "bob\n");
+});
+
+test("a commit kept or replayed by an author that is no protect-main bypass App holds the PR for a person, as a dry run reports", async () => {
+  const repo = gitRepo();
+  await repo.converge();
+  // A person's commit, and one GitHub attributes to no account.
+  const unreviewed = [
+    repo.push("alice", "Add notes", { "notes.txt": "notes\n" }),
+    repo.push(undefined, "Fix a typo", { "typo.txt": "typo\n" }),
+  ];
+
+  // Kept in place on an unchanged branch.
+  const dryKept = await repo.converge({}, true);
+  assert.equal(dryKept.pullRequest.unchanged, true);
+  assert.equal(dryKept.pullRequest.draft, true);
+  assert.deepEqual(dryKept.unreviewedCommits, unreviewed);
+  repo.calls.length = 0;
+  const kept = await repo.converge();
+  assert.equal(kept.pullRequest.unchanged, true);
+  assert.equal(kept.pullRequest.draft, true);
+  assert.deepEqual(kept.unreviewedCommits, unreviewed);
+  assert.deepEqual(repo.calls, ["convertPullRequestToDraft"]);
+  assert.match(repo.state.body, /`protect-main` bypass list/);
+
+  // Replayed onto a new converger commit, after a maintainer marked the PR
+  // ready without merging it; named as they stand on the new branch.
+  repo.state.draft = false;
+  repo.advanceMain({ "README.md": "hello again\n" });
+  const dryReplayed = await repo.converge({}, true);
+  assert.equal(dryReplayed.outdatedPullRequest.draft, true);
+  assert.deepEqual(dryReplayed.unreviewedCommits, unreviewed);
+  repo.calls.length = 0;
+  const replayed = await repo.converge();
+  assert.equal(replayed.pullRequest.updated, true);
+  assert.equal(replayed.pullRequest.draft, true);
+  assert.deepEqual(
+    replayed.unreviewedCommits,
+    repo
+      .branchLog()
+      .slice(1)
+      .map((c) => c.sha),
+  );
+  assert.deepEqual(repo.calls, [
+    "createCommit",
+    "createCommit",
+    "createCommit",
+    "setBranchRef",
+    "convertPullRequestToDraft",
+  ]);
+});
+
+test("a PR whose every kept commit is a protect-main bypass App's is not held, and the bypass list is read only when a commit is kept", async () => {
+  const repo = gitRepo();
+  let reads = 0;
+  const options = {
+    bypassAppLogins: async () => {
+      reads++;
+      return new Set([BYPASS_LOGIN]);
+    },
+  };
+  await repo.converge(options);
+  await repo.converge({ ...options, ...EDITED });
+  assert.equal(reads, 0);
+
+  repo.push(BYPASS_LOGIN, "Add a changeset", { ".changeset/a.md": "a\n" });
+  repo.calls.length = 0;
+  const result = await repo.converge({ ...options, ...EDITED });
+  assert.equal(reads, 1);
+  assert.equal(result.pullRequest.unchanged, true);
+  assert.equal(result.pullRequest.draft, false);
+  assert.equal(result.unreviewedCommits, undefined);
+  assert.deepEqual(repo.calls, []);
+});
+
+test("a draft held for an unreviewed commit is marked ready once that commit is dropped, and a draft the sweep did not place stays", async () => {
+  const repo = gitRepo();
+  await repo.converge();
+  const clash = repo.push("alice", "Edit the workflow", { [AUTO_REBASE_PATH]: "mine\n" });
+  const held = await repo.converge();
+  assert.equal(held.pullRequest.draft, true);
+
+  repo.calls.length = 0;
+  const released = await repo.converge(EDITED);
+  assert.deepEqual(released.droppedCommits, [clash]);
+  assert.equal(released.unreviewedCommits, undefined);
+  assert.equal(released.pullRequest.draft, false);
+  assert.deepEqual(repo.calls, ["createCommit", "setBranchRef", "markPullRequestReadyForReview"]);
+  assert.doesNotMatch(repo.state.body, /bypass list/);
+
+  // A draft whose description carries no such note is a person's.
+  repo.state.draft = true;
+  repo.advanceMain({ "README.md": "hello again\n" });
+  repo.calls.length = 0;
+  const handDrafted = await repo.converge(EDITED);
+  assert.equal(handDrafted.pullRequest.draft, true);
+  assert.deepEqual(repo.calls, ["createCommit", "setBranchRef"]);
 });

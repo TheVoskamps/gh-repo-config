@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   runSweep,
   runSweepFromEnv,
+  CONVERGE_BRANCH,
   convergeGhasSettings,
   convergeDefaultSetup,
   CODE_SECURITY_ENABLE_RETRY_DELAYS_MS,
@@ -1136,6 +1137,59 @@ test("dryRun is passed through to evaluateAndMerge so the merge pass never issue
   assert.deepEqual(dryRunFlags, [true]);
   assert.equal(report.merged.length, 1);
   assert.deepEqual(report.stamped, []); // dryRun symmetry with stamping
+});
+
+test("a converger PR keeping a commit no protect-main bypass App authored is awaiting-human and never merged, even listed ready", async () => {
+  for (const unreviewedCommits of [["c9"], undefined]) {
+    const client = fakeClient({
+      defaultMode: "opt-out",
+      repos: [{ repo: "fixture-a", mode: "opt-in", version: "0.1.0" }],
+    });
+    const openPr = {
+      number: 3,
+      headSha: "sha3",
+      headRef: CONVERGE_BRANCH,
+      baseRef: "main",
+      draft: false,
+    };
+    const evaluated = [];
+    const mergeClient = {
+      listOwnOpenPullRequests: async () => [openPr],
+      evaluateAndMerge: async (org, repo, pr) => {
+        evaluated.push(pr.number);
+        return { pr, outcome: "merged", checks: [], reason: "all required checks green, merged" };
+      },
+    };
+
+    const report = await runSweep(client, "TheVoskamps", V, {
+      log: () => {},
+      mergeClient,
+      appSlug: "test-converger",
+      converge: () => ({
+        noop: false,
+        changed: [".github/workflows/ci.yml"],
+        pullRequest: {
+          number: 3,
+          url: "u",
+          headSha: "sha3",
+          updated: false,
+          unchanged: true,
+          draft: unreviewedCommits !== undefined,
+        },
+        ...(unreviewedCommits !== undefined ? { unreviewedCommits } : {}),
+      }),
+    });
+
+    if (unreviewedCommits === undefined) {
+      assert.deepEqual(evaluated, [3]);
+      assert.equal(report.merged.length, 1);
+    } else {
+      assert.deepEqual(evaluated, []);
+      assert.deepEqual(report.merged, []);
+      assert.equal(report.awaitingChecks[0].outcome, "awaiting-human");
+      assert.match(report.awaitingChecks[0].reason, /c9/);
+    }
+  }
 });
 
 // Stale `/language:*` configuration deletion after the merge pass. Each
