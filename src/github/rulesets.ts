@@ -1,6 +1,6 @@
 /**
- * A thin GitHub REST client for the `protect-main` repository ruleset
- * (issue #16) plus the org-installation lookup the ruleset's App bypass
+ * A thin GitHub REST client for the `protect-main` and `protect-converge`
+ * repository rulesets (issue #16) plus the org-installation lookup the ruleset's App bypass
  * actors need.
  *
  * Zero runtime dependencies, mirroring the other `src/github/` clients:
@@ -99,7 +99,7 @@ export type RulesetWriteResult =
   /** A 422 naming code_quality — caller retries with the rule dropped. */
   | { readonly kind: "code-quality-422" };
 
-/** Reads and converges the `protect-main` ruleset for one repo at a time. */
+/** Reads and converges the converger's rulesets for one repo at a time. */
 export class RulesetsClient {
   private readonly token: string;
   private readonly apiBase: string;

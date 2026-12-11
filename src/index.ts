@@ -16,9 +16,10 @@
  * completes the protection convergence: the CodeQL payload set
  * (`src/converge/files.ts`, rendered through the #14 pipeline), the
  * server-side CodeQL default-setup off (`src/converge/default-setup.ts`,
- * `src/github/code-scanning.ts`), and the `protect-main` ruleset
+ * `src/github/code-scanning.ts`), and the `protect-main` and
+ * `protect-converge` rulesets
  * (`src/converge/ruleset.ts`, `src/github/rulesets.ts`) — the latter two
- * pure API mutations, with the ruleset asserted only after the repo's
+ * pure API mutations, with the rulesets asserted only after the repo's
  * file convergence has reached the default branch (the ordering gate
  * in `src/sweep.ts`).
  */
@@ -211,15 +212,21 @@ export {
 
 export {
   convergeProtectMainRuleset,
+  convergeProtectConvergeRuleset,
+  convergeRulesets,
   readProtectMainBypassAppIds,
   buildDesiredRuleset,
+  buildDesiredConvergeRuleset,
   unionBypassActors,
   orgRulesetGoverns,
   rulesetSemanticDiff,
+  convergeRulesetSemanticDiff,
   RULESET_NAME,
+  CONVERGE_RULESET_NAME,
   type AppBypass,
   type RulesetOutcome,
   type RulesetConvergeResult,
+  type ProtectConvergeResult,
   type RulesetSemanticDiffResult,
 } from "./converge/ruleset.js";
 

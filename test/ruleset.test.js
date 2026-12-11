@@ -9,6 +9,11 @@ import {
   rulesetSemanticDiff,
   RULESET_NAME,
   DEFAULT_PR_AUTOMATION_IDENTITY,
+  buildDesiredConvergeRuleset,
+  convergeProtectConvergeRuleset,
+  convergeRulesets,
+  CONVERGE_RULESET_NAME,
+  CONVERGE_BRANCH,
 } from "../dist/index.js";
 
 const ADMIN = { actor_id: 5, actor_type: "RepositoryRole", bypass_mode: "pull_request" };
@@ -864,4 +869,124 @@ test("readProtectMainBypassAppIds reads the App bypass actors of the repo's own 
     listRulesets: async () => [{ id: 3, name: RULESET_NAME, source_type: "Organization" }],
   });
   assert.deepEqual([...(await readProtectMainBypassAppIds(bare, "O", "r"))], []);
+});
+
+// ---------------------------------------------------------------------
+// protect-converge
+// ---------------------------------------------------------------------
+
+const actorKeys = (body) =>
+  body.bypass_actors.map((a) => `${a.actor_type}:${a.actor_id}:${a.bypass_mode}`).sort();
+
+test("protect-converge targets only the converge branch and restricts its creation, update and deletion", () => {
+  const body = buildDesiredConvergeRuleset([]);
+  assert.equal(body.name, CONVERGE_RULESET_NAME);
+  assert.equal(body.target, "branch");
+  assert.equal(body.enforcement, "active");
+  assert.deepEqual(body.conditions.ref_name, {
+    include: [`refs/heads/${CONVERGE_BRANCH}`],
+    exclude: [],
+  });
+  assert.deepEqual(body.rules.map((r) => r.type).sort(), ["creation", "deletion", "update"]);
+});
+
+test("protect-converge's bypass actors are the admin role and each given App, all with bypass mode always", () => {
+  assert.deepEqual(actorKeys(buildDesiredConvergeRuleset([12, 11, 12])), [
+    "Integration:11:always",
+    "Integration:12:always",
+    "RepositoryRole:5:always",
+  ]);
+});
+
+test("convergeRulesets gives protect-converge every App on the protect-main bypass list it leaves", async () => {
+  const team = { actor_id: 99, actor_type: "Team", bypass_mode: "pull_request" };
+  const extraApp = { actor_id: 77, actor_type: "Integration", bypass_mode: "pull_request" };
+  const desired = buildDesiredRuleset(APPS);
+  const { client, calls } = fakeClient({
+    listRulesets: async () => [{ id: 7, name: RULESET_NAME, source_type: "Repository" }],
+    getRuleset: async () => ({
+      id: 7,
+      source_type: "Repository",
+      ...desired,
+      bypass_actors: [ADMIN, team, extraApp],
+    }),
+  });
+  const result = await convergeRulesets(client, "O", "r", "main", APPS, false);
+  assert.equal(result.outcome, "updated");
+  assert.deepEqual(result.protectConverge, { outcome: "created" });
+  const created = calls.find((c) => c.op === "create");
+  assert.equal(created.body.name, CONVERGE_RULESET_NAME);
+  assert.deepEqual(actorKeys(created.body), [
+    "Integration:3835765:always",
+    "Integration:4319606:always",
+    "Integration:77:always",
+    "RepositoryRole:5:always",
+  ]);
+});
+
+test("convergeRulesets under dryRun decides protect-converge from the protect-main a real run would create, without writing", async () => {
+  const { client, calls } = fakeClient();
+  const result = await convergeRulesets(client, "O", "r", "main", APPS, true);
+  assert.equal(result.outcome, "created");
+  assert.deepEqual([...result.bypassAppIds].sort(), [3835765, 4319606]);
+  assert.deepEqual(result.protectConverge, { outcome: "created" });
+  assert.equal(calls.length, 0);
+});
+
+test("convergeRulesets skips protect-converge when an org ruleset governs the default branch", async () => {
+  const { client, calls } = fakeClient({
+    listRulesets: async () => [
+      {
+        id: 9,
+        name: "org-wide",
+        source_type: "Organization",
+        target: "branch",
+        enforcement: "active",
+      },
+      { id: 8, name: CONVERGE_RULESET_NAME, source_type: "Repository", target: "branch" },
+    ],
+  });
+  const result = await convergeRulesets(client, "O", "r", "main", APPS, false);
+  assert.equal(result.outcome, "org-governed");
+  assert.deepEqual(result.protectConverge, { outcome: "skipped" });
+  assert.deepEqual(
+    calls.map((c) => c.op),
+    [],
+  );
+});
+
+test("convergeProtectConvergeRuleset leaves a converged copy alone and replaces any other actor or rule drift", async () => {
+  const desired = buildDesiredConvergeRuleset([11]);
+  const stub = (existing) =>
+    fakeClient({
+      listRulesets: async () => [{ id: 8, name: CONVERGE_RULESET_NAME, source_type: "Repository" }],
+      getRuleset: async () => ({ id: 8, source_type: "Repository", ...existing }),
+    });
+
+  const same = stub({
+    ...desired,
+    rules: [
+      ...desired.rules.filter((r) => r.type !== "update"),
+      { type: "update", parameters: { update_allows_fetch_and_merge: false } },
+    ],
+  });
+  assert.deepEqual(await convergeProtectConvergeRuleset(same.client, "O", "r", [11], false), {
+    outcome: "unchanged",
+  });
+  assert.equal(same.calls.length, 0);
+
+  // An extra actor is drift, unlike on protect-main: it could push the branch.
+  const extra = stub({
+    ...desired,
+    bypass_actors: [
+      ...desired.bypass_actors,
+      { actor_id: 99, actor_type: "Team", bypass_mode: "always" },
+    ],
+    rules: desired.rules.filter((r) => r.type !== "creation"),
+  });
+  assert.deepEqual(await convergeProtectConvergeRuleset(extra.client, "O", "r", [11], false), {
+    outcome: "updated",
+    changedFields: ["bypass_actors", "rules"],
+  });
+  assert.deepEqual(extra.calls, [{ op: "update", id: 8, body: desired }]);
 });

@@ -1,9 +1,13 @@
 /**
- * The `protect-main` ruleset convergence step (issue #16). Pure API
+ * The ruleset convergence step (issue #16). Pure API
  * mutation — no files, no PR. Creates or converges (in place) the
  * repo-level `protect-main` ruleset to the canonical shape carried in
  * `assets/protect-main-ruleset.json`, or defers (and deletes the repo
  * copy) when an org-level ruleset already governs the default branch.
+ * Then it converges the repo-level `protect-converge` ruleset from
+ * `assets/protect-converge-ruleset.json`, which lets only the repository
+ * admin role and the Apps on that `protect-main` bypass list create,
+ * update or delete the converger's work branch.
  *
  * The decision logic (build the desired body, detect an org ruleset,
  * semantic-compare desired vs existing) is factored into pure functions
@@ -20,10 +24,14 @@ import type {
   RulesetRule,
   RulesetSummary,
   RulesetsClient,
+  RulesetWriteResult,
 } from "../github/rulesets.js";
 
 /** The ruleset name this converger owns. */
 export const RULESET_NAME = "protect-main";
+
+/** The name of the ruleset guarding the converger's work branch. */
+export const CONVERGE_RULESET_NAME = "protect-converge";
 
 /** GitHub's symbolic ref for a repo's default branch. */
 const DEFAULT_BRANCH_SYMBOLIC = "~DEFAULT_BRANCH";
@@ -47,6 +55,28 @@ export interface RulesetConvergeResult {
   readonly codeQualitySkipped?: boolean;
   /** Human-readable notes (e.g. org-governed rationale, deleted repo copy). */
   readonly reason?: string;
+  /**
+   * The app_ids of the Apps, in any bypass mode, on the repo's own
+   * `protect-main` bypass list as this step leaves it, or under `dryRun` as a
+   * real run would. Absent under `org-governed`, where the repo has no such
+   * ruleset.
+   */
+  readonly bypassAppIds?: readonly number[];
+  /** How {@link convergeRulesets} settled the repo's `protect-converge` ruleset. */
+  readonly protectConverge?: ProtectConvergeResult;
+}
+
+/** How one repo's `protect-converge` ruleset convergence settled. */
+export interface ProtectConvergeResult {
+  /**
+   * `skipped` when the repo has no `protect-main` of its own to take the
+   * bypass Apps from, because an org-level ruleset governs its default
+   * branch: a `protect-converge` with no App on it would refuse the
+   * converger's own pushes. Any existing copy is then left as it is.
+   */
+  readonly outcome: "created" | "updated" | "unchanged" | "skipped";
+  /** For `updated`: the field names that differed. */
+  readonly changedFields?: readonly string[];
 }
 
 /** An App to ensure as a `pull_request` bypass actor, by slug. */
@@ -482,10 +512,12 @@ export async function convergeProtectMainRuleset(
   const desired = buildDesiredRuleset(appBypass);
 
   if (!existingRepoCopy) {
+    const bypassAppIds = appIdsOf(desired.bypass_actors);
     if (dryRun) {
       return {
         outcome: "created",
         ...(uninstalledApps.length > 0 ? { uninstalledApps } : {}),
+        bypassAppIds,
       };
     }
     const write = await writeWithCodeQualityRetry(desired, (body) =>
@@ -495,6 +527,7 @@ export async function convergeProtectMainRuleset(
       outcome: "created",
       ...(uninstalledApps.length > 0 ? { uninstalledApps } : {}),
       ...(write.codeQualitySkipped ? { codeQualitySkipped: true } : {}),
+      bypassAppIds,
     };
   }
 
@@ -507,11 +540,15 @@ export async function convergeProtectMainRuleset(
     bypass_actors: unionBypassActors(existing.bypass_actors, desired.bypass_actors),
   };
   const { changed: changedFields } = rulesetSemanticDiff(desiredWithUnion, existing, defaultBranch);
+  // With nothing changed, the existing list already holds every desired
+  // actor, so the union is that list.
+  const bypassAppIds = appIdsOf(desiredWithUnion.bypass_actors);
 
   if (changedFields.length === 0) {
     return {
       outcome: "unchanged",
       ...(uninstalledApps.length > 0 ? { uninstalledApps } : {}),
+      bypassAppIds,
     };
   }
 
@@ -520,6 +557,7 @@ export async function convergeProtectMainRuleset(
       outcome: "updated",
       changedFields,
       ...(uninstalledApps.length > 0 ? { uninstalledApps } : {}),
+      bypassAppIds,
     };
   }
 
@@ -531,7 +569,156 @@ export async function convergeProtectMainRuleset(
     changedFields,
     ...(uninstalledApps.length > 0 ? { uninstalledApps } : {}),
     ...(write.codeQualitySkipped ? { codeQualitySkipped: true } : {}),
+    bypassAppIds,
   };
+}
+
+/** The app_ids of the App actors among `actors`, in any bypass mode. */
+function appIdsOf(actors: readonly BypassActor[]): number[] {
+  return actors.flatMap((a) =>
+    a.actor_type === "Integration" && a.actor_id !== null ? [a.actor_id] : [],
+  );
+}
+
+/**
+ * Read the canonical `protect-converge` shape from
+ * `assets/protect-converge-ruleset.json` and add each of `appIds` to the
+ * template's admin entry as an App bypass actor with bypass mode `always`.
+ * Every change to the work branch is a direct push, never a pull request,
+ * so `always` is the only mode that lets an App push there.
+ */
+export function buildDesiredConvergeRuleset(appIds: readonly number[]): RulesetBody {
+  const template = JSON.parse(readAssetText("protect-converge-ruleset.json")) as RulesetBody;
+  const appActors: BypassActor[] = [...new Set(appIds)]
+    .sort((a, b) => a - b)
+    .map((appId) => ({ actor_id: appId, actor_type: "Integration", bypass_mode: "always" }));
+  return { ...template, bypass_actors: [...template.bypass_actors, ...appActors] };
+}
+
+/**
+ * The field names in which an existing `protect-converge` ruleset differs
+ * from the desired one, empty when converged. Unlike `protect-main`'s, its
+ * bypass list is compared as an exact set: an actor the desired body does not
+ * name could push to the work branch, which this ruleset exists to prevent.
+ * Rule parameters are compared as {@link rulesetSemanticDiff} compares them,
+ * by the keys the canonical asset carries.
+ */
+export function convergeRulesetSemanticDiff(
+  desired: RulesetBody,
+  existing: ExistingRuleset,
+): string[] {
+  const changed: string[] = [];
+  if (existing.enforcement !== desired.enforcement) {
+    changed.push("enforcement");
+  }
+  if (
+    !setEquals(
+      new Set(existing.conditions.ref_name.include),
+      new Set(desired.conditions.ref_name.include),
+    )
+  ) {
+    changed.push("conditions.ref_name.include");
+  }
+  if (!jsonEquals(existing.conditions.ref_name.exclude, desired.conditions.ref_name.exclude)) {
+    changed.push("conditions.ref_name.exclude");
+  }
+  if (
+    !setEquals(
+      new Set(existing.bypass_actors.map(bypassKey)),
+      new Set(desired.bypass_actors.map(bypassKey)),
+    )
+  ) {
+    changed.push("bypass_actors");
+  }
+  if (!setEquals(ruleTypes(desired), ruleTypes(existing))) {
+    changed.push("rules");
+  }
+  for (const desiredRule of desired.rules) {
+    const existingRule = findRule(existing, desiredRule.type);
+    if (existingRule) {
+      compareRuleParams(changed, desiredRule, existingRule);
+    }
+  }
+  return changed;
+}
+
+/**
+ * Converge one repo's `protect-converge` ruleset to
+ * {@link buildDesiredConvergeRuleset}`(bypassAppIds)`: create it when the
+ * repo has no repo-level copy, replace its body when it differs, and
+ * otherwise leave it.
+ *
+ * @param bypassAppIds the app_ids on the repo's `protect-main` bypass list.
+ * @param dryRun when `true`, decide and report without writing.
+ */
+export async function convergeProtectConvergeRuleset(
+  client: RulesetsClient,
+  owner: string,
+  repo: string,
+  bypassAppIds: readonly number[],
+  dryRun: boolean,
+): Promise<ProtectConvergeResult> {
+  const desired = buildDesiredConvergeRuleset(bypassAppIds);
+  const summary = (await client.listRulesets(owner, repo)).find(
+    (r) => r.name === CONVERGE_RULESET_NAME && r.source_type !== "Organization",
+  );
+  if (summary === undefined) {
+    if (!dryRun) {
+      assertWritten(await client.createRuleset(owner, repo, desired), owner, repo);
+    }
+    return { outcome: "created" };
+  }
+  const existing = await client.getRuleset(owner, repo, summary.id);
+  const changedFields = convergeRulesetSemanticDiff(desired, existing);
+  if (changedFields.length === 0) {
+    return { outcome: "unchanged" };
+  }
+  if (!dryRun) {
+    assertWritten(await client.updateRuleset(owner, repo, existing.id, desired), owner, repo);
+  }
+  return { outcome: "updated", changedFields };
+}
+
+/**
+ * Throw unless a `protect-converge` write succeeded. Its body carries no
+ * `code_quality` rule, so a `code-quality-422` is a failure like any other.
+ */
+function assertWritten(result: RulesetWriteResult, owner: string, repo: string): void {
+  if (result.kind !== "ok") {
+    throw new Error(
+      `Failed to write the ${CONVERGE_RULESET_NAME} ruleset for ${owner}/${repo}: a code_quality 422 on a body with no code_quality rule`,
+    );
+  }
+}
+
+/**
+ * Converge one repo's rulesets: `protect-main` by
+ * {@link convergeProtectMainRuleset}, then `protect-converge` by
+ * {@link convergeProtectConvergeRuleset} from the bypass Apps that step left
+ * on `protect-main`. `protect-converge` is `skipped` when `protect-main` is
+ * `org-governed`.
+ */
+export async function convergeRulesets(
+  client: RulesetsClient,
+  owner: string,
+  repo: string,
+  defaultBranch: string,
+  appBypass: readonly AppBypass[],
+  dryRun: boolean,
+): Promise<RulesetConvergeResult> {
+  const main = await convergeProtectMainRuleset(
+    client,
+    owner,
+    repo,
+    defaultBranch,
+    appBypass,
+    dryRun,
+  );
+  const protectConverge: ProtectConvergeResult =
+    main.bypassAppIds === undefined
+      ? { outcome: "skipped" }
+      : await convergeProtectConvergeRuleset(client, owner, repo, main.bypassAppIds, dryRun);
+  return { ...main, protectConverge };
 }
 
 /**
@@ -552,11 +739,7 @@ export async function readProtectMainBypassAppIds(
     return new Set();
   }
   const { bypass_actors } = await client.getRuleset(owner, repo, summary.id);
-  return new Set(
-    bypass_actors.flatMap((a) =>
-      a.actor_type === "Integration" && a.actor_id !== null ? [a.actor_id] : [],
-    ),
-  );
+  return new Set(appIdsOf(bypass_actors));
 }
 
 /**

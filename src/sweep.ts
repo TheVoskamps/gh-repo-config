@@ -14,8 +14,8 @@
  * stub. `runSweepFromEnv` wires in the real converge step (issue #14,
  * `convergeRepoFiles` in `./converge/writer.js`), which renders this
  * slice's payload set and opens/updates one PR per repo. GHAS toggles
- * (issue #15), CodeQL default-setup, and the `protect-main` ruleset
- * (issue #16) all wire in the same way.
+ * (issue #15), CodeQL default-setup, and the `protect-main` and
+ * `protect-converge` rulesets (issue #16) all wire in the same way.
  *
  * Independent of the skip decision, every *managed* repo also
  * gets a merge pass: list the converger App's own open PRs on that
@@ -114,7 +114,7 @@ import {
 } from "./converge/default-setup.js";
 import { RulesetsClient, type RulesetsClientOptions } from "./github/rulesets.js";
 import {
-  convergeProtectMainRuleset,
+  convergeRulesets,
   readProtectMainBypassAppIds,
   type AppBypass,
   type RulesetConvergeResult,
@@ -642,6 +642,21 @@ function describeRulesetResult(result: RulesetConvergeResult): string {
       head = `protect-main ruleset: ${result.reason ?? "org-governed"}`;
       break;
   }
+  const converge = result.protectConverge;
+  if (converge !== undefined) {
+    switch (converge.outcome) {
+      case "updated":
+        extras.push(
+          `protect-converge ruleset: updated (changed: ${(converge.changedFields ?? []).join(", ")})`,
+        );
+        break;
+      case "skipped":
+        extras.push("protect-converge ruleset: skipped (no repo-level protect-main bypass list)");
+        break;
+      default:
+        extras.push(`protect-converge ruleset: ${converge.outcome}`);
+    }
+  }
   return [head, ...extras].join("; ");
 }
 
@@ -842,7 +857,8 @@ export interface SweepOptions {
    * converger-authored PR on the repo, the ruleset is **deferred** and
    * the repo is not stamped (see {@link SweepReport.rulesetDeferred}); the
    * next tick retries. `runSweepFromEnv` wires in the real
-   * {@link convergeProtectMainRuleset}.
+   * {@link convergeRulesets}, which converges `protect-converge` after
+   * `protect-main`.
    *
    * When this option is **omitted**, there is no ruleset pass and no
    * ordering gate: stamping is gated on the file/GHAS/default-setup
@@ -1562,23 +1578,17 @@ export async function runSweepFromEnv(env: NodeJS.ProcessEnv = process.env): Pro
     // converger PR merged this tick.
     deleteStaleConfigurations: (repo: string) =>
       deleteStaleConfigurations(codeScanningClient, org, repo, dryRun),
-    // The real `protect-main` ruleset convergence step (issue #16). Runs
-    // in the ordering-gated pass after the merge pass: create/converge
-    // the ruleset (or delete-and-defer when an org ruleset governs).
+    // The real ruleset convergence step (issue #16). Runs in the
+    // ordering-gated pass after the merge pass: create/converge
+    // `protect-main` (or delete-and-defer when an org ruleset governs), then
+    // `protect-converge` from the Apps on `protect-main`'s bypass list.
     // Resolves the repo's default branch at call time and takes the App
     // bypass app_ids from the installations read before the sweep; a
     // `code_quality` 422 is retried without that rule.
     convergeRuleset: async (repo: string) => {
       const defaultBranch = await contentsClient.getDefaultBranch(org, repo);
       const appBypass = resolveAppBypass();
-      return convergeProtectMainRuleset(
-        rulesetsClient,
-        org,
-        repo,
-        defaultBranch,
-        appBypass,
-        dryRun,
-      );
+      return convergeRulesets(rulesetsClient, org, repo, defaultBranch, appBypass, dryRun);
     },
     mergeClient,
     appSlug,
