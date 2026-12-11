@@ -1019,15 +1019,20 @@ test("the regen job reads no Node version file unless the default branch tracks 
     step("Regenerate desynced lockfiles on gate-red PRs"),
     new RegExp(
       "^ {6}- name: Regenerate desynced lockfiles on gate-red PRs\\n {8}if: >-\\n" +
+        " {10}steps\\.regen-script\\.outputs\\.path != '' &&\\n" +
         " {10}steps\\.node-version\\.outputs\\.rejected != 'true' &&\\n" +
         " {10}steps\\.setup-node\\.outcome == 'success' &&\\n" +
         " {10}steps\\.setup-pnpm\\.outcome != 'failure' &&\\n" +
-        " {10}steps\\.setup-pnpm-latest\\.outcome != 'failure'\\n {8}env:\\n",
+        " {10}steps\\.setup-pnpm-latest\\.outcome != 'failure' &&\\n" +
+        " {10}steps\\.codeartifact-auth\\.outcome != 'failure'\\n {8}env:\\n",
     ),
   );
-  // No other step reads a setup step's outcome, so a failed Node or pnpm
-  // setup never stops the rebase and REST-merge passes.
-  assert.equal((rebase.match(/steps\.setup-[\w-]+\.outcome/g) ?? []).length, 3);
+  // No other step reads a setup or auth step's outcome, so a failed Node,
+  // pnpm or CodeArtifact step never stops the rebase and REST-merge passes.
+  assert.equal(
+    (rebase.match(/steps\.(?:setup-[\w-]+|codeartifact-auth)\.outcome/g) ?? []).length,
+    4,
+  );
   // No other step reads `rejected`, so the rebase and REST-merge passes
   // run whatever the version file holds.
   assert.equal((rebase.match(/outputs\.rejected/g) ?? []).length, 1);
@@ -1727,20 +1732,20 @@ test("the lockfile-regen pass authenticates against CodeArtifact and starts the 
   // The step runs the default-branch copy of the action: after the
   // checkout and before any pass checks out a PR head. It is armed only
   // when the default branch tracks a Node lockfile, and a failed role
-  // assumption fails the job.
+  // assumption skips only the regen pass.
   assert.match(
     rebase,
-    /- name: Authenticate against CodeArtifact\n\s+if: \$\{\{ steps\.node-lockfile\.outputs\.present == 'true' \}\}\n\s+uses: \.\/\.github\/actions\/codeartifact-auth\n\s+with:\n\s+role: \$\{\{ vars\.CODEARTIFACT_ROLE \}\}\n\n/,
+    /- name: Authenticate against CodeArtifact\n\s+id: codeartifact-auth\n\s+if: \$\{\{ steps\.node-lockfile\.outputs\.present == 'true' \}\}\n\s+continue-on-error: true\n\s+uses: \.\/\.github\/actions\/codeartifact-auth\n\s+with:\n\s+role: \$\{\{ vars\.CODEARTIFACT_ROLE \}\}\n\n/,
   );
-  // Only the Node and pnpm setups continue on error, each skipping just
-  // the regen pass.
+  // Only the Node, pnpm and CodeArtifact steps continue on error, each
+  // skipping just the regen pass.
   assert.deepEqual(
     rebase
       .split(/\n(?= {6}- name: )/)
       .slice(1)
       .filter((s) => /^\s*continue-on-error:/m.test(s))
       .map((s) => /^ {6}- name: (.+)$/m.exec(s)[1]),
-    ["Set up Node", "Set up pnpm", "Set up the latest pnpm"],
+    ["Set up Node", "Set up pnpm", "Set up the latest pnpm", "Authenticate against CodeArtifact"],
   );
   assert.ok(at("- name: Checkout") < at("- name: Detect a tracked Node lockfile"));
   assert.ok(at("- name: Set up Node") < at("- name: Authenticate against CodeArtifact"));
@@ -1805,6 +1810,16 @@ test("the lockfile-regen pass runs the default branch's copy of its script, take
     assert.equal(run.status, 0, run.stdout + run.stderr);
     assert.equal(run.outputs.path, join(runnerTemp, "auto-rebase-lockfile-regen.sh"));
     assert.equal(readFileSync(run.outputs.path, "utf8"), "echo default-branch\n");
+
+    // Where the default branch has no such script, the step succeeds,
+    // warns naming it, and reports no path, which skips the regen alone.
+    const missing = runStep(stepScript(rebase, take), {}, { env: { RUNNER_TEMP: runnerTemp } });
+    assert.equal(missing.status, 0, missing.stdout + missing.stderr);
+    assert.match(
+      missing.stdout,
+      /^::warning::The default branch has no \.github\/scripts\/auto-rebase-lockfile-regen\.sh; skipping the lockfile-regen pass\.$/m,
+    );
+    assert.equal(missing.outputs.path, undefined);
   } finally {
     rmSync(runnerTemp, { recursive: true, force: true });
   }
