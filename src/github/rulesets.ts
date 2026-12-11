@@ -1,6 +1,6 @@
 /**
  * A thin GitHub REST client for the `protect-main` and `protect-converge`
- * repository rulesets (issue #16) plus the org-installation lookup the ruleset's App bypass
+ * repository rulesets, plus the org-installation lookup their App bypass
  * actors need.
  *
  * Zero runtime dependencies, mirroring the other `src/github/` clients:

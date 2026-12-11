@@ -238,9 +238,10 @@ export interface SweepReport {
    */
   readonly defaultSetupResults: readonly SweepDefaultSetupResult[];
   /**
-   * Per-repo `protect-main` ruleset convergence outcome (issue #16) —
-   * created / updated / unchanged, plus any uninstalled
-   * bypass Apps and whether `code_quality` was skipped. Only present for
+   * Per-repo ruleset convergence outcome (issue #16) — `protect-main`'s
+   * created / updated / unchanged, plus any uninstalled bypass Apps and
+   * whether `code_quality` was skipped, and `protect-converge`'s outcome
+   * when that ruleset was converged. Only present for
    * repos whose ruleset step ran this tick — a repo whose file PR did
    * not merge yet is deferred (see {@link SweepReport.rulesetDeferred}),
    * so it contributes no entry here.

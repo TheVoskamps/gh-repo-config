@@ -930,9 +930,9 @@ const UNREVIEWED_HOLD_NOTE =
  * The PR body for a converge PR, listing the changed paths. An open PR
  * whose body is any other text has it replaced, hand edits included.
  *
- * The two flags append the notes explaining the draft state, so the
- * reviewer of a held PR learns why it is a draft without going to read the
- * converger's source.
+ * `anchorHold` and `unreviewedHold` each append a note explaining the draft
+ * state, so the reviewer of a held PR learns why it is a draft without going
+ * to read the converger's source.
  *
  * @param anchorHold the PR is held because it changes the sweeper repo's
  *   trust anchor.

@@ -1,6 +1,5 @@
 /**
- * The ruleset convergence step (issue #16). Pure API
- * mutation — no files, no PR. Creates or converges (in place) the
+ * The ruleset convergence step. Pure API mutation — no files, no PR. Creates or converges (in place) the
  * repo-level `protect-main` ruleset to the canonical shape carried in
  * `assets/protect-main-ruleset.json`. Then it converges the repo-level
  * `protect-converge` ruleset from `assets/protect-converge-ruleset.json`,
@@ -14,8 +13,9 @@
  * existing) is factored into pure functions so the sweep's unit tests can
  * exercise create / update / unchanged / bypass-union /
  * code_quality-retry without a live API.
- * {@link convergeProtectMainRuleset} is the thin I/O orchestration on
- * top.
+ * {@link convergeProtectMainRuleset} and
+ * {@link convergeProtectConvergeRuleset} are the thin I/O orchestration on
+ * top, and {@link convergeRulesets} runs them in that order.
  */
 import { readAssetText } from "./assets.js";
 import type {
@@ -39,7 +39,10 @@ const DEFAULT_BRANCH_SYMBOLIC = "~DEFAULT_BRANCH";
 /** How one repo's ruleset convergence settled. */
 export type RulesetOutcome = "created" | "updated" | "unchanged";
 
-/** Full result of converging one repo's `protect-main` ruleset. */
+/**
+ * Full result of converging one repo's `protect-main` ruleset, and, from
+ * {@link convergeRulesets}, its `protect-converge` ruleset.
+ */
 export interface RulesetConvergeResult {
   readonly outcome: RulesetOutcome;
   /** For `updated`: the field names that differed. */
