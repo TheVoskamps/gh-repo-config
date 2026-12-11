@@ -172,10 +172,11 @@ On a repo stamped current, the sweep does not merge a pull request on
 the work branch, whatever its checks say. No converge runs there, so the
 sweep leaves that pull request open until the repo is next converged,
 when the converge closes it or brings it to that run's files. The stamp
-says the default branch already holds everything the converger would
-write, so such a pull request, an obsolete one someone reopened for
-instance, could only replace part of it, and the stamp would keep every
-later sweep from noticing.
+records a converge that completed for the current version and config,
+so a pull request on the work branch of a repo stamped current was not
+made by the run that stamped it: an obsolete one someone reopened, for
+instance. Merging it could replace what that converge left, and the
+stamp would keep every later sweep from noticing.
 
 That hold is the sweep's alone. The `auto-enable-automerge` workflow
 each managed repo carries enables GitHub's native auto-merge on a pull
