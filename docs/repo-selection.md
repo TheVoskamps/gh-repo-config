@@ -166,12 +166,11 @@ its `converge` line, the repo logs one of these:
   the default branch's current head is the converger's, with that head
   as its only parent and this run's files, and no later commit on the
   branch is the converger's.
-- `no diff, no PR` — the default branch already holds every rendered
-  file apart from `uses:` pins it holds newer.
+- `no diff, no PR` — the default branch already holds everything the
+  converger would write.
 - `no diff, obsolete PR #<N> would be closed (<url>)` — the default
-  branch already holds every rendered file apart from `uses:` pins it
-  holds newer, and the real run closes the converger PR an earlier run
-  left open.
+  branch already holds everything the converger would write, and the
+  real run closes the converger PR an earlier run left open.
 
 The dry run also logs each open PR the converger App authored on a
 managed repo, except one the repo's line above says would be closed, as

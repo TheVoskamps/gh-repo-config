@@ -67,10 +67,10 @@ The converger never pushes to a default branch. It commits onto one
 fixed work branch per repo and opens or updates one pull request, which
 is the same path on a repo's first convergence and on every later one,
 since a protected default branch admits nothing else. A converge that
-finds the default branch already holding every rendered file, apart
-from `uses:` pins it holds newer, opens no pull request and closes the
-one an earlier run left open: it was rendered from an earlier config or
-release, and merging it would undo the state that run found converged.
+finds the default branch already holding everything it would write
+opens no pull request and closes the one an earlier run left open: it
+was rendered from an earlier config or release, and merging it would
+undo the state that run found converged.
 
 Whether the work branch exists decides whether a converge creates or
 moves it, not whether a pull request is open on it. Closing a converger
@@ -157,8 +157,8 @@ full three-part version comment, on either side, is written as the
 payload has it, and so is a pin of an action the repo's copy does not
 pin. Every rendered file is reconciled, not workflows alone. A file that
 differs from the repo's copy only in pins the repo holds newer counts as
-unchanged: it is not written, and a repo with no other difference gets
-no pull request.
+unchanged: it is not written, and a repo the converger would write
+nothing else to gets no pull request.
 
 ### Converger pull requests merge unattended
 
@@ -172,10 +172,10 @@ On a repo stamped current, the sweep does not merge a pull request on
 the work branch, whatever its checks say. No converge runs there, so the
 sweep leaves that pull request open until the repo is next converged,
 when the converge closes it or brings it to that run's files. The stamp
-says the default branch already holds the current files, apart from
-`uses:` pins it holds newer, so such a
-pull request, an obsolete one someone reopened for instance, could only
-replace them, and the stamp would keep every later sweep from noticing.
+says the default branch already holds everything the converger would
+write, so such a pull request, an obsolete one someone reopened for
+instance, could only replace part of it, and the stamp would keep every
+later sweep from noticing.
 
 That hold is the sweep's alone. The `auto-enable-automerge` workflow
 each managed repo carries enables GitHub's native auto-merge on a pull
@@ -184,7 +184,7 @@ request when it is reopened, unless it is a draft or carries the
 the default branch are met. Under `protect-main` those include an
 approving review and a code-owner review, so green checks alone do not
 merge it: approving a reopened obsolete pull request is what lets it
-replace the current files.
+replace what the default branch holds.
 
 ### The applied version and config are an org custom property
 
