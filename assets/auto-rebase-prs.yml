@@ -243,8 +243,11 @@ on:
 #   the default branch's Node version file is in no accepted form, the
 #   job warns, sets up Node 22 and skips this pass; the rebase and
 #   REST-merge passes still run. So they do where `Set up Node`,
-#   `Set up pnpm` or `Set up the latest pnpm` fails: each continues on
-#   error, and a failure in any of them skips only this pass.
+#   `Set up pnpm`, `Set up the latest pnpm` or
+#   `Authenticate against CodeArtifact` fails: each continues on error,
+#   and a failure in any of them skips only this pass. So they do too
+#   where the default branch has no regen script: the job warns and
+#   skips this pass.
 #
 # CodeArtifact, for the lockfile-regen pass: a regen resolves packages
 # as the install gate's replay does, so in a repo whose packages come
@@ -254,8 +257,9 @@ on:
 # runs the default branch's copy of the action and never a PR head's. It
 # runs only when the default branch tracks a package-lock.json,
 # pnpm-lock.yaml or yarn.lock, and the action no-ops where the
-# `CODEARTIFACT_ROLE` variable is unset. It has no continue-on-error: a
-# failed role assumption fails the job and runs none of its passes.
+# `CODEARTIFACT_ROLE` variable is unset. A failed role assumption shows
+# as a failed step and skips only the lockfile-regen pass; the rebase
+# and REST-merge passes run.
 #
 #   - The GRANT. The action exchanges an OIDC token for an AWS role, so
 #     the `rebase` job grants `id-token: write`, its only permission;
@@ -420,12 +424,19 @@ jobs:
       # The lockfile-regen pass reads this copy, taken from the
       # default-branch checkout before any pass checks out a PR head, so
       # a PR head that rewrites the script never changes what runs with
-      # the App token and the CodeArtifact configuration.
+      # the App token and the CodeArtifact configuration. Where the
+      # default branch has no such script, the step warns and reports no
+      # `path`, which skips only the lockfile-regen pass.
       - name: Take the default branch's lockfile-regen script
         id: regen-script
         run: |
           set -euo pipefail
-          cp .github/scripts/auto-rebase-lockfile-regen.sh "${RUNNER_TEMP}/auto-rebase-lockfile-regen.sh"
+          script=.github/scripts/auto-rebase-lockfile-regen.sh
+          if [ ! -f "${script}" ]; then
+            echo "::warning::The default branch has no ${script}; skipping the lockfile-regen pass."
+            exit 0
+          fi
+          cp "${script}" "${RUNNER_TEMP}/auto-rebase-lockfile-regen.sh"
           echo "path=${RUNNER_TEMP}/auto-rebase-lockfile-regen.sh" >> "$GITHUB_OUTPUT"
 
       # Arms the Node version read and the CodeArtifact step. Reads the
@@ -785,9 +796,13 @@ jobs:
       # default-branch checkout in place, so the action is the default
       # branch's copy and never a PR head's. The regen step starts its
       # script without the credentials this leaves in the job's
-      # environment (see the header).
+      # environment (see the header). Like `Set up Node`, a failure here,
+      # such as a failed role assumption, skips only the lockfile-regen
+      # pass.
       - name: Authenticate against CodeArtifact
+        id: codeartifact-auth
         if: ${{ steps.node-lockfile.outputs.present == 'true' }}
+        continue-on-error: true
         uses: ./.github/actions/codeartifact-auth
         with:
           role: ${{ vars.CODEARTIFACT_ROLE }}
@@ -1009,16 +1024,20 @@ jobs:
       # on a DIFFERENT trigger (the dependency-install-gate's
       # `__INSTALL_GATE_CHECK__` check failing) and on a DIFFERENT
       # candidate set (any author, including Dependabot). See the header
-      # comment. Skipped where the Node version file was rejected, or
-      # where `Set up Node`, `Set up pnpm` or `Set up the latest pnpm`
-      # failed; the REST-merge pass after it runs either way.
+      # comment. Skipped where the default branch has no regen script,
+      # where the Node version file was rejected, or where `Set up Node`,
+      # `Set up pnpm`, `Set up the latest pnpm` or
+      # `Authenticate against CodeArtifact` failed; the REST-merge pass
+      # after it runs either way.
       # ---------------------------------------------------------------
       - name: Regenerate desynced lockfiles on gate-red PRs
         if: >-
+          steps.regen-script.outputs.path != '' &&
           steps.node-version.outputs.rejected != 'true' &&
           steps.setup-node.outcome == 'success' &&
           steps.setup-pnpm.outcome != 'failure' &&
-          steps.setup-pnpm-latest.outcome != 'failure'
+          steps.setup-pnpm-latest.outcome != 'failure' &&
+          steps.codeartifact-auth.outcome != 'failure'
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           REPO: ${{ github.repository }}
