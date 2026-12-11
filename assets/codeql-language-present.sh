@@ -88,10 +88,12 @@ EXCLUDE_RE='(^|/)(node_modules|vendor|cdk\.out|\.build)/'
 ALL_LANGUAGES="javascript-typescript python go java-kotlin csharp c-cpp ruby rust swift actions"
 
 # ls_present <glob>...  -> exit 0 if any tracked, non-vendored file
-# matches at least one glob; exit 1 otherwise. Never prints.
+# matches at least one glob; exit 1 otherwise. Never prints. Paths are
+# NUL-terminated (`-z`), so git never quotes one and the grep's `^`
+# anchors at the path's first character.
 ls_present() {
   local hit
-  hit="$(git ls-files "$@" 2>/dev/null | grep -vE "$EXCLUDE_RE" | head -n 1)"
+  hit="$(git ls-files -z "$@" 2>/dev/null | grep -zvE "$EXCLUDE_RE" | tr '\0' '\n' | head -n 1)"
   [ -n "$hit" ]
 }
 

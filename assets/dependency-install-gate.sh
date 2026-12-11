@@ -27,11 +27,18 @@
 #   is actually present in the tracked tree (e.g. ["npm","pip"]), read by
 #   the workflow's detect STEP. Its output decides which PMs the single
 #   `install-gate-required` job's install LOOP runs this script for, and
-#   arms that job's conditional toolchain steps (`Set up Node`, `Set up
-#   Python`, CodeArtifact auth). It reuses the SAME discovery predicate
-#   the run loop uses, so what the detect step reports cannot drift from
-#   what the gate checks. Emits `[]` (valid JSON, not an empty string)
-#   when none are present.
+#   arms that job's conditional toolchain steps (`Set up Node`, both pnpm
+#   setups, `Set up Corepack`, `Set up Python`, CodeArtifact auth). It
+#   reuses the SAME discovery predicate the run loop uses, so what the
+#   detect step reports cannot drift from what the gate checks. Emits
+#   `[]` (valid JSON, not an empty string) when none are present.
+#
+#   PNPM_ROOT_UNREADABLE -- `true` when the workflow set up no pnpm
+#   because pnpm/action-setup cannot read the root package.json; pnpm
+#   mode then fails each pnpm manifest naming that file as the cause.
+#
+#   `npm`, `pnpm`, and `node` run by name from PATH, but for a pinned
+#   pnpm this script installs, which runs by its own path.
 #
 # Behavior:
 #   - Discovers every relevant manifest via `git ls-files` (tracked
@@ -44,16 +51,26 @@
 #     fails on any package.json/package-lock.json drift; --ignore-scripts
 #     blocks install lifecycle scripts, which the integrity check never
 #     needs and which are an arbitrary-code-execution vector in CI).
-#   - pnpm: runs `pnpm install --frozen-lockfile --ignore-scripts`
-#     (Corepack-aware -- honors a `packageManager` pin in package.json;
-#     --frozen-lockfile fails on any package.json/pnpm-lock.yaml drift).
-#   - pnpm and yarn run `corepack enable` first and fail the manifest's
-#     check, running no install, when it fails.
+#   - pnpm: runs
+#     `pnpm install --frozen-lockfile --ignore-scripts`
+#     (--frozen-lockfile fails on any package.json/pnpm-lock.yaml drift;
+#     a PR head's `.pnpmfile.cjs` still runs, and can read the
+#     CodeArtifact token)
+#     with the pnpm the workflow installed: the root package.json's
+#     pinned pnpm, or the latest where it pins none. A manifest whose
+#     nearest `packageManager` pins a different pnpm version, or pins one
+#     where no pnpm can be run, is installed with the pinned version,
+#     which this script installs for it with npm; where that install
+#     fails, the manifest fails its check, naming the pinned version, and
+#     runs no install. So does a manifest that pins no pnpm where no pnpm
+#     can be run.
 #   - yarn: replays yarn.lock and fails on any package.json/yarn.lock
 #     drift, blocking install/build lifecycle scripts to the same ACE
-#     standard as npm/pnpm (Corepack-aware). The flag surface is version-
-#     aware: yarn v1 -> `--frozen-lockfile --ignore-scripts`; yarn Berry
-#     (v2+) -> `--immutable --mode=skip-build`.
+#     standard as npm/pnpm. The flag surface is version-aware: yarn v1
+#     -> `--frozen-lockfile --ignore-scripts`; yarn Berry (v2+) ->
+#     `--immutable --mode=skip-build`. It runs `corepack enable` first
+#     and fails the manifest's check, running no install, when that
+#     fails.
 #   - pip: runs a resolver-only pre-flight over each requirements*.txt,
 #     and over each pyproject.toml that DECLARES dependencies
 #     (validate-when-present -- a deps-less, config-only pyproject is
@@ -93,27 +110,30 @@ esac
 # `git ls-files` lists only tracked files, so gitignored generated
 # manifests (cdk.out/, .build/, node_modules/) never appear; the
 # greps below are belt-and-suspenders in case any such path is ever
-# force-added.
+# force-added. A lockfile matches by its exact name at any depth, so a
+# file whose name only ends in one, such as old-package-lock.json, is
+# not a lockfile. Paths are NUL-terminated (`-z`), so git never quotes
+# one and the greps' `^` anchors at the path's first character.
 discover() {
   case "$MODE" in
     npm)
-      git ls-files '*package-lock.json' \
-        | grep -vE '(^|/)(node_modules|cdk\.out|\.build)/' || true
+      git ls-files -z ':(glob)**/package-lock.json' \
+        | grep -zvE '(^|/)(node_modules|cdk\.out|\.build)/' || true
       ;;
     pnpm)
-      git ls-files '*pnpm-lock.yaml' \
-        | grep -vE '(^|/)(node_modules|cdk\.out|\.build)/' || true
+      git ls-files -z ':(glob)**/pnpm-lock.yaml' \
+        | grep -zvE '(^|/)(node_modules|cdk\.out|\.build)/' || true
       ;;
     yarn)
-      git ls-files '*yarn.lock' \
-        | grep -vE '(^|/)(node_modules|cdk\.out|\.build)/' || true
+      git ls-files -z ':(glob)**/yarn.lock' \
+        | grep -zvE '(^|/)(node_modules|cdk\.out|\.build)/' || true
       ;;
     *)
       # pip: requirements*.txt plus pyproject.toml (the latter is
       # validate-when-present: a deps-less, config-only pyproject is
       # filtered out by declares_deps() below, not installed here).
-      git ls-files '*requirements*.txt' '*pyproject.toml' \
-        | grep -vE '(^|/)(node_modules|cdk\.out|\.build)/' || true
+      git ls-files -z '*requirements*.txt' '*pyproject.toml' \
+        | grep -zvE '(^|/)(node_modules|cdk\.out|\.build)/' || true
       ;;
   esac
 }
@@ -152,7 +172,7 @@ PY
 present_mode() {
   local m="$1" line
   MODE="$m"
-  while IFS= read -r line; do
+  while IFS= read -r -d '' line; do
     [ -z "$line" ] && continue
     if [ "${line##*/}" = "pyproject.toml" ] && ! declares_deps "$line"; then
       continue
@@ -181,28 +201,141 @@ if [ "$MODE" = "--present" ]; then
     fi
   done
   json="[$entries]"
-  # STDOUT IS THE WHOLE INTERFACE. This mode used to ALSO write
-  # `pms=$json` into `$GITHUB_OUTPUT`, which the retired `detect` job
-  # re-exported as a job output for its `gate` matrix to consume. The
-  # issue-#77 collapse removed that job, and the detect STEP that
-  # replaced it captures this stdout and derives its OWN `pm_csv` /
-  # `node` / `pip` outputs from it. Nothing reads a `pms` output any
-  # more, so writing one back would be dead code. Do not reinstate it.
+  # STDOUT IS THE WHOLE INTERFACE. The workflow's detect step captures
+  # it and derives its own outputs (`pm_csv`, `node`, `pnpm`,
+  # `pnpm_latest`, `pnpm_root_unreadable`, `yarn`, `pip`) from it, the
+  # pnpm ones together with the root package.json's `packageManager`.
+  # Nothing reads a `pms` output, so this mode writes nothing to
+  # `$GITHUB_OUTPUT`.
   echo "$json"
   exit 0
 fi
 
 # enable_corepack <manifest> <dir>: run `corepack enable` in <dir> so the
-# install runs the package manager version `packageManager` pins. Fails
-# closed: on failure it prints corepack's output and an error naming
-# <manifest> and returns non-zero, so the caller runs no install rather
-# than whatever pnpm or yarn is on PATH.
+# install runs the yarn version `packageManager` pins. Fails closed: on
+# failure it prints corepack's output and an error naming <manifest> and
+# returns non-zero, so the caller runs no install rather than whatever
+# yarn is on PATH.
 enable_corepack() {
   local manifest="$1" dir="$2" out
   if ! out="$( cd "$dir" && corepack enable 2>&1 )"; then
     echo "$out"
     echo "::error file=$manifest::corepack enable failed for $manifest; running no $MODE install for it."
     return 1
+  fi
+}
+
+# nearest_package_manager <dir>: print the `packageManager` field of the
+# package.json nearest <dir>, walking up to the working directory (the
+# repo root), or nothing when no package.json on the way declares one.
+# Returns non-zero when a package.json on the way does not parse.
+nearest_package_manager() {
+  local dir="$1" pm
+  while :; do
+    if [ -f "$dir/package.json" ]; then
+      pm="$(node -e '
+        const manifest = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
+        if (typeof manifest.packageManager === "string") process.stdout.write(manifest.packageManager);
+      ' "$dir/package.json")" || return 1
+      if [ -n "$pm" ]; then
+        printf '%s' "$pm"
+        return 0
+      fi
+    fi
+    [ "$dir" = "." ] && return 0
+    dir="$(dirname "$dir")"
+  done
+}
+
+# The pnpm select_pnpm picked for the manifest being checked.
+PNPM_CMD=pnpm
+
+# The directory each pinned pnpm is installed under, one subdirectory
+# per version, made on first use and removed on exit.
+PINNED_PNPM_ROOT=""
+trap 'if [ -n "$PINNED_PNPM_ROOT" ]; then rm -rf "$PINNED_PNPM_ROOT"; fi' EXIT
+
+# install_pinned_pnpm <manifest> <version>: set PNPM_CMD to a pnpm at
+# <version>, installed with npm under PINNED_PNPM_ROOT the first time a
+# manifest pins it. npm runs from /, so no project's .npmrc chooses the
+# registry, and only a release version (MAJOR.MINOR.PATCH with an
+# optional prerelease) is installed, so a pin naming a URL, a path or a
+# dist-tag never fetches anything but a pnpm release. On failure, or
+# when the installed pnpm reports another version, print an error naming
+# <manifest> and <version> and fail.
+install_pinned_pnpm() {
+  local manifest="$1" version="$2" prefix reported
+  local release='^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$'
+  local failed="::error file=$manifest::Could not install pnpm $version, which packageManager pins for $manifest; running no pnpm install for it."
+  if ! [[ "$version" =~ $release ]]; then
+    echo "$failed"
+    return 1
+  fi
+  if [ -z "$PINNED_PNPM_ROOT" ] && ! PINNED_PNPM_ROOT="$(mktemp -d)"; then
+    PINNED_PNPM_ROOT=""
+    echo "$failed"
+    return 1
+  fi
+  prefix="$PINNED_PNPM_ROOT/$version"
+  if [ ! -x "$prefix/bin/pnpm" ]; then
+    echo "Installing pnpm $version, which packageManager pins for $manifest."
+    if ! ( cd / && npm install --global --prefix "$prefix" "pnpm@$version" --ignore-scripts ); then
+      echo "$failed"
+      return 1
+    fi
+  fi
+  if ! reported="$( cd / && "$prefix/bin/pnpm" --version )" || [ "$reported" != "$version" ]; then
+    echo "$failed"
+    return 1
+  fi
+  PNPM_CMD="$prefix/bin/pnpm"
+}
+
+# select_pnpm <manifest> <dir>: set PNPM_CMD to the pnpm that installs
+# <manifest>: the installed one when the nearest `packageManager` for
+# <dir> pins it or pins no pnpm, and otherwise the pinned version, which
+# install_pinned_pnpm installs. The workflow installs the version the
+# ROOT package.json pins, or the latest where the root pins none, so a
+# nested package that pins another version would otherwise be checked by
+# a pnpm the project does not use. When PNPM_ROOT_UNREADABLE says no pnpm
+# was set up because of the root package.json, the field cannot be read,
+# no pnpm can be run and the field pins none, or the pinned pnpm cannot
+# be installed, print an error naming <manifest> and fail, so the caller
+# runs no install. The installed version is read outside the repo, so no
+# project's `packageManager` can change which pnpm answers, and from
+# stdout alone, so a warning pnpm or Node writes to stderr is never part
+# of it.
+select_pnpm() {
+  local manifest="$1" dir="$2" pm pinned installed
+  PNPM_CMD=pnpm
+  if [ "${PNPM_ROOT_UNREADABLE:-}" = "true" ]; then
+    echo "::error file=$manifest::pnpm/action-setup cannot read the root package.json (it cannot be read, does not parse as JSON, is null, or its packageManager names pnpm with no version), so no pnpm was set up; running no pnpm install for $manifest."
+    return 1
+  fi
+  if ! pm="$(nearest_package_manager "$dir")"; then
+    echo "::error file=$manifest::Could not read the packageManager field for $manifest; running no pnpm install for it."
+    return 1
+  fi
+  installed="$( cd / && pnpm --version )" || installed=""
+  case "$pm" in
+    pnpm@*) ;;
+    *)
+      if [ -z "$installed" ]; then
+        echo "::error file=$manifest::No pnpm could be run for $manifest, and no packageManager pins one for it; running no pnpm install for it."
+        return 1
+      fi
+      return 0
+      ;;
+  esac
+  # `packageManager` is `pnpm@<version>[+<integrity>]`.
+  pinned="${pm#pnpm@}"
+  pinned="${pinned%%+*}"
+  if [ -z "$installed" ]; then
+    echo "No pnpm could be run for $manifest; using pnpm $pinned, which packageManager pins for it."
+    install_pinned_pnpm "$manifest" "$pinned" || return 1
+  elif [ "$installed" != "$pinned" ]; then
+    echo "$manifest is pinned to pnpm $pinned by packageManager, but the installed pnpm is $installed; using pnpm $pinned for it."
+    install_pinned_pnpm "$manifest" "$pinned" || return 1
   fi
 }
 
@@ -224,13 +357,17 @@ install_one() {
     # pnpm install --frozen-lockfile replays pnpm-lock.yaml exactly and
     # fails on any drift between package.json and pnpm-lock.yaml.
     # --ignore-scripts blocks lifecycle scripts (same ACE rationale as
-    # npm above). Corepack provisions the pnpm version pinned by the
-    # project's `packageManager` field, so the gate runs the same pnpm
-    # the project does.
+    # npm above), but not a PR head's `.pnpmfile.cjs`, whose hooks run
+    # here and can read the CodeArtifact token. Skipping the pnpmfile
+    # would leave the lockfile's `pnpmfileChecksum` uncomputed on pnpm 9
+    # and 10, failing every in-sync lockfile in a repo with a pnpmfile
+    # with ERR_PNPM_LOCKFILE_CONFIG_MISMATCH. select_pnpm makes the gate
+    # run the same pnpm the project pins, or fail the manifest saying it
+    # cannot.
     local dir
     dir="$(dirname "$manifest")"
-    enable_corepack "$manifest" "$dir" || return 1
-    ( cd "$dir" && pnpm install --frozen-lockfile --ignore-scripts )
+    select_pnpm "$manifest" "$dir" || return 1
+    ( cd "$dir" && "$PNPM_CMD" install --frozen-lockfile --ignore-scripts )
   elif [ "$MODE" = "yarn" ]; then
     # Replay yarn.lock exactly (drift check) AND block install/build
     # lifecycle scripts -- the same ACE rationale as npm/pnpm above: the
@@ -292,7 +429,7 @@ install_one() {
 # A pyproject.toml that declares no dependencies is dropped here so it
 # never enters the run loop and never affects no-manifests-green.
 MANIFESTS=()
-while IFS= read -r line; do
+while IFS= read -r -d '' line; do
   [ -z "$line" ] && continue
   if [ "${line##*/}" = "pyproject.toml" ] && ! declares_deps "$line"; then
     echo "Skipping $line (declares no dependencies)."

@@ -211,19 +211,25 @@ on:
 #   widened action.
 #   This pass detects a PR whose
 #   `__INSTALL_GATE_WORKFLOW__ / __INSTALL_GATE_CHECK__` check is
-#   FAILING, checks out its head, and runs
-#   `.github/scripts/auto-rebase-lockfile-regen.sh`, which acts ONLY when
+#   FAILING, checks out its head, and runs the default branch's copy of
+#   `.github/scripts/auto-rebase-lockfile-regen.sh`, taken before any
+#   pass checks out a PR head, so a PR head's copy never runs with the
+#   App token or the CodeArtifact configuration. The script acts ONLY when
 #   the desync is lockfile-only: it regenerates each desynced lockfile
 #   (`npm install --package-lock-only --ignore-scripts`, or
-#   `pnpm install --lockfile-only --ignore-scripts` under Corepack) and
-#   verifies the result replays under `npm ci --ignore-scripts` or
-#   `pnpm install --frozen-lockfile --ignore-scripts`. If a regen
-#   succeeds, this workflow commits the lockfile(s) and force-pushes with
-#   --force-with-lease; the push re-runs the install gate (and any build
-#   gate) on the corrected commit, and THAT re-run is the verification --
-#   a bad regen stays red rather than merging. If the gate-red is
-#   anything other than a fixable lockfile-only desync (an unsatisfiable
-#   manifest, a pip pin conflict), the script leaves the PR for a human.
+#   `pnpm install --lockfile-only --ignore-scripts`
+#   with the pnpm the lockfile's nearest `packageManager` pins, else the
+#   one this job installed, else the latest, which the script installs)
+#   and verifies the result replays under
+#   `npm ci --ignore-scripts` or
+#   `pnpm install --frozen-lockfile --ignore-scripts`.
+#   If a regen succeeds, this workflow commits the lockfile(s) and
+#   force-pushes with --force-with-lease; the push re-runs the install
+#   gate (and any build gate) on the corrected commit, and THAT re-run is
+#   the verification -- a bad regen stays red rather than merging. If the
+#   gate-red is anything other than a fixable lockfile-only desync (an
+#   unsatisfiable manifest, a pip pin conflict), the script leaves the PR
+#   for a human.
 #
 #   This pass is EXEMPT from the Dependabot-author exclusion above: it
 #   acts on ANY author INCLUDING Dependabot, because Dependabot caused
@@ -232,6 +238,54 @@ on:
 #   Dependabot; gate-red-from-lockfile-desync regen acts on every author.
 #   pip and yarn are out of scope (a pip gate failure is an unresolvable
 #   pin set, not a lockfile-only desync -- see the script header).
+#   Where the default branch tracks no Node lockfile, the pass runs
+#   under Node 22, with no pnpm set up and no CodeArtifact step. Where
+#   the default branch's Node version file is in no accepted form, the
+#   job warns, sets up Node 22 and skips this pass; the rebase and
+#   REST-merge passes still run. So they do where `Set up Node`,
+#   `Set up pnpm`, `Set up the latest pnpm` or
+#   `Authenticate against CodeArtifact` fails: each continues on error,
+#   and a failure in any of them skips only this pass. So they do too
+#   where the default branch has no regen script: the job warns and
+#   skips this pass.
+#
+# CodeArtifact, for the lockfile-regen pass: a regen resolves packages
+# as the install gate's replay does, so in a repo whose packages come
+# from AWS CodeArtifact it needs the same credential. The job calls
+# `./.github/actions/codeartifact-auth` after `Set up Node` and before
+# the rebase pass, while the default-branch checkout is in place, so it
+# runs the default branch's copy of the action and never a PR head's. It
+# runs only when the default branch tracks a package-lock.json,
+# pnpm-lock.yaml or yarn.lock, and the action no-ops where the
+# `CODEARTIFACT_ROLE` variable is unset. A failed role assumption shows
+# as a failed step and skips only the lockfile-regen pass; the rebase
+# and REST-merge passes run.
+#
+#   - The GRANT. The action exchanges an OIDC token for an AWS role, so
+#     the `rebase` job grants `id-token: write`, its only permission;
+#     every write still goes through the App token. The grant is LATENT
+#     on a repo no IAM role's trust policy names: such a repo can mint a
+#     token, but no role accepts it. The trust policy is the control, so
+#     it must name consuming repositories concretely, never with a
+#     wildcard.
+#   - The SCRUB. The regen needs only the package-manager configuration
+#     the action exports (`NPM_CONFIG_USERCONFIG` and the `YARN_NPM_*`
+#     variables). The action also exports the AWS session to every later
+#     step, the grant puts the OIDC request variables in the job's
+#     environment, and the regen step's own `env:` holds the App token.
+#     The regen step starts auto-rebase-lockfile-regen.sh without the AWS
+#     session, the OIDC request variables or the App token's environment
+#     variable, so the npm and pnpm it runs over a PR head's manifests
+#     resolve from CodeArtifact while their environment holds no other
+#     credential.
+#   - The CHECKOUT CREDENTIAL. The App token actions/checkout persists in
+#     .git/config stays readable to the regen process. That exposure
+#     predates the CodeArtifact step and is unchanged by it. Every regen
+#     and replay runs with --ignore-scripts, so no package script runs to
+#     read it or the CodeArtifact token. A PR head's .pnpmfile.cjs still
+#     runs under --ignore-scripts: pnpm loads its hooks in the regen
+#     process, where they can read the persisted App token and the
+#     CodeArtifact token.
 #
 # Auth: this workflow MUST run as the GitHub App "__APP_NAME__", not as
 # the default GITHUB_TOKEN. A push made with GITHUB_TOKEN does NOT
@@ -267,6 +321,8 @@ on:
 # explicit token is passed). actions/checkout here is given the minted
 # App token explicitly, so no contents: write is needed; keep the block
 # minimal and let the App's installation permissions govern the work.
+# The `rebase` job's own block grants `id-token: write` alone, for
+# CodeArtifact (see the header).
 permissions: {}
 
 # A single flat group: every trigger here sweeps the whole eligible PR
@@ -301,6 +357,12 @@ jobs:
       github.event_name != 'issue_comment' ||
       (github.event.issue.pull_request != null &&
        contains(github.event.comment.body, '/rebase'))
+    # `id-token: write` lets the CodeArtifact step mint an OIDC token. A
+    # job-level block replaces the workflow-level `permissions: {}`, so
+    # this is the job's only GITHUB_TOKEN permission. See the header's
+    # CodeArtifact section for why the grant is latent where unused.
+    permissions:
+      id-token: write
     steps:
       - name: Mint App installation token
         id: app-token
@@ -359,19 +421,392 @@ jobs:
           git config user.name "__BOT_SLUG__"
           git config user.email "__BOT_SLUG__@users.noreply.github.com"
 
+      # The lockfile-regen pass reads this copy, taken from the
+      # default-branch checkout before any pass checks out a PR head, so
+      # a PR head that rewrites the script never changes what runs with
+      # the App token and the CodeArtifact configuration. Where the
+      # default branch has no such script, the step warns and reports no
+      # `path`, which skips only the lockfile-regen pass.
+      - name: Take the default branch's lockfile-regen script
+        id: regen-script
+        run: |
+          set -euo pipefail
+          script=.github/scripts/auto-rebase-lockfile-regen.sh
+          if [ ! -f "${script}" ]; then
+            echo "::warning::The default branch has no ${script}; skipping the lockfile-regen pass."
+            exit 0
+          fi
+          cp "${script}" "${RUNNER_TEMP}/auto-rebase-lockfile-regen.sh"
+          echo "path=${RUNNER_TEMP}/auto-rebase-lockfile-regen.sh" >> "$GITHUB_OUTPUT"
+
+      # Arms the Node version read and the CodeArtifact step. Reads the
+      # default-branch checkout, before any pass checks out a PR head,
+      # skipping the trees the install gate's own lockfile discovery
+      # skips. Paths are NUL-terminated, so git quotes none and the
+      # exclusion's `^` anchors at the path's first character.
+      - name: Detect a tracked Node lockfile
+        id: node-lockfile
+        run: |
+          set -euo pipefail
+          tracked="$(git ls-files -z ':(glob)**/package-lock.json' ':(glob)**/pnpm-lock.yaml' ':(glob)**/yarn.lock' \
+            | grep -zvE '(^|/)(node_modules|cdk\.out|\.build)/' | tr '\0' '\n' || true)"
+          if [ -n "${tracked}" ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      # The Node version `Set up Node` installs, read with the install
+      # gate's detection text. Read here, from the default-branch
+      # checkout, before any pass checks out a PR head, so no PR chooses
+      # the Node this App-token job runs. Skipped where the default branch
+      # tracks no Node lockfile, so a Node version file never changes that
+      # repo's job. A candidate in no accepted form is a warning, never a
+      # failure, and since only the lockfile regen needs the repo's Node,
+      # `rejected` skips the regen, `Set up Node` installs Node 22, and
+      # the rebase and REST-merge passes run.
+      - name: Detect the Node version
+        id: node-version
+        if: ${{ steps.node-lockfile.outputs.present == 'true' }}
+        run: |
+          set -euo pipefail
+          detected=""
+          if ! detected="$(python3 -c '
+          # Prints the Node version held by the first candidate at the repo
+          # root that specifies Node and, on a second line, the path of that
+          # candidate, or 22 alone when no candidate does, and exits 0. Node 22 is
+          # the floor: for a version below it, a MAJOR below 22 or an lts/
+          # codename of a line below 22, it prints 22 and the path and then,
+          # on a third line, a warning naming the file, quoting its version
+          # and naming the floor, which the step writes as a ::warning. When
+          # that candidate is in no accepted form, it prints a message
+          # naming the file, quoting what it found and listing the accepted
+          # forms for its kind, encoded as a workflow command message, and
+          # exits 1 without reading a later candidate.
+          #
+          # - .nvmrc and .node-version specify Node whenever they exist, and
+          #   are accepted when they hold one non-blank line, which is a
+          #   version, with nothing else but surrounding whitespace.
+          # - A mise file specifies Node when it does not parse as TOML or its
+          #   [tools] table has a node key, and is accepted when it parses
+          #   and its [tools] node is a version string or a table whose
+          #   version is one. mise.local.toml, environment files and conf.d
+          #   fragments are personal or not the default, and are no
+          #   candidates.
+          # - .tool-versions specifies Node when a line, any # comment
+          #   removed, has node or nodejs as its first word, and is accepted
+          #   when it has exactly one such line and that line is the word and
+          #   one version.
+          #
+          # A candidate that is a symlink, is reached through one, or is not
+          # a regular file specifies Node and is in no accepted form.
+          import json, os, re, sys, tomllib
+
+          # mise files in the precedence mise itself reads them in.
+          CANDIDATES = [
+              ".nvmrc",
+              ".node-version",
+              ".mise.toml",
+              "mise.toml",
+              "mise/config.toml",
+              ".mise/config.toml",
+              ".config/mise.toml",
+              ".config/mise/mise.toml",
+              ".config/mise/config.toml",
+              ".tool-versions",
+          ]
+          VERSION = re.compile(r"v?[0-9]+(?:\.[0-9]+){0,2}|lts/\*|lts/[a-z]+")
+          A_VERSION = (
+              "a version (MAJOR, MAJOR.MINOR or MAJOR.MINOR.PATCH in decimal digits, optionally prefixed v; "
+              "lts/*; or lts/ followed by a lowercase codename)"
+          )
+          FORMS = {
+              "plain": f"one non-blank line holding {A_VERSION}, with nothing else but surrounding whitespace",
+              "mise": f"TOML whose [tools] node is {A_VERSION} as a string, or a table whose version is one",
+              "tool-versions": f"exactly one node or nodejs line, which, any # comment removed, is that word and {A_VERSION}",
+          }
+          QUOTE_CAP = 300
+          FLOOR = 22
+          # The lts/ codenames of the lines below FLOOR.
+          BELOW_FLOOR = ("argon", "boron", "carbon", "dubnium", "erbium", "fermium", "gallium", "hydrogen", "iron")
+
+
+          class Rejected(Exception):
+              # The candidate specifies Node in no accepted form; the argument
+              # says what it holds.
+              pass
+
+
+          def kind(path):
+              if path in (".nvmrc", ".node-version"):
+                  return "plain"
+              return "tool-versions" if path == ".tool-versions" else "mise"
+
+
+          def quote(value):
+              # value as JSON, cut to QUOTE_CAP characters. An integer too long
+              # for json to write in decimal is written in hex, and a value
+              # nested too deeply to write is named by its type.
+              def write(item):
+                  if isinstance(item, dict):
+                      return "{" + ", ".join(f"{write(key)}: {write(v)}" for key, v in item.items()) + "}"
+                  if isinstance(item, list):
+                      return "[" + ", ".join(write(v) for v in item) + "]"
+                  try:
+                      return json.dumps(item, ensure_ascii=False, default=str)
+                  except ValueError:
+                      return hex(item)
+
+              try:
+                  text = write(value)
+              except RecursionError:
+                  text = f"a {type(value).__name__} nested too deeply to quote"
+              return text if len(text) <= QUOTE_CAP else text[:QUOTE_CAP] + "..."
+
+
+          def symlinked(path):
+              # Whether path, or a directory on the way to it, is a symlink.
+              parts = path.split("/")
+              return any(os.path.islink("/".join(parts[: i + 1])) for i in range(len(parts)))
+
+
+          def node_lines(text):
+              # The lines of a .tool-versions whose first word, any # comment
+              # removed, is node or nodejs, each with its words.
+              found = []
+              for line in text.split("\n"):
+                  words = line.split("#", 1)[0].split()
+                  if words and words[0] in ("node", "nodejs"):
+                      found.append((line, words))
+              return found
+
+
+          def below_floor(version):
+              # Whether an accepted version names a line below FLOOR. The MAJOR is
+              # compared as a digit string, so no length of it is too long to read.
+              if version.startswith("lts/"):
+                  return version[4:] in BELOW_FLOOR
+              major = version.lstrip("v").split(".")[0].lstrip("0")
+              floor = str(FLOOR)
+              return len(major) < len(floor) or (len(major) == len(floor) and major < floor)
+
+
+          def version_of(path):
+              # The version path holds, or None when it does not specify Node.
+              if not os.path.lexists(path):
+                  return None
+              if symlinked(path):
+                  raise Rejected("a symlink")
+              if not os.path.isfile(path):
+                  raise Rejected("no regular file")
+              try:
+                  with open(path, "rb") as f:
+                      data = f.read()
+              except OSError as error:
+                  raise Rejected(f"an unreadable file ({error.strerror})")
+              if kind(path) == "mise":
+                  try:
+                      manifest = tomllib.loads(data.decode("utf-8"))
+                  except (ValueError, RecursionError) as error:
+                      raise Rejected(f"text that does not parse as TOML ({error})")
+                  tools = manifest.get("tools")
+                  if not isinstance(tools, dict) or "node" not in tools:
+                      return None
+                  node = tools["node"]
+                  version = node.get("version") if isinstance(node, dict) else node
+                  if isinstance(version, str) and VERSION.fullmatch(version):
+                      return version
+                  raise Rejected(f"[tools] node = {quote(node)}")
+              text = data.decode("utf-8", "replace")
+              if kind(path) == "plain":
+                  if VERSION.fullmatch(text.strip()):
+                      return text.strip()
+                  raise Rejected(quote(text))
+              lines = node_lines(text)
+              if not lines:
+                  return None
+              if len(lines) == 1 and len(lines[0][1]) == 2 and VERSION.fullmatch(lines[0][1][1]):
+                  return lines[0][1][1]
+              raise Rejected(", ".join(quote(line) for line, _ in lines))
+
+
+          for path in CANDIDATES:
+              try:
+                  version = version_of(path)
+              except Rejected as found:
+                  message = (
+                      f"{path} specifies Node in no accepted form. Found: {found}. "
+                      f"Accepted for {path}: {FORMS[kind(path)]}."
+                  )
+                  print(message.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A"))
+                  sys.exit(1)
+              if version is not None:
+                  if below_floor(version):
+                      print(FLOOR)
+                      print(path)
+                      print(
+                          f"{path} sets Node {quote(version)}, below the Node {FLOOR} floor; "
+                          f"setting up Node {FLOOR} instead."
+                      )
+                  else:
+                      print(version)
+                      print(path)
+                  sys.exit(0)
+          print(22)
+          ')"; then
+            # A candidate in no accepted form: the message is a warning, and
+            # the step reports `rejected=true` and leaves `version` unset,
+            # so `Set up Node` installs Node 22.
+            echo "::warning::${detected}"
+            echo "rejected=true" >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+          # The version, then the file it came from, then any floor warning.
+          node_version="${detected%%$'\n'*}"
+          version_file=""
+          if [ "${detected}" != "${node_version}" ]; then
+            rest="${detected#*$'\n'}"
+            version_file="${rest%%$'\n'*}"
+            if [ "${rest}" != "${version_file}" ]; then
+              echo "::warning::${rest#*$'\n'}"
+            fi
+          fi
+          echo "Node version: ${node_version}"
+          {
+            echo "version=${node_version}"
+            if [ -n "${version_file}" ]; then
+              echo "file=${version_file}"
+            fi
+          } >> "${GITHUB_OUTPUT}"
+
       # Needed by the lockfile-regen pass below (`npm ci` / `npm install
-      # --package-lock-only`, and the Corepack that provisions pnpm).
-      # Pinned to node 22 to match the dependency-install-gate job's own
-      # `Set up Node`, so the regen replays the lockfile the same way the
-      # gate will after the force-push.
+      # --package-lock-only`, the regen script's `packageManager` read, and
+      # pnpm itself). Where the default branch tracks a Node lockfile, it
+      # installs the version the dependency-install-gate job's own
+      # `Set up Node` does, so the regen replays the lockfile under the
+      # Node the gate will use after the force-push, unless the PR itself
+      # changes the repo's Node version: the gate reads the PR head, this
+      # job the default branch. Where it tracks none, `Detect the Node
+      # version` is skipped and this installs Node 22, reading no version
+      # file, so a PR head adding the repo's first lockfile still gets the
+      # lockfile-regen pass. Where that step rejects the version file, it
+      # sets no version and this installs Node 22 too. A failure here,
+      # such as a version no Node release matches, skips only the
+      # lockfile-regen pass, which reads this step's outcome; the rebase
+      # and REST-merge passes need no Node of the repo's.
       - name: Set up Node
+        id: setup-node
+        continue-on-error: true
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 22
+          node-version: ${{ steps.node-version.outputs.version || '22' }}
           # setup-node otherwise restores an npm cache whenever package.json
           # names npm as its packageManager, which can fail the step when it
           # finds no lockfile, and adds a cache restore to this App-token job.
           package-manager-cache: false
+
+      # Where the default-branch checkout tracks a pnpm lockfile,
+      # discovered with the regen script's exclusions, `pnpm` arms
+      # `Set up pnpm` when the root package.json's `packageManager` pins
+      # pnpm, and `pnpm_latest` arms `Set up the latest pnpm` when it pins
+      # none. `Set up pnpm` takes no `version` input and fails where that
+      # field names no pnpm version, which would skip the lockfile-regen
+      # pass. Neither runs where pnpm/action-setup cannot read the root
+      # package.json, and `pnpm_root_unreadable` then tells the regen to
+      # decide from the PR head's root package.json instead, leaving each
+      # pnpm lockfile for a human, naming that file as the cause, only
+      # where the action cannot read that one either.
+      - name: Detect a pinned pnpm
+        id: pnpm-present
+        run: |
+          set -euo pipefail
+          tracked="$(git ls-files -z ':(glob)**/pnpm-lock.yaml' \
+            | grep -zvE '(^|/)(node_modules|cdk\.out|\.build)/' | tr '\0' '\n' || true)"
+          pnpm=false
+          pnpm_latest=false
+          pnpm_root_unreadable=false
+          if [ -n "${tracked}" ]; then
+            root_pm="$(node -e '
+          // The root package.json as pnpm/action-setup@73e46992 reads it:
+          // "unreadable" where the action cannot read it, which is when it
+          // exists and cannot be read, does not parse as JSON, is null, or
+          // has a packageManager string starting "pnpm@" with no version
+          // before any "+"; "pinned" where that string has a version there;
+          // and "none" otherwise, a missing file included.
+          const fs = require("fs");
+          let manifest = {};
+          try {
+            manifest = JSON.parse(fs.readFileSync("package.json", "utf8"));
+          } catch (error) {
+            if (error.code !== "ENOENT") manifest = null;
+          }
+          const pm = manifest === null ? undefined : manifest.packageManager;
+          if (manifest === null) {
+            console.log("unreadable");
+          } else if (typeof pm === "string" && pm.startsWith("pnpm@")) {
+            console.log(pm.slice(5).split("+")[0] === "" ? "unreadable" : "pinned");
+          } else {
+            console.log("none");
+          }
+          ')"
+            case "${root_pm}" in
+              pinned) pnpm=true ;;
+              none)
+                pnpm_latest=true
+                echo "A pnpm lockfile is tracked, but the root package.json's packageManager pins no pnpm version; installing the latest pnpm."
+                ;;
+              *)
+                pnpm_root_unreadable=true
+                echo "A pnpm lockfile is tracked, but pnpm/action-setup cannot read the root package.json; installing no pnpm."
+                ;;
+            esac
+          fi
+          {
+            echo "pnpm=${pnpm}"
+            echo "pnpm_latest=${pnpm_latest}"
+            echo "pnpm_root_unreadable=${pnpm_root_unreadable}"
+          } >> "$GITHUB_OUTPUT"
+
+      # The pnpm the lockfile-regen pass replays and regenerates with, at
+      # the version the root package.json's `packageManager` pins. The
+      # regen script installs the pinned pnpm for any lockfile whose
+      # nearest `packageManager` pins a different version. Like
+      # `Set up Node`, a failure here, such as a pin no registry resolves,
+      # skips only the lockfile-regen pass.
+      - name: Set up pnpm
+        id: setup-pnpm
+        if: ${{ steps.pnpm-present.outputs.pnpm == 'true' }}
+        continue-on-error: true
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      # Where a pnpm lockfile is tracked and the root pins no pnpm, the
+      # regen still has a pnpm to run. A failure here skips only the
+      # lockfile-regen pass.
+      - name: Set up the latest pnpm
+        id: setup-pnpm-latest
+        if: ${{ steps.pnpm-present.outputs.pnpm_latest == 'true' }}
+        continue-on-error: true
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: latest
+
+      # The lockfile-regen pass's credential for a CodeArtifact-backed
+      # registry; no-ops where `CODEARTIFACT_ROLE` is unset. Runs after
+      # both pnpm setups, so their bootstrap installs never resolve
+      # through the registry this step configures, and with the
+      # default-branch checkout in place, so the action is the default
+      # branch's copy and never a PR head's. The regen step starts its
+      # script without the credentials this leaves in the job's
+      # environment (see the header). Like `Set up Node`, a failure here,
+      # such as a failed role assumption, skips only the lockfile-regen
+      # pass.
+      - name: Authenticate against CodeArtifact
+        id: codeartifact-auth
+        if: ${{ steps.node-lockfile.outputs.present == 'true' }}
+        continue-on-error: true
+        uses: ./.github/actions/codeartifact-auth
+        with:
+          role: ${{ vars.CODEARTIFACT_ROLE }}
 
       - name: Rebase eligible PRs
         env:
@@ -590,9 +1025,20 @@ jobs:
       # on a DIFFERENT trigger (the dependency-install-gate's
       # `__INSTALL_GATE_CHECK__` check failing) and on a DIFFERENT
       # candidate set (any author, including Dependabot). See the header
-      # comment.
+      # comment. Skipped where the default branch has no regen script,
+      # where the Node version file was rejected, or where `Set up Node`,
+      # `Set up pnpm`, `Set up the latest pnpm` or
+      # `Authenticate against CodeArtifact` failed; the REST-merge pass
+      # after it runs either way.
       # ---------------------------------------------------------------
       - name: Regenerate desynced lockfiles on gate-red PRs
+        if: >-
+          steps.regen-script.outputs.path != '' &&
+          steps.node-version.outputs.rejected != 'true' &&
+          steps.setup-node.outcome == 'success' &&
+          steps.setup-pnpm.outcome != 'failure' &&
+          steps.setup-pnpm-latest.outcome != 'failure' &&
+          steps.codeartifact-auth.outcome != 'failure'
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           REPO: ${{ github.repository }}
@@ -602,12 +1048,23 @@ jobs:
           BASE_BRANCH: __DEFAULT_BRANCH__
           INSTALL_GATE_WORKFLOW: __INSTALL_GATE_WORKFLOW__
           INSTALL_GATE_CHECK: __INSTALL_GATE_CHECK__
+          # `true` where pnpm/action-setup cannot read the default branch's
+          # root package.json, so no pnpm was set up and the regen script
+          # decides from the PR head's root package.json, leaving each pnpm
+          # lockfile for a human where the action cannot read that either.
+          PNPM_ROOT_UNREADABLE: ${{ steps.pnpm-present.outputs.pnpm_root_unreadable }}
+          # The default branch's copy of the regen script.
+          REGEN: ${{ steps.regen-script.outputs.path }}
         run: |
           set -euo pipefail
 
           OWNER="${REPO%/*}"
           NAME="${REPO#*/}"
-          REGEN="$GITHUB_WORKSPACE/.github/scripts/auto-rebase-lockfile-regen.sh"
+
+          # Read before the first regen runs: a PR head's pnpmfile hooks run
+          # as this user and can rewrite the copy, so every PR's regen runs
+          # this text, never the file.
+          REGEN_SCRIPT="$(cat "$REGEN")"
 
           git fetch origin "$BASE_BRANCH"
 
@@ -733,12 +1190,35 @@ jobs:
             #        commit + force-push.
             #   1 -- a lockfile is unfixable: its replay failed without
             #        the desync signature, its regen failed or left the
-            #        replay red, `corepack enable` failed for it, or its
-            #        directory tracks both package-lock.json and
-            #        pnpm-lock.yaml; leave for a human.
+            #        replay red, it needs the latest pnpm (no pnpm can be
+            #        run and its nearest `packageManager` pins none) and
+            #        that cannot be installed, that field cannot be read or pins a pnpm
+            #        version the script cannot install, it is a pnpm
+            #        lockfile, PNPM_ROOT_UNREADABLE is `true` and
+            #        pnpm/action-setup cannot read the PR head's root
+            #        package.json either, or its directory tracks both
+            #        package-lock.json and pnpm-lock.yaml; leave for a
+            #        human.
             #   3 -- nothing to do (no desync); leave alone.
+            #
+            # The script runs npm and pnpm over the PR head's manifests,
+            # so it starts without the AWS session, the OIDC request
+            # variables, and the App token's environment variable: of the
+            # credentials in its environment it keeps only the
+            # package-manager configuration the CodeArtifact step wrote.
+            # The App token the checkout persisted in .git/config stays
+            # readable (see the header).
             set +e
-            bash "$REGEN"
+            env \
+              -u AWS_ACCESS_KEY_ID \
+              -u AWS_SECRET_ACCESS_KEY \
+              -u AWS_SESSION_TOKEN \
+              -u AWS_REGION \
+              -u AWS_DEFAULT_REGION \
+              -u ACTIONS_ID_TOKEN_REQUEST_TOKEN \
+              -u ACTIONS_ID_TOKEN_REQUEST_URL \
+              -u GH_TOKEN \
+              bash <(printf '%s\n' "$REGEN_SCRIPT")
             REGEN_RC=$?
             set -e
 
@@ -748,9 +1228,11 @@ jobs:
               # (in practice the manifest is always unchanged here). The
               # list comes from `git diff` rather than a `git add` glob
               # pathspec, which is fatal when it matches no file -- an
-              # npm-only or pnpm-only repo lacks one lockfile name.
-              mapfile -t REGEN_FILES < <(git diff --name-only \
-                | grep -E '(^|/)(package-lock\.json|pnpm-lock\.yaml|package\.json)$' || true)
+              # npm-only or pnpm-only repo lacks one lockfile name. Paths
+              # are NUL-terminated, so git quotes none and the `$` anchor
+              # sees the path's last character.
+              mapfile -d '' -t REGEN_FILES < <(git diff -z --name-only \
+                | grep -zE '(^|/)(package-lock\.json|pnpm-lock\.yaml|package\.json)$' || true)
               # Name each package manager whose lockfile changed. `grep -q`
               # reads a here-string, not a pipe: it exits on its match, a
               # `printf` still writing into a pipe then dies of SIGPIPE, and
