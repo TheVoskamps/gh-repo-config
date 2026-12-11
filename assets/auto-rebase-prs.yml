@@ -713,8 +713,9 @@ jobs:
       # field names no pnpm version, which would skip the lockfile-regen
       # pass. Neither runs where pnpm/action-setup cannot read the root
       # package.json, and `pnpm_root_unreadable` then tells the regen to
-      # leave each pnpm lockfile for a human, naming that file as the
-      # cause.
+      # decide from the PR head's root package.json instead, leaving each
+      # pnpm lockfile for a human, naming that file as the cause, only
+      # where the action cannot read that one either.
       - name: Detect a pinned pnpm
         id: pnpm-present
         run: |
@@ -1048,9 +1049,9 @@ jobs:
           INSTALL_GATE_WORKFLOW: __INSTALL_GATE_WORKFLOW__
           INSTALL_GATE_CHECK: __INSTALL_GATE_CHECK__
           # `true` where pnpm/action-setup cannot read the default branch's
-          # root package.json, so the regen script leaves each pnpm
-          # lockfile for a human naming that file as the reason no pnpm
-          # was set up.
+          # root package.json, so no pnpm was set up and the regen script
+          # decides from the PR head's root package.json, leaving each pnpm
+          # lockfile for a human where the action cannot read that either.
           PNPM_ROOT_UNREADABLE: ${{ steps.pnpm-present.outputs.pnpm_root_unreadable }}
           # The default branch's copy of the regen script.
           REGEN: ${{ steps.regen-script.outputs.path }}
@@ -1193,9 +1194,11 @@ jobs:
             #        run and its nearest `packageManager` pins none) and
             #        that cannot be installed, that field cannot be read or pins a pnpm
             #        version the script cannot install, it is a pnpm
-            #        lockfile and PNPM_ROOT_UNREADABLE is `true`, or its
-            #        directory tracks both package-lock.json and
-            #        pnpm-lock.yaml; leave for a human.
+            #        lockfile, PNPM_ROOT_UNREADABLE is `true` and
+            #        pnpm/action-setup cannot read the PR head's root
+            #        package.json either, or its directory tracks both
+            #        package-lock.json and pnpm-lock.yaml; leave for a
+            #        human.
             #   3 -- nothing to do (no desync); leave alone.
             #
             # The script runs npm and pnpm over the PR head's manifests,

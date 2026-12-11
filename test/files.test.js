@@ -1195,13 +1195,18 @@ test("the install gate and the lockfile regen install pnpm with a SHA-pinned pnp
     }
   }
 
-  // Both workflows classify the root package.json with the same text.
-  const classification = (wf) => {
-    const m = /root_pm="\$\(node -e '\n([\s\S]+?)\n +'\)"/.exec(wf);
+  // Both workflows classify the root package.json with the same text, and
+  // the regen script classifies the PR head's with it too.
+  const classification = (text, indent = 10) => {
+    const m = /root_pm="\$\(node -e '\n([\s\S]+?)\n +'\)"/.exec(text);
     assert.ok(m, "a root package.json read");
-    return m[1].replace(/^ {10}/gm, "");
+    return m[1].replace(new RegExp(`^ {${indent}}`, "gm"), "");
   };
   assert.equal(classification(rebase), classification(gate));
+  assert.equal(
+    classification(readAssetText("auto-rebase-lockfile-regen.sh"), 0),
+    classification(gate),
+  );
 
   // The read exits 0 and names one of three classes, as
   // pnpm/action-setup@73e46992 reads the file: "unreadable" where the

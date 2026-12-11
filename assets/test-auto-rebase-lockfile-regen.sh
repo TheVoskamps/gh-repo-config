@@ -23,8 +23,9 @@
 #     installed one that cannot be installed; OR no pnpm can be run, no
 #     `packageManager` pins one, and the latest pnpm cannot be
 #     installed; OR PNPM_ROOT_UNREADABLE is `true` for a pnpm
-#     lockfile; OR one directory tracks both package-lock.json and
-#     pnpm-lock.yaml.
+#     lockfile and the PR head's root package.json is one
+#     pnpm/action-setup cannot read either; OR one directory tracks both
+#     package-lock.json and pnpm-lock.yaml.
 #
 # Each fake keys its behavior off a sentinel string in its lockfile so
 # each case is deterministic. The regen step writes a "fixed" sentinel
@@ -81,7 +82,9 @@
 #                                              part of the version)
 #   (v) the workflow set up no pnpm        -> exit 1, error names the
 #       because pnpm/action-setup cannot       lockfile and the root
-#       read the root package.json             package.json, no pnpm run
+#       read the default branch's root         package.json, no pnpm run
+#       package.json, and it cannot read
+#       the PR head's either
 #   (w) no pnpm can be run, and            -> exit 0, the pinned pnpm is
 #       packageManager pins one                installed and runs the
 #                                              replay and the regen
@@ -95,6 +98,11 @@
 #   (aa) no pnpm can be run, no            -> exit 1, error names the
 #        packageManager pins one, and the     lockfile, no pnpm install
 #        latest pnpm cannot be installed
+#   (ab) the workflow set up no pnpm       -> exit 0, the PR head's pinned
+#        because pnpm/action-setup cannot     pnpm is installed and runs
+#        read the default branch's root       the replay and the regen
+#        package.json, and the PR head's
+#        is readable and pins pnpm
 #
 # Exit codes:
 #   0 -- all cases pass
@@ -641,16 +649,20 @@ check_lacks "u: no pnpm was installed" ' npm install --global' "$FAKE_CALL_LOG"
 
 # ---------------------------------------------------------------
 # Case (v): the workflow set up no pnpm because pnpm/action-setup cannot
-# read the root package.json -> exit 1, the error names the lockfile and
-# the root package.json, no pnpm run
+# read the default branch's root package.json, and the PR head's root
+# package.json names pnpm with no version -> exit 1, the error names the
+# lockfile and the root package.json, no pnpm run
 # ---------------------------------------------------------------
 REPO_V="$TMP/case-v"
 git_init_repo "$REPO_V"
+make_pnpm_manifest "$REPO_V" "." "desync" "pnpm@+sha512.0123abcd"
 make_pnpm_manifest "$REPO_V" "apps/web" "desync"
-PNPM_ROOT_UNREADABLE=true run_case "v: the root package.json is unreadable" 1 "$REPO_V"
+FAKE_PNPM_VERSION="" PNPM_ROOT_UNREADABLE=true \
+  run_case "v: the root package.json is unreadable on both branches" 1 "$REPO_V"
 check "v: the error names the lockfile and the root package.json" \
-  grep -qF "::error file=apps/web/pnpm-lock.yaml::pnpm/action-setup cannot read the default branch's root package.json" \
+  grep -qF "::error file=apps/web/pnpm-lock.yaml::pnpm/action-setup cannot read the root package.json on the default branch or on the PR head" \
   <<< "$LAST_OUT"
+check_lacks "v: nothing was installed" ' npm install --global' "$FAKE_CALL_LOG"
 check_lacks "v: no pnpm ran" ' pnpm ' "$FAKE_CALL_LOG"
 check "v: pnpm lockfile not regenerated" \
   grep -q '^sentinel: desync$' "$REPO_V/apps/web/pnpm-lock.yaml"
@@ -746,6 +758,30 @@ check "aa: the error names the lockfile" \
 check_lacks "aa: no pnpm install ran" ' pnpm install' "$FAKE_CALL_LOG"
 check "aa: pnpm lockfile not regenerated" \
   grep -q '^sentinel: desync$' "$REPO_AA/apps/web/pnpm-lock.yaml"
+
+# ---------------------------------------------------------------
+# Case (ab): the workflow set up no pnpm because pnpm/action-setup cannot
+# read the default branch's root package.json, and the PR head's root
+# package.json is readable and pins pnpm -> exit 0, the pinned pnpm is
+# installed and replays and regenerates
+# ---------------------------------------------------------------
+REPO_AB="$TMP/case-ab"
+git_init_repo "$REPO_AB"
+printf '{ "name": "root", "private": true, "packageManager": "pnpm@9.15.0" }\n' \
+  > "$REPO_AB/package.json"
+git -C "$REPO_AB" add package.json
+git -C "$REPO_AB" commit -q -m "root package.json"
+make_pnpm_manifest "$REPO_AB" "apps/web" "desync"
+FAKE_PNPM_VERSION="" PNPM_ROOT_UNREADABLE=true \
+  run_case "ab: the PR head repairs the root package.json" 0 "$REPO_AB"
+check "ab: the PR head's pinned pnpm was installed, ignoring scripts" \
+  grep -qE '^/ npm install --global --prefix [^ ]+/9\.15\.0 pnpm@9\.15\.0 --ignore-scripts$' "$FAKE_CALL_LOG"
+check "ab: the replay ran with the pinned pnpm" \
+  grep -qF 'pnpm install --frozen-lockfile --ignore-scripts (version 9.15.0)' "$FAKE_CALL_LOG"
+check "ab: the regen ran with the pinned pnpm" \
+  grep -qF 'pnpm install --lockfile-only --ignore-scripts (version 9.15.0)' "$FAKE_CALL_LOG"
+check "ab: pnpm lockfile regenerated" \
+  grep -q '^sentinel: fixed$' "$REPO_AB/apps/web/pnpm-lock.yaml"
 
 # ---------------------------------------------------------------
 # Summary
