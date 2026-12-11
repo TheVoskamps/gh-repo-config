@@ -17,9 +17,12 @@
  *   already holds exactly that tree on exactly that parent, in which
  *   case it is left alone, since an identical re-push restarts the PR's
  *   checks and holds off the merge pass for nothing. Commits other authors
- *   added on an open PR's branch are replayed onto the new commit, and
- *   left in place on top of one left alone, except one that changes a file
- *   the converger writes, which is dropped. A branch whose PR was closed
+ *   added on an open PR's branch are kept: left in place on top of a
+ *   converger commit left alone, or replayed onto the new one. Each is
+ *   replayed when it applies, as {@link planReplay} defines it, and
+ *   otherwise dropped and named; a merge whose content the default branch
+ *   already holds has nothing left to carry, and leaves the branch with
+ *   nothing to name. A branch whose PR was closed
  *   without merging is reset the same way, keeping none of its commits,
  *   and a new PR opened on it.
  * - **Whole-file compare.** A file differs when its content differs OR
@@ -60,9 +63,13 @@
  *   whose branch keeps another author's commit whose GitHub author is not
  *   an App the repo's `protect-main` ruleset lists as a bypass actor is held
  *   the same way, since the sweep's merge bypasses that ruleset's reviews.
- *   A draft whose description carries this hold's note is marked ready on
- *   the first tick with a diff that keeps no such commit and has no other
- *   hold.
+ *   This author test is the second lock beside the `protect-converge`
+ *   ruleset, which lets only the repository admin role and those Apps push
+ *   to the branch at all. A draft the sweep placed for this hold, whose
+ *   description carries a marker the sweep writes only then, is marked ready
+ *   on the first tick with a diff that keeps no such commit and has no other
+ *   hold; a PR that was already a draft when such a commit arrived is left a
+ *   draft.
  */
 import {
   buildDesiredFiles,
@@ -410,13 +417,15 @@ async function attemptConverge(
   // A draft on this branch that nothing holds this tick is a hold the sweep
   // itself placed and whose justification is gone, under a policy that no
   // longer reserves the anchor (`auto`, or `off`), or when its description
-  // carries the note of an unreviewed-commit hold. Only the sweep can lift
-  // it — nothing else ever marks a converger PR ready.
+  // carries the marker the sweep writes only on a draft it placed for an
+  // unreviewed commit. Only the sweep can lift it — nothing else ever marks
+  // a converger PR ready.
+  const placedUnreviewedDraft =
+    existingPr?.draft === true && existingPr.body.includes(UNREVIEWED_DRAFT_MARKER);
   const releasesHold = (holdForHuman: boolean): boolean =>
     existingPr?.draft === true &&
     !holdForHuman &&
-    (sweeperPolicyReleasesHold(owner, repo, options) ||
-      existingPr.body.includes(UNREVIEWED_HOLD_NOTE));
+    (sweeperPolicyReleasesHold(owner, repo, options) || placedUnreviewedDraft);
   const draftFor = (holdForHuman: boolean): boolean =>
     holdForHuman || (existingPr?.draft === true && !releasesHold(holdForHuman));
 
@@ -570,8 +579,21 @@ async function attemptConverge(
   const unreviewed = await unreviewedAmong(kept);
   const holdForHuman = anchorHold || unreviewed.length > 0;
   const draft = draftFor(holdForHuman);
+  // The marker records that the sweep itself drafted the PR for an
+  // unreviewed commit: it is written when this tick opens the PR as a draft
+  // or converts it for one, and kept while that draft stays held. A PR
+  // already a draft when the commit arrived, such as one a maintainer drafted
+  // by hand, never gets it, so the sweep never lifts that draft.
+  const marksUnreviewedDraft =
+    holdForHuman &&
+    ((unreviewed.length > 0 && existingPr?.draft !== true) || placedUnreviewedDraft);
 
-  const body = pullRequestBody(changedPaths, anchorHold, unreviewed.length > 0);
+  const body = pullRequestBody(
+    changedPaths,
+    anchorHold,
+    unreviewed.length > 0,
+    marksUnreviewedDraft,
+  );
   if (existingPr) {
     if (holdForHuman && !existingPr.draft) {
       await client.convertPullRequestToDraft(owner, repo, existingPr.number, existingPr.nodeId);
@@ -887,10 +909,14 @@ function commitMessage(paths: readonly string[]): string {
 }
 
 /**
+ * The marker a PR's body carries while it is a draft the sweep placed for an
+ * unreviewed commit. The sweep lifts such a draft once nothing holds it.
+ */
+const UNREVIEWED_DRAFT_MARKER = "<!-- gh-repo-config: unreviewed-commit draft -->";
+
+/**
  * The note a held PR's body carries while another author's commit that no
- * `protect-main` bypass App wrote holds it. A draft whose body carries it is
- * one the sweep placed for that hold, and the sweep lifts it once no such
- * commit is kept.
+ * `protect-main` bypass App wrote holds it.
  */
 const UNREVIEWED_HOLD_NOTE =
   "\nThis PR carries commits by authors that are not Apps on this repo's\n" +
@@ -912,11 +938,14 @@ const UNREVIEWED_HOLD_NOTE =
  *   trust anchor.
  * @param unreviewedHold the PR is held because it keeps another author's
  *   commit that no `protect-main` bypass App wrote.
+ * @param unreviewedDraft the PR is a draft the sweep placed for such a
+ *   commit, recorded by {@link UNREVIEWED_DRAFT_MARKER}.
  */
 function pullRequestBody(
   paths: readonly string[],
   anchorHold: boolean,
   unreviewedHold: boolean,
+  unreviewedDraft: boolean,
 ): string {
   let body =
     "Automated repo-configuration convergence by the gh-repo-config sweep.\n\n" +
@@ -935,6 +964,9 @@ function pullRequestBody(
   }
   if (unreviewedHold) {
     body += UNREVIEWED_HOLD_NOTE;
+  }
+  if (unreviewedDraft) {
+    body += `\n${UNREVIEWED_DRAFT_MARKER}\n`;
   }
   return body;
 }

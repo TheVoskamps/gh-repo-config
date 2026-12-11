@@ -2097,11 +2097,37 @@ test("a draft held for an unreviewed commit is marked ready once that commit is 
   assert.deepEqual(repo.calls, ["createCommit", "setBranchRef", "markPullRequestReadyForReview"]);
   assert.doesNotMatch(repo.state.body, /bypass list/);
 
-  // A draft whose description carries no such note is a person's.
+  // A draft whose description carries no sweep-draft marker is a person's.
   repo.state.draft = true;
   repo.advanceMain({ "README.md": "and again\n" });
   repo.calls.length = 0;
   const handDrafted = await repo.converge(EDITED);
   assert.equal(handDrafted.pullRequest.draft, true);
   assert.deepEqual(repo.calls, ["createCommit", "setBranchRef"]);
+});
+
+test("a PR drafted by hand before an unreviewed commit arrived stays a draft once that commit is dropped", async () => {
+  const repo = gitRepo();
+  await repo.converge();
+  // A maintainer drafts the PR, then alice pushes onto it.
+  repo.state.draft = true;
+  const clash = repo.push("alice", "Edit the readme", { "README.md": "mine\n" });
+  repo.calls.length = 0;
+  const held = await repo.converge();
+  assert.equal(held.pullRequest.draft, true);
+  assert.deepEqual(held.unreviewedCommits, [clash]);
+  assert.deepEqual(repo.calls, []);
+  // The hold's note explains the draft, but the PR was not drafted by the sweep.
+  assert.match(repo.state.body, /`protect-main` bypass list/);
+
+  repo.advanceMain({ "README.md": "hello again\n" });
+  const dry = await repo.converge(EDITED, true);
+  assert.equal(dry.outdatedPullRequest.draft, true);
+  repo.calls.length = 0;
+  const dropped = await repo.converge(EDITED);
+  assert.deepEqual(dropped.droppedCommits, [clash]);
+  assert.equal(dropped.unreviewedCommits, undefined);
+  assert.equal(dropped.pullRequest.draft, true);
+  assert.deepEqual(repo.calls, ["createCommit", "setBranchRef"]);
+  assert.equal(repo.state.draft, true);
 });
