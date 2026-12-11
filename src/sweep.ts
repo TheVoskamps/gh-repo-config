@@ -56,7 +56,7 @@
  * converger PR merged this tick, since that merge can be what puts the
  * deletion's required `codeql.yml` on the default branch.
  *
- * The `protect-main` ruleset convergence step (issue #16) is different:
+ * The ruleset convergence step is different:
  * it runs in a SEPARATE pass AFTER the merge pass, because it must not
  * require a status-check context whose producing workflow is not yet on
  * the target's default branch (the phantom-check guard). Per
@@ -155,7 +155,7 @@ export interface SweepDefaultSetupResult {
   readonly result: DefaultSetupConvergeResult;
 }
 
-/** One repo's `protect-main` ruleset convergence outcome, keyed by repo name. */
+/** One repo's ruleset convergence outcome, keyed by repo name. */
 export interface SweepRulesetResult {
   readonly repo: string;
   readonly result: RulesetConvergeResult;
@@ -241,15 +241,15 @@ export interface SweepReport {
    * Per-repo ruleset convergence outcome — `protect-main`'s
    * created / updated / unchanged, plus any uninstalled bypass Apps and
    * whether `code_quality` was skipped, and `protect-converge`'s outcome
-   * when that ruleset was converged. Only present for
-   * repos whose ruleset step ran this tick — a repo whose file PR did
-   * not merge yet is deferred (see {@link SweepReport.rulesetDeferred}),
-   * so it contributes no entry here.
+   * when that ruleset was converged. Only present for repos whose ruleset
+   * step ran this tick — a repo whose file PR did not merge yet is
+   * deferred (see {@link SweepReport.rulesetDeferred}), so it contributes
+   * no entry here.
    */
   readonly rulesetResults: readonly SweepRulesetResult[];
   /**
-   * Repos whose ruleset step was deferred this tick
-   * because the default branch is not known to hold this tick's files:
+   * Repos whose ruleset step was deferred this tick because the default
+   * branch is not known to hold this tick's files:
    * their file convergence PR has not merged (checks pending), or the
    * merge pass merged another converger-authored PR, which can have
    * changed those files after file convergence compared them. Per the
@@ -837,7 +837,7 @@ export interface SweepOptions {
     repo: string,
   ) => Promise<StaleConfigurationsResult | void> | StaleConfigurationsResult | void;
   /**
-   * Injectable `protect-main` ruleset convergence step (issue #16). Runs
+   * Injectable ruleset convergence step. Runs
    * in a **separate pass after the merge pass**, gated by the ordering
    * rule: for each due repo not already failed this tick, the ruleset
    * step runs only once the repo's file convergence has reached the
@@ -1228,7 +1228,7 @@ export async function runSweep(
     }
   }
 
-  // The `protect-main` ruleset pass (issue #16) runs AFTER the merge pass
+  // The ruleset pass runs AFTER the merge pass
   // so the ordering gate can observe which repos' file
   // convergence reached the default branch this tick. For each repo still
   // in `convergedOk`:
@@ -1569,10 +1569,10 @@ export async function runSweepFromEnv(env: NodeJS.ProcessEnv = process.env): Pro
     // converger PR merged this tick.
     deleteStaleConfigurations: (repo: string) =>
       deleteStaleConfigurations(codeScanningClient, org, repo, dryRun),
-    // The real ruleset convergence step. Runs in the
-    // ordering-gated pass after the merge pass: create/converge
-    // `protect-main`, then `protect-converge` from the Apps on
-    // `protect-main`'s bypass list, whatever org rulesets also apply.
+    // The real ruleset convergence step. Runs in the ordering-gated pass
+    // after the merge pass: create/converge `protect-main`, then
+    // `protect-converge` from the Apps on `protect-main`'s bypass list,
+    // whatever org rulesets also apply.
     // Resolves the repo's default branch at call time and takes the App
     // bypass app_ids from the installations read before the sweep; a
     // `code_quality` 422 is retried without that rule.

@@ -201,9 +201,9 @@ export interface PullRequestResult {
    * `true` when an existing open PR's branch already held this tick's
    * converger commit — same tree, parented on the current default-branch
    * head, with nothing but other authors' commits after it, none changing a
-   * file that converger commit writes — so no commit
-   * was created and the ref was left alone. Pushing an identical commit
-   * would restart the PR's checks for nothing.
+   * file that converger commit writes — so no commit was created and the
+   * ref was left alone. Pushing an identical commit would restart the PR's
+   * checks for nothing.
    */
   readonly unchanged: boolean;
   /**

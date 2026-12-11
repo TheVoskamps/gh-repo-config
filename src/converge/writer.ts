@@ -20,11 +20,10 @@
  *   added on an open PR's branch are kept: left in place on top of a
  *   converger commit left alone, or replayed onto the new one. Each is
  *   replayed when it applies, as {@link planReplay} defines it, and
- *   otherwise dropped and named; a merge whose content the default branch
- *   already holds has nothing left to carry, and leaves the branch with
- *   nothing to name. A branch whose PR was closed
- *   without merging is reset the same way, keeping none of its commits,
- *   and a new PR opened on it.
+ *   otherwise dropped and named, save a merge of commits the default
+ *   branch already holds, which carries nothing and is dropped unnamed. A
+ *   branch whose PR was closed without merging is reset the same way,
+ *   keeping none of its commits, and a new PR opened on it.
  * - **Whole-file compare.** A file differs when its content differs OR
  *   (for a script) its content matches but its mode is not `100755`. The
  *   content compared and written is the desired content with every
@@ -123,9 +122,8 @@ export interface ConvergeResult {
    * converger commit, because the branch does not hold a converger commit
    * with this tick's files on the default branch's current head, followed by
    * nothing but other authors' commits that leave those files as it has
-   * them. The branch head's checks say nothing
-   * about the commit the real run would merge. `draft` is the state a real
-   * run would leave the PR in.
+   * them. The branch head's checks say nothing about the commit the real
+   * run would merge. `draft` is the state a real run would leave the PR in.
    */
   readonly outdatedPullRequest?: {
     readonly number: number;
@@ -146,8 +144,8 @@ export interface ConvergeResult {
    * The SHAs of the commits other authors added that the PR's branch keeps,
    * or under `dryRun` would keep, and whose GitHub author is not an App the
    * repo's `protect-main` ruleset lists as a bypass actor, in the branch's
-   * order: as
-   * they stand on the branch, or under `dryRun` as the authors pushed them.
+   * order: as they stand on the branch, or under `dryRun` as the authors
+   * pushed them.
    * Absent when there is none. The sweep merges through the converger App's
    * bypass of that ruleset's reviews, so such a PR is held for a person:
    * {@link pullRequest} or {@link outdatedPullRequest} is a draft.
@@ -233,10 +231,10 @@ function hasOwnCopy(desired: DesiredFile, existingPaths: ReadonlySet<string>): b
  *
  * The commit's base is always the **current default-branch head**, so a
  * stale prior-run branch is reset onto the latest default head rather
- * than stacked on an outdated base. An open PR's branch whose converger commit
- * already has this tree and that single parent, with nothing but other
- * authors' commits after it that leave this tree's changed files as it has
- * them, gets no commit and no ref update, and its result carries
+ * than stacked on an outdated base. An open PR's branch whose converger
+ * commit already has this tree and that single parent, with nothing but
+ * other authors' commits after it that leave this tree's changed files as
+ * it has them, gets no commit and no ref update, and its result carries
  * `unchanged: true`.
  *
  * Commits other authors added to an open PR's branch are kept: when the
@@ -245,10 +243,9 @@ function hasOwnCopy(desired: DesiredFile, existingPaths: ReadonlySet<string>): b
  * changes a file the converger commit writes, or no longer applies, is
  * dropped and named in {@link ConvergeResult.droppedCommits}, save a merge
  * of commits the default branch already holds, which is dropped unnamed;
- * the PR is not held for it. A kept
- * commit whose author is no App on the repo's `protect-main` bypass list
- * holds the PR for a person, and is named in
- * {@link ConvergeResult.unreviewedCommits}.
+ * the PR is not held for it. A kept commit whose author is no App on the
+ * repo's `protect-main` bypass list holds the PR for a person, and is
+ * named in {@link ConvergeResult.unreviewedCommits}.
  *
  * An open PR that merges or closes while the files are compared and the
  * tree is built, or that merges before a tick with no diff closes it,
@@ -329,7 +326,8 @@ async function attemptConverge(
 
   // Determine which desired files differ. Read the existing blob content
   // only for paths that exist (so a large tree with no matching paths
-  // costs no blob reads).
+  // costs no blob reads). A release tag's commit is read once per
+  // converge, however many of the files pin that release.
   const tagCommits = new Map<string, Promise<string | undefined>>();
   const tagCommit = (repository: string, tag: string): Promise<string | undefined> => {
     const key = `${repository}@${tag}`;
@@ -530,10 +528,11 @@ async function attemptConverge(
         };
   }
 
-  // Reset the fixed work branch onto a new commit, replaying onto it every
-  // commit another author added to an open PR's branch, then open the PR
-  // unless one is already open for that branch (in which case the branch
-  // update already carries the new files into the existing PR). Whether the
+  // Reset the fixed work branch onto a new commit, replaying onto it each
+  // commit another author added to an open PR's branch that still applies,
+  // as `planReplay` defines it, then open the PR unless one is already open
+  // for that branch (in which case the branch update already carries the
+  // new files into the existing PR). Whether the
   // branch exists decides create versus force-update, not whether a PR is
   // open: a PR closed without merging leaves its branch behind, and its
   // commits are not kept. An open PR's branch whose converger commit already

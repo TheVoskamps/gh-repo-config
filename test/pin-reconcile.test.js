@@ -16,9 +16,9 @@ function workflow(...steps) {
   return "jobs:\n  build:\n    steps:\n" + steps.join("");
 }
 
-// A tag reader under which every release tag names the commit `commits`
-// maps `<repository>@<tag>` to, by default the SHA each test pins that
-// release at. Records each read.
+// A tag reader under which each release tag names the commit `commits`
+// maps `<repository>@<tag>` to, and a tag it does not map is absent.
+// Records each read.
 function tags(commits = {}) {
   const reads = [];
   const read = async (repository, tag) => {

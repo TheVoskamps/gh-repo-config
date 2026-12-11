@@ -1,6 +1,7 @@
 /**
- * The ruleset convergence step. Pure API mutation — no files, no PR. Creates or converges (in place) the
- * repo-level `protect-main` ruleset to the canonical shape carried in
+ * The ruleset convergence step. Pure API mutation — no files, no PR.
+ * Creates or converges (in place) the repo-level `protect-main` ruleset
+ * to the canonical shape carried in
  * `assets/protect-main-ruleset.json`. Then it converges the repo-level
  * `protect-converge` ruleset from `assets/protect-converge-ruleset.json`,
  * which lets only the repository admin role and the Apps on that

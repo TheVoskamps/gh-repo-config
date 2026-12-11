@@ -560,8 +560,8 @@ test("runSweepFromEnv drives runSweep against the real CURRENT_VERSION", async (
         }),
       };
     }
-    // protect-main ruleset convergence (issue #16): no existing ruleset,
-    // so the converger creates it.
+    // Ruleset convergence: no existing ruleset, so the converger creates
+    // protect-main and then protect-converge.
     if (url.includes("/rulesets") && method === "GET" && !url.match(/\/rulesets\/\d+/)) {
       return { ok: true, status: 200, statusText: "OK", json: async () => [] };
     }
