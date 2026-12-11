@@ -239,7 +239,7 @@ export interface SweepReport {
   readonly defaultSetupResults: readonly SweepDefaultSetupResult[];
   /**
    * Per-repo `protect-main` ruleset convergence outcome (issue #16) —
-   * created / updated / unchanged / org-governed, plus any uninstalled
+   * created / updated / unchanged, plus any uninstalled
    * bypass Apps and whether `code_quality` was skipped. Only present for
    * repos whose ruleset step ran this tick — a repo whose file PR did
    * not merge yet is deferred (see {@link SweepReport.rulesetDeferred}),
@@ -638,24 +638,14 @@ function describeRulesetResult(result: RulesetConvergeResult): string {
     case "unchanged":
       head = "protect-main ruleset: unchanged";
       break;
-    case "org-governed":
-      head = `protect-main ruleset: ${result.reason ?? "org-governed"}`;
-      break;
   }
   const converge = result.protectConverge;
   if (converge !== undefined) {
-    switch (converge.outcome) {
-      case "updated":
-        extras.push(
-          `protect-converge ruleset: updated (changed: ${(converge.changedFields ?? []).join(", ")})`,
-        );
-        break;
-      case "skipped":
-        extras.push("protect-converge ruleset: skipped (no repo-level protect-main bypass list)");
-        break;
-      default:
-        extras.push(`protect-converge ruleset: ${converge.outcome}`);
-    }
+    extras.push(
+      converge.outcome === "updated"
+        ? `protect-converge ruleset: updated (changed: ${(converge.changedFields ?? []).join(", ")})`
+        : `protect-converge ruleset: ${converge.outcome}`,
+    );
   }
   return [head, ...extras].join("; ");
 }
@@ -1580,8 +1570,8 @@ export async function runSweepFromEnv(env: NodeJS.ProcessEnv = process.env): Pro
       deleteStaleConfigurations(codeScanningClient, org, repo, dryRun),
     // The real ruleset convergence step (issue #16). Runs in the
     // ordering-gated pass after the merge pass: create/converge
-    // `protect-main` (or delete-and-defer when an org ruleset governs), then
-    // `protect-converge` from the Apps on `protect-main`'s bypass list.
+    // `protect-main`, then `protect-converge` from the Apps on
+    // `protect-main`'s bypass list, whatever org rulesets also apply.
     // Resolves the repo's default branch at call time and takes the App
     // bypass app_ids from the installations read before the sweep; a
     // `code_quality` 422 is retried without that rule.

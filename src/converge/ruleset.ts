@@ -2,17 +2,18 @@
  * The ruleset convergence step (issue #16). Pure API
  * mutation — no files, no PR. Creates or converges (in place) the
  * repo-level `protect-main` ruleset to the canonical shape carried in
- * `assets/protect-main-ruleset.json`, or defers (and deletes the repo
- * copy) when an org-level ruleset already governs the default branch.
- * Then it converges the repo-level `protect-converge` ruleset from
- * `assets/protect-converge-ruleset.json`, which lets only the repository
- * admin role and the Apps on that `protect-main` bypass list create,
- * update or delete the converger's work branch.
+ * `assets/protect-main-ruleset.json`. Then it converges the repo-level
+ * `protect-converge` ruleset from `assets/protect-converge-ruleset.json`,
+ * which lets only the repository admin role and the Apps on that
+ * `protect-main` bypass list create, update or delete the converger's
+ * work branch. Both are converged whatever org-level rulesets also target
+ * the repo's branches: GitHub enforces every ruleset targeting a branch
+ * together, so an org ruleset never stands in for either.
  *
- * The decision logic (build the desired body, detect an org ruleset,
- * semantic-compare desired vs existing) is factored into pure functions
- * so the sweep's unit tests can exercise create / update / unchanged /
- * org-governed / bypass-union / code_quality-retry without a live API.
+ * The decision logic (build the desired body, semantic-compare desired vs
+ * existing) is factored into pure functions so the sweep's unit tests can
+ * exercise create / update / unchanged / bypass-union /
+ * code_quality-retry without a live API.
  * {@link convergeProtectMainRuleset} is the thin I/O orchestration on
  * top.
  */
@@ -22,7 +23,6 @@ import type {
   ExistingRuleset,
   RulesetBody,
   RulesetRule,
-  RulesetSummary,
   RulesetsClient,
   RulesetWriteResult,
 } from "../github/rulesets.js";
@@ -37,12 +37,7 @@ export const CONVERGE_RULESET_NAME = "protect-converge";
 const DEFAULT_BRANCH_SYMBOLIC = "~DEFAULT_BRANCH";
 
 /** How one repo's ruleset convergence settled. */
-export type RulesetOutcome =
-  | "created"
-  | "updated"
-  | "unchanged"
-  /** An org-level ruleset governs the default branch; repo copy deleted/deferred. */
-  | "org-governed";
+export type RulesetOutcome = "created" | "updated" | "unchanged";
 
 /** Full result of converging one repo's `protect-main` ruleset. */
 export interface RulesetConvergeResult {
@@ -53,28 +48,19 @@ export interface RulesetConvergeResult {
   readonly uninstalledApps?: readonly string[];
   /** Set when the `code_quality` rule was dropped after a 422. */
   readonly codeQualitySkipped?: boolean;
-  /** Human-readable notes (e.g. org-governed rationale, deleted repo copy). */
-  readonly reason?: string;
   /**
    * The app_ids of the Apps, in any bypass mode, on the repo's own
    * `protect-main` bypass list as this step leaves it, or under `dryRun` as a
-   * real run would. Absent under `org-governed`, where the repo has no such
-   * ruleset.
+   * real run would.
    */
-  readonly bypassAppIds?: readonly number[];
+  readonly bypassAppIds: readonly number[];
   /** How {@link convergeRulesets} settled the repo's `protect-converge` ruleset. */
   readonly protectConverge?: ProtectConvergeResult;
 }
 
 /** How one repo's `protect-converge` ruleset convergence settled. */
 export interface ProtectConvergeResult {
-  /**
-   * `skipped` when the repo has no `protect-main` of its own to take the
-   * bypass Apps from, because an org-level ruleset governs its default
-   * branch: a `protect-converge` with no App on it would refuse the
-   * converger's own pushes. Any existing copy is then left as it is.
-   */
-  readonly outcome: "created" | "updated" | "unchanged" | "skipped";
+  readonly outcome: RulesetOutcome;
   /** For `updated`: the field names that differed. */
   readonly changedFields?: readonly string[];
 }
@@ -142,28 +128,6 @@ export function unionBypassActors(
     }
   }
   return out;
-}
-
-/**
- * Whether an active org-sourced branch ruleset governs the repo's
- * default branch. "Governs" = an `active`, `source_type: "Organization"`,
- * `target: "branch"` ruleset is present in the repo's inherited ruleset
- * list. The list endpoint already resolves ref-name conditions to the
- * repo (an org ruleset only appears here when its include-minus-exclude
- * conditions cover this repo), so an inherited org **branch** ruleset's
- * presence is itself the "covers the default branch" signal — but the
- * list is NOT filtered by target type, so an org-level `tag` or `push`
- * ruleset also appears here and must be excluded explicitly, or it would
- * be misclassified as governing and cause the converger to delete the
- * repo-level `protect-main` branch ruleset. `enforcement` is required to
- * be exactly `"active"` (not merely absent) since the live list summary
- * always carries the field — an `undefined` fallback would over-match a
- * response shape that doesn't occur in practice.
- */
-export function orgRulesetGoverns(rulesets: readonly RulesetSummary[]): boolean {
-  return rulesets.some(
-    (r) => r.source_type === "Organization" && r.target === "branch" && r.enforcement === "active",
-  );
 }
 
 /** The `required_status_checks` context set of a ruleset body, or empty. */
@@ -463,12 +427,11 @@ function hasCodeQuality(rules: readonly RulesetRule[]): boolean {
  * Converge one repo's `protect-main` ruleset.
  *
  * Flow:
- * 1. List rulesets. If an active org ruleset governs the default branch,
- *    delete the repo-level `protect-main` copy (if any) and defer.
- * 2. Otherwise build the desired body (default-branch-resolved + App
- *    bypass union), read any existing repo `protect-main`, semantic-
- *    compare, and create / update / report-unchanged.
- * 3. A `code_quality`-attributable 422 on the write is retried once with
+ * 1. Build the desired body (default-branch-resolved + App bypass union),
+ *    read any existing repo-level `protect-main`, semantic-compare, and
+ *    create / update / report-unchanged. An org-level ruleset of the same
+ *    name is never taken for the repo's own copy.
+ * 2. A `code_quality`-attributable 422 on the write is retried once with
  *    that rule dropped, then reported as `codeQualitySkipped`.
  *
  * @param client the rulesets client (already authenticated).
@@ -489,26 +452,10 @@ export async function convergeProtectMainRuleset(
 ): Promise<RulesetConvergeResult> {
   const uninstalledApps = appBypass.filter((a) => a.appId === undefined).map((a) => a.slug);
 
-  const rulesets = await client.listRulesets(owner, repo);
-  const existingRepoCopy = rulesets.find(
+  const existingRepoCopy = (await client.listRulesets(owner, repo)).find(
     (r) => r.name === RULESET_NAME && r.source_type !== "Organization",
   );
 
-  // 1. Org ruleset governs → delete repo copy (if any) and defer.
-  if (orgRulesetGoverns(rulesets)) {
-    if (existingRepoCopy && !dryRun) {
-      await client.deleteRuleset(owner, repo, existingRepoCopy.id);
-    }
-    return {
-      outcome: "org-governed",
-      ...(uninstalledApps.length > 0 ? { uninstalledApps } : {}),
-      reason: existingRepoCopy
-        ? "org-level ruleset governs the default branch; deleted the repo-level protect-main copy and deferred"
-        : "org-level ruleset governs the default branch; no repo-level copy to delete, deferred",
-    };
-  }
-
-  // 2. No org ruleset → converge the repo-level copy.
   const desired = buildDesiredRuleset(appBypass);
 
   if (!existingRepoCopy) {
@@ -695,8 +642,7 @@ function assertWritten(result: RulesetWriteResult, owner: string, repo: string):
  * Converge one repo's rulesets: `protect-main` by
  * {@link convergeProtectMainRuleset}, then `protect-converge` by
  * {@link convergeProtectConvergeRuleset} from the bypass Apps that step left
- * on `protect-main`. `protect-converge` is `skipped` when `protect-main` is
- * `org-governed`.
+ * on `protect-main`.
  */
 export async function convergeRulesets(
   client: RulesetsClient,
@@ -714,18 +660,20 @@ export async function convergeRulesets(
     appBypass,
     dryRun,
   );
-  const protectConverge: ProtectConvergeResult =
-    main.bypassAppIds === undefined
-      ? { outcome: "skipped" }
-      : await convergeProtectConvergeRuleset(client, owner, repo, main.bypassAppIds, dryRun);
+  const protectConverge = await convergeProtectConvergeRuleset(
+    client,
+    owner,
+    repo,
+    main.bypassAppIds,
+    dryRun,
+  );
   return { ...main, protectConverge };
 }
 
 /**
  * The app_ids of the Apps the repo's own `protect-main` ruleset lists as
  * bypass actors, in any bypass mode. Empty when the repo has no such ruleset,
- * as before the ruleset step first creates it or once an org ruleset governs
- * the default branch.
+ * as before the ruleset step first creates it.
  */
 export async function readProtectMainBypassAppIds(
   client: RulesetsClient,

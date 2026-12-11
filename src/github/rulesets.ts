@@ -13,7 +13,6 @@
  * - `GET  /repos/{o}/{r}/rulesets/{id}` — read one ruleset's full body.
  * - `POST /repos/{o}/{r}/rulesets` — create a ruleset.
  * - `PUT  /repos/{o}/{r}/rulesets/{id}` — replace a ruleset's body.
- * - `DELETE /repos/{o}/{r}/rulesets/{id}` — delete a ruleset.
  * - `GET  /orgs/{org}/installations` — resolve App slug → app_id for the
  *   bypass-actor entries, and each installation's granted permissions
  *   for the PR-automation App preflight (paginated).
@@ -35,10 +34,6 @@ export interface RulesetSummary {
   readonly name: string;
   /** `"Repository"` or `"Organization"`. */
   readonly source_type?: string;
-  /** The active/evaluate/disabled enforcement level. */
-  readonly enforcement?: string;
-  /** `"branch"`, `"tag"`, or `"push"` — which ref-kind the ruleset targets. */
-  readonly target?: string;
 }
 
 /** A ref-name condition (include / exclude glob-or-symbolic lists). */
@@ -121,9 +116,8 @@ export class RulesetsClient {
 
   /**
    * List a repo's rulesets, following pagination. `includes_parents=true`
-   * so an org-inherited ruleset (`source_type: "Organization"`) is
-   * returned too — that is how the caller detects an org ruleset that
-   * governs the repo's default branch.
+   * returns an org-inherited ruleset (`source_type: "Organization"`) too,
+   * so a caller looking for the repo's own copy filters on `source_type`.
    */
   async listRulesets(owner: string, repo: string): Promise<RulesetSummary[]> {
     const perPage = 100;
@@ -182,22 +176,6 @@ export class RulesetsClient {
       body: JSON.stringify(body),
     });
     return this.writeResult(res, owner, repo, "update");
-  }
-
-  /** `DELETE /repos/{o}/{r}/rulesets/{id}` — delete a ruleset. */
-  async deleteRuleset(owner: string, repo: string, id: number): Promise<void> {
-    const url = `${this.apiBase}/repos/${owner}/${repo}/rulesets/${id}`;
-    const res = await this.doFetch(url, { method: "DELETE", headers: this.headers() });
-    // 204 (deleted) and 404 (already gone) are both success — the repo
-    // ends up without that ruleset either way.
-    if (res.status === 204 || res.status === 404) {
-      return;
-    }
-    if (!res.ok) {
-      throw new Error(
-        `Failed to delete ruleset ${id} for ${owner}/${repo}: ${res.status} ${res.statusText}`,
-      );
-    }
   }
 
   /**

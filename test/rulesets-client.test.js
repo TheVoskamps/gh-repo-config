@@ -78,13 +78,6 @@ test("createRuleset throws on a 422 not attributable to code_quality", async () 
   await assert.rejects(() => c.createRuleset("O", "r", { rules: [] }), /422/);
 });
 
-test("deleteRuleset treats a 404 (already gone) as success", async () => {
-  const { client: c } = client((url, method) => {
-    if (method === "DELETE") return jsonResp(404, {}, false);
-  });
-  await assert.doesNotReject(() => c.deleteRuleset("O", "r", 7));
-});
-
 test("listRulesets requests includes_parents so an inherited org ruleset is visible", async () => {
   const { client: c, calls } = client((url) => {
     if (url.includes("/rulesets")) return jsonResp(200, []);

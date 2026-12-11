@@ -5,7 +5,6 @@ import {
   readProtectMainBypassAppIds,
   buildDesiredRuleset,
   unionBypassActors,
-  orgRulesetGoverns,
   rulesetSemanticDiff,
   RULESET_NAME,
   DEFAULT_PR_AUTOMATION_IDENTITY,
@@ -86,101 +85,6 @@ test("unionBypassActors preserves an existing operator team bypass and adds the 
 test("unionBypassActors is idempotent when the desired actor already exists", () => {
   const union = unionBypassActors([ADMIN], [ADMIN]);
   assert.equal(union.length, 1);
-});
-
-// ---------------------------------------------------------------------
-// orgRulesetGoverns (pure)
-// ---------------------------------------------------------------------
-
-test("orgRulesetGoverns: an active Organization-sourced branch ruleset governs", () => {
-  assert.equal(
-    orgRulesetGoverns([
-      {
-        id: 1,
-        name: "org-wide",
-        source_type: "Organization",
-        target: "branch",
-        enforcement: "active",
-      },
-    ]),
-    true,
-  );
-});
-
-test("orgRulesetGoverns: a repo-sourced ruleset does not count", () => {
-  assert.equal(
-    orgRulesetGoverns([
-      {
-        id: 1,
-        name: "protect-main",
-        source_type: "Repository",
-        target: "branch",
-        enforcement: "active",
-      },
-    ]),
-    false,
-  );
-});
-
-test("orgRulesetGoverns: a disabled org ruleset does not govern", () => {
-  assert.equal(
-    orgRulesetGoverns([
-      {
-        id: 1,
-        name: "org-wide",
-        source_type: "Organization",
-        target: "branch",
-        enforcement: "disabled",
-      },
-    ]),
-    false,
-  );
-});
-
-test("orgRulesetGoverns: an org ruleset with no enforcement field does not govern (no over-match fallback)", () => {
-  assert.equal(
-    orgRulesetGoverns([{ id: 1, name: "org-wide", source_type: "Organization", target: "branch" }]),
-    false,
-  );
-});
-
-test("orgRulesetGoverns: an active org TAG ruleset does not govern the default branch", () => {
-  assert.equal(
-    orgRulesetGoverns([
-      {
-        id: 1,
-        name: "org-tags",
-        source_type: "Organization",
-        target: "tag",
-        enforcement: "active",
-      },
-    ]),
-    false,
-  );
-});
-
-test("orgRulesetGoverns: an active org PUSH ruleset does not govern the default branch", () => {
-  assert.equal(
-    orgRulesetGoverns([
-      {
-        id: 1,
-        name: "org-push",
-        source_type: "Organization",
-        target: "push",
-        enforcement: "active",
-      },
-    ]),
-    false,
-  );
-});
-
-test("orgRulesetGoverns: a ruleset with no target field does not govern (defensive — live summaries always carry target)", () => {
-  assert.equal(
-    orgRulesetGoverns([
-      { id: 1, name: "org-wide", source_type: "Organization", enforcement: "active" },
-    ]),
-    false,
-  );
 });
 
 // ---------------------------------------------------------------------
@@ -634,65 +538,6 @@ test("converge: existing repo copy that differs -> updated with the changed fiel
   assert.ok(keys.includes("Integration:3835765"));
 });
 
-test("converge: an org branch ruleset governs -> repo copy deleted and deferred (org-governed)", async () => {
-  const { client, calls } = fakeClient({
-    listRulesets: async () => [
-      {
-        id: 9,
-        name: "org-wide",
-        source_type: "Organization",
-        target: "branch",
-        enforcement: "active",
-      },
-      { id: 7, name: RULESET_NAME, source_type: "Repository", target: "branch" },
-    ],
-  });
-  const result = await convergeProtectMainRuleset(client, "O", "r", "main", APPS, false);
-  assert.equal(result.outcome, "org-governed");
-  assert.deepEqual(
-    calls.map((c) => c.op),
-    ["delete"],
-  );
-  assert.equal(calls[0].id, 7);
-});
-
-test("converge: org governs and there is no repo copy -> deferred, nothing deleted", async () => {
-  const { client, calls } = fakeClient({
-    listRulesets: async () => [
-      {
-        id: 9,
-        name: "org-wide",
-        source_type: "Organization",
-        target: "branch",
-        enforcement: "active",
-      },
-    ],
-  });
-  const result = await convergeProtectMainRuleset(client, "O", "r", "main", APPS, false);
-  assert.equal(result.outcome, "org-governed");
-  assert.equal(calls.length, 0);
-});
-
-test("converge: an org TAG ruleset present does NOT defer — repo-level branch ruleset still converges", async () => {
-  const { client, calls } = fakeClient({
-    listRulesets: async () => [
-      {
-        id: 9,
-        name: "org-tags",
-        source_type: "Organization",
-        target: "tag",
-        enforcement: "active",
-      },
-    ],
-  });
-  const result = await convergeProtectMainRuleset(client, "O", "r", "main", APPS, false);
-  assert.equal(result.outcome, "created");
-  assert.deepEqual(
-    calls.map((c) => c.op),
-    ["create"],
-  );
-});
-
 test("converge: an uninstalled App is omitted from bypass and reported, never a failure", async () => {
   const { client } = fakeClient();
   const apps = [CONVERGER, { slug: AUTOMERGE_SLUG, appId: undefined }];
@@ -933,26 +778,60 @@ test("convergeRulesets under dryRun decides protect-converge from the protect-ma
   assert.equal(calls.length, 0);
 });
 
-test("convergeRulesets skips protect-converge when an org ruleset governs the default branch", async () => {
-  const { client, calls } = fakeClient({
-    listRulesets: async () => [
-      {
-        id: 9,
-        name: "org-wide",
-        source_type: "Organization",
-        target: "branch",
-        enforcement: "active",
+test("convergeRulesets converges both rulesets under an active org branch ruleset exactly as without one, deleting nothing", async () => {
+  // Org rulesets on the default branch, one of each converged name among
+  // them: GitHub enforces them alongside the repo's own, so none stands in
+  // for protect-main or protect-converge, and none is taken for the repo copy.
+  const orgRulesets = [
+    {
+      id: 9,
+      name: "org-wide",
+      source_type: "Organization",
+      target: "branch",
+      enforcement: "active",
+    },
+    {
+      id: 10,
+      name: RULESET_NAME,
+      source_type: "Organization",
+      target: "branch",
+      enforcement: "active",
+    },
+    {
+      id: 11,
+      name: CONVERGE_RULESET_NAME,
+      source_type: "Organization",
+      target: "branch",
+      enforcement: "active",
+    },
+  ];
+  const desired = buildDesiredRuleset(APPS);
+  const scenarios = [
+    { repoRulesets: [], getRuleset: undefined },
+    {
+      repoRulesets: [{ id: 7, name: RULESET_NAME, source_type: "Repository" }],
+      getRuleset: async (o, r, id) => {
+        assert.equal(id, 7);
+        return { id, source_type: "Repository", ...desired, bypass_actors: [ADMIN] };
       },
-      { id: 8, name: CONVERGE_RULESET_NAME, source_type: "Repository", target: "branch" },
-    ],
-  });
-  const result = await convergeRulesets(client, "O", "r", "main", APPS, false);
-  assert.equal(result.outcome, "org-governed");
-  assert.deepEqual(result.protectConverge, { outcome: "skipped" });
-  assert.deepEqual(
-    calls.map((c) => c.op),
-    [],
-  );
+    },
+  ];
+  for (const { repoRulesets, getRuleset } of scenarios) {
+    const run = async (listed) => {
+      const { client, calls } = fakeClient({
+        listRulesets: async () => listed,
+        ...(getRuleset !== undefined ? { getRuleset } : {}),
+      });
+      const result = await convergeRulesets(client, "O", "r", "main", APPS, false);
+      return { result, calls };
+    };
+    const plain = await run(repoRulesets);
+    const withOrg = await run([...orgRulesets, ...repoRulesets]);
+    assert.deepEqual(withOrg, plain);
+    assert.ok(!withOrg.calls.some((c) => c.op === "delete"));
+    assert.equal(withOrg.result.outcome, repoRulesets.length === 0 ? "created" : "updated");
+    assert.deepEqual(withOrg.result.protectConverge, { outcome: "created" });
+  }
 });
 
 test("convergeProtectConvergeRuleset leaves a converged copy alone and replaces any other actor or rule drift", async () => {

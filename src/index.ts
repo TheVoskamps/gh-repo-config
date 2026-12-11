@@ -218,7 +218,6 @@ export {
   buildDesiredRuleset,
   buildDesiredConvergeRuleset,
   unionBypassActors,
-  orgRulesetGoverns,
   rulesetSemanticDiff,
   convergeRulesetSemanticDiff,
   RULESET_NAME,
