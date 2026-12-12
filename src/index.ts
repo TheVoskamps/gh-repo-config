@@ -16,11 +16,12 @@
  * completes the protection convergence: the CodeQL payload set
  * (`src/converge/files.ts`, rendered through the #14 pipeline), the
  * server-side CodeQL default-setup off (`src/converge/default-setup.ts`,
- * `src/github/code-scanning.ts`), and the `protect-main` ruleset
- * (`src/converge/ruleset.ts`, `src/github/rulesets.ts`) — the latter two
- * pure API mutations, with the ruleset asserted only after the repo's
- * file convergence has reached the default branch (the ordering gate
- * in `src/sweep.ts`).
+ * `src/github/code-scanning.ts`), and the `protect-main` and
+ * `protect-converge` rulesets (`src/converge/ruleset.ts`,
+ * `src/github/rulesets.ts`) — the latter two pure API mutations, with
+ * `protect-converge` asserted before the repo's file convergence and
+ * `protect-main` only after that file convergence has reached the default
+ * branch (the ordering gate in `src/sweep.ts`).
  */
 export { CURRENT_VERSION, PACKAGE_NAME } from "./version.js";
 
@@ -91,6 +92,7 @@ export {
   type SweepGhasResult,
   type SweepDefaultSetupResult,
   type SweepRulesetResult,
+  type SweepProtectConvergeResult,
   type SweepOptions,
 } from "./sweep.js";
 
@@ -101,7 +103,8 @@ export {
   type ContentsClientOptions,
   type TreeFile,
   type ExistingEntry,
-  type CommitInfo,
+  type BranchCommit,
+  type CommitAuthor,
   type PullRequestResult,
   type OpenPullRequestRef,
 } from "./github/contents.js";
@@ -148,7 +151,14 @@ export { readOrgCommunityFiles, COMMUNITY_SOURCE_REPO } from "./converge/communi
 
 export { ASSETS_DIR, readAssetText } from "./converge/assets.js";
 
-export { convergeRepoFiles, CONVERGE_BRANCH, type ConvergeResult } from "./converge/writer.js";
+export {
+  convergeRepoFiles,
+  CONVERGE_BRANCH,
+  type ConvergeOptions,
+  type ConvergeResult,
+} from "./converge/writer.js";
+
+export { reconcilePins, type TagCommitReader } from "./converge/pin-reconcile.js";
 
 export {
   RepoSettingsClient,
@@ -203,14 +213,20 @@ export {
 
 export {
   convergeProtectMainRuleset,
+  convergeProtectConvergeRuleset,
+  convergeProtectConverge,
+  readProtectMainBypassAppIds,
   buildDesiredRuleset,
+  buildDesiredConvergeRuleset,
   unionBypassActors,
-  orgRulesetGoverns,
   rulesetSemanticDiff,
+  convergeRulesetSemanticDiff,
   RULESET_NAME,
+  CONVERGE_RULESET_NAME,
   type AppBypass,
   type RulesetOutcome,
   type RulesetConvergeResult,
+  type ProtectConvergeResult,
   type RulesetSemanticDiffResult,
 } from "./converge/ruleset.js";
 

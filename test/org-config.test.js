@@ -748,6 +748,10 @@ function fakeApi() {
     }
     if (url.endsWith(`/repos/${ORG}/${REPO}`)) return ok({ default_branch: "main" });
     if (url.includes("/git/ref/heads/main")) return ok({ object: { sha: "basecommit" } });
+    // No converge branch is left from an earlier sweep.
+    if (url.includes("/git/ref/heads/gh-repo-config/converge")) {
+      return { ok: false, status: 404, statusText: "Not Found", json: async () => ({}) };
+    }
     if (url.includes("/git/trees/basecommit")) return ok({ tree: [], truncated: false });
     if (url.includes("/git/blobs") && method === "POST") {
       const sha = `blob-${blobContents.length}`;
@@ -800,9 +804,11 @@ const BASE_ENV = {
   GH_REPO_CONFIG_APP_SLUG: "test-converger",
 };
 
-function bypassAppIds(rulesetBody) {
-  return rulesetBody.bypass_actors
-    .filter((a) => a.actor_type === "Integration")
+/** The App bypass actors of the ruleset the sweep created under `name`. */
+function bypassAppIds(api, name) {
+  return api.rulesetBodies
+    .find((body) => body.name === name)
+    .bypass_actors.filter((a) => a.actor_type === "Integration")
     .map((a) => a.actor_id)
     .sort();
 }
@@ -816,7 +822,17 @@ test("no config file and no sweeper repo: the sweep behaves exactly as before", 
   assert.equal(report.sweeperUpdatePolicy, DEFAULT_SWEEPER_UPDATE_POLICY);
   // The default identity's App is the bypass actor, and the rendered
   // payload carries the baked defaults.
-  assert.deepEqual(bypassAppIds(api.rulesetBodies[0]), [3835765, 4319606]);
+  assert.deepEqual(bypassAppIds(api, "protect-main"), [3835765, 4319606]);
+  // protect-converge is converged before the converger writes its branch.
+  assert.deepEqual(
+    api.rulesetBodies.map((body) => body.name),
+    ["protect-converge", "protect-main"],
+  );
+  assert.deepEqual(bypassAppIds(api, "protect-converge"), [3835765, 4319606]);
+  assert.ok(
+    api.calls.findIndex((c) => c.url.includes("/rulesets") && c.method === "POST") <
+      api.calls.findIndex((c) => c.url.includes("/git/refs")),
+  );
   assert.match(api.written(".github/dependabot.yml"), /codeql-action/);
   assert.match(api.written(".github/workflows/auto-rebase-prs.yml"), /AUTOMERGE_APP_CLIENT_ID/);
   assert.equal(
@@ -922,7 +938,7 @@ test("a populated config file reaches every consumer", async () => {
 
   // ...and the same identity's App is the protect-main bypass actor,
   // instead of the default identity's App the org has not installed.
-  assert.deepEqual(bypassAppIds(api.rulesetBodies[0]), [4319606, 5550001]);
+  assert.deepEqual(bypassAppIds(api, "protect-main"), [4319606, 5550001]);
 });
 
 test("the PR-automation preflight checks the configured identity's App, not the default's", async () => {

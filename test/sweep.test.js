@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   runSweep,
   runSweepFromEnv,
+  CONVERGE_BRANCH,
   convergeGhasSettings,
   convergeDefaultSetup,
   CODE_SECURITY_ENABLE_RETRY_DELAYS_MS,
@@ -284,6 +285,74 @@ test("a file-converge failure marks the repo failed even when convergeGhas succe
   assert.equal(report.ghasResults[0].repo, "fixture-opt-in");
 });
 
+test("protect-converge converges before file convergence on every due repo, and file convergence learns whether it is in place", async () => {
+  const client = fakeClient({
+    defaultMode: "opt-out",
+    repos: [
+      { repo: "fixture-guarded", mode: "opt-in", version: "0.1.0" },
+      { repo: "fixture-unguarded", mode: "opt-in", version: "0.1.0" },
+    ],
+  });
+  const order = [];
+  const logs = [];
+  const report = await runSweep(client, "TheVoskamps", V, {
+    log: (m) => logs.push(m),
+    convergeProtectConverge: (repo) => {
+      order.push(`protect-converge ${repo}`);
+      if (repo === "fixture-unguarded") throw new Error("boom-ruleset");
+      return { outcome: "created" };
+    },
+    converge: (repo, protectConvergeInPlace) => {
+      order.push(`converge ${repo} ${protectConvergeInPlace}`);
+      return { changed: [".github/dependabot.yml"], noop: false };
+    },
+    // The protect-main step defers both repos, whose PRs never merge.
+    convergeRuleset: () => {
+      throw new Error("protect-main must wait for the PR to merge");
+    },
+  });
+
+  assert.deepEqual(order, [
+    "protect-converge fixture-guarded",
+    "converge fixture-guarded true",
+    "protect-converge fixture-unguarded",
+    "converge fixture-unguarded false",
+  ]);
+  assert.deepEqual(report.protectConvergeResults, [
+    { repo: "fixture-guarded", result: { outcome: "created" } },
+  ]);
+  assert.ok(logs.includes("  fixture-guarded: protect-converge ruleset: created"));
+  // While its converger PR is open, a repo still gets protect-converge.
+  assert.deepEqual(report.rulesetDeferred, ["fixture-guarded"]);
+  assert.ok(logs.some((l) => l.startsWith("  fixture-guarded: protect-main ruleset deferred — ")));
+  // A failed protect-converge fails the repo, and its file result still surfaces.
+  assert.deepEqual(report.failed, ["fixture-unguarded"]);
+  const failed = report.results.find((r) => r.repo === "fixture-unguarded");
+  assert.match(failed.reason, /protect-converge ruleset convergence failed: boom-ruleset/);
+  assert.deepEqual(
+    report.convergeResults.map((c) => c.repo),
+    ["fixture-guarded", "fixture-unguarded"],
+  );
+  assert.deepEqual(report.stamped, []);
+});
+
+test("without a protect-converge step, file convergence is told it is not in place", async () => {
+  const client = fakeClient({
+    defaultMode: "opt-out",
+    repos: [{ repo: "fixture-opt-in", mode: "opt-in", version: "0.1.0" }],
+  });
+  const seen = [];
+  const report = await runSweep(client, "TheVoskamps", V, {
+    log: () => {},
+    converge: (repo, protectConvergeInPlace) => {
+      seen.push(protectConvergeInPlace);
+    },
+  });
+  assert.deepEqual(seen, [false]);
+  assert.deepEqual(report.protectConvergeResults, []);
+  assert.deepEqual(report.stamped, ["fixture-opt-in"]);
+});
+
 test("a declared default of opt-in converges the unset repo", async () => {
   const client = fakeClient({
     defaultMode: "opt-in",
@@ -559,8 +628,9 @@ test("runSweepFromEnv drives runSweep against the real CURRENT_VERSION", async (
         }),
       };
     }
-    // protect-main ruleset convergence (issue #16): no existing ruleset,
-    // no org ruleset governs, so the converger creates it.
+    // Ruleset convergence: no existing ruleset, so the converger creates
+    // protect-converge before file convergence and protect-main after the
+    // merge pass.
     if (url.includes("/rulesets") && method === "GET" && !url.match(/\/rulesets\/\d+/)) {
       return { ok: true, status: 200, statusText: "OK", json: async () => [] };
     }
@@ -627,6 +697,10 @@ test("runSweepFromEnv drives runSweep against the real CURRENT_VERSION", async (
         statusText: "OK",
         json: async () => ({ object: { sha: "basecommit" } }),
       };
+    }
+    // No converge branch is left from an earlier sweep.
+    if (url.includes("/git/ref/heads/gh-repo-config/converge")) {
+      return { ok: false, status: 404, statusText: "Not Found", json: async () => ({}) };
     }
     if (url.includes("/git/trees/basecommit")) {
       return {
@@ -736,6 +810,9 @@ test("runSweepFromEnv drives runSweep against the real CURRENT_VERSION", async (
     assert.equal(report.rulesetResults[0].repo, "fixture-behind");
     assert.equal(report.rulesetResults[0].result.outcome, "created");
     assert.equal(report.rulesetResults[0].result.uninstalledApps, undefined);
+    assert.deepEqual(report.protectConvergeResults, [
+      { repo: "fixture-behind", result: { outcome: "created" } },
+    ]);
 
     // Finding: runSweepFromEnv's converge callback must not discard the
     // ConvergeResult — the real convergeRepoFiles() write path opened a
@@ -1132,6 +1209,59 @@ test("dryRun is passed through to evaluateAndMerge so the merge pass never issue
   assert.deepEqual(dryRunFlags, [true]);
   assert.equal(report.merged.length, 1);
   assert.deepEqual(report.stamped, []); // dryRun symmetry with stamping
+});
+
+test("a converger PR keeping a commit no protect-main bypass App authored is awaiting-human and never merged, even listed ready", async () => {
+  for (const unreviewedCommits of [["c9"], undefined]) {
+    const client = fakeClient({
+      defaultMode: "opt-out",
+      repos: [{ repo: "fixture-a", mode: "opt-in", version: "0.1.0" }],
+    });
+    const openPr = {
+      number: 3,
+      headSha: "sha3",
+      headRef: CONVERGE_BRANCH,
+      baseRef: "main",
+      draft: false,
+    };
+    const evaluated = [];
+    const mergeClient = {
+      listOwnOpenPullRequests: async () => [openPr],
+      evaluateAndMerge: async (org, repo, pr) => {
+        evaluated.push(pr.number);
+        return { pr, outcome: "merged", checks: [], reason: "all required checks green, merged" };
+      },
+    };
+
+    const report = await runSweep(client, "TheVoskamps", V, {
+      log: () => {},
+      mergeClient,
+      appSlug: "test-converger",
+      converge: () => ({
+        noop: false,
+        changed: [".github/workflows/ci.yml"],
+        pullRequest: {
+          number: 3,
+          url: "u",
+          headSha: "sha3",
+          updated: false,
+          unchanged: true,
+          draft: unreviewedCommits !== undefined,
+        },
+        ...(unreviewedCommits !== undefined ? { unreviewedCommits } : {}),
+      }),
+    });
+
+    if (unreviewedCommits === undefined) {
+      assert.deepEqual(evaluated, [3]);
+      assert.equal(report.merged.length, 1);
+    } else {
+      assert.deepEqual(evaluated, []);
+      assert.deepEqual(report.merged, []);
+      assert.equal(report.awaitingChecks[0].outcome, "awaiting-human");
+      assert.match(report.awaitingChecks[0].reason, /c9/);
+    }
+  }
 });
 
 // Stale `/language:*` configuration deletion after the merge pass. Each

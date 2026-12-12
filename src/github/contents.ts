@@ -17,13 +17,17 @@
  *
  * REST surface used:
  * - Repo metadata (default branch): `GET /repos/{o}/{r}`.
- * - Branch head SHA: `GET /repos/{o}/{r}/git/ref/heads/{branch}`.
+ * - Branch head SHA, or a 404 for an absent branch:
+ *   `GET /repos/{o}/{r}/git/ref/heads/{branch}`.
  * - Recursive tree read (existing path → blob or gitlink sha + mode):
  *   `GET /repos/{o}/{r}/git/trees/{sha}?recursive=1`.
  * - Blob content read (compare existing vs desired):
  *   `GET /repos/{o}/{r}/git/blobs/{sha}`.
- * - Commit read (tree + parents of the work branch's head):
- *   `GET /repos/{o}/{r}/git/commits/{sha}`.
+ * - The work branch's commits the default branch lacks (tree, parents,
+ *   message, author): `GET /repos/{o}/{r}/compare/{base}...{head}`.
+ * - The commit an action's release tag names, or a 404 for an absent tag:
+ *   `GET /repos/{o}/{r}/git/ref/tags/{tag}`, then
+ *   `GET /repos/{o}/{r}/git/tags/{sha}` per annotated tag it points through.
  * - Create blob / tree / commit:
  *   `POST /repos/{o}/{r}/git/blobs|trees|commits`.
  * - Create / update the work-branch ref:
@@ -83,6 +87,11 @@ interface RawRef {
   readonly object: { readonly sha: string };
 }
 
+/** A tag ref, or an annotated tag object, and the object it points at. */
+interface RawTagTarget {
+  readonly object: { readonly sha: string; readonly type: string };
+}
+
 interface RawTreeEntry {
   readonly path: string;
   readonly mode: string;
@@ -104,15 +113,43 @@ interface RawCreated {
   readonly sha: string;
 }
 
-interface RawCommit {
-  readonly tree: { readonly sha: string };
+/** A commit's git author, as a commit records it. */
+export interface CommitAuthor {
+  readonly name: string;
+  readonly email: string;
+  /** ISO 8601 timestamp. */
+  readonly date: string;
+}
+
+interface RawComparedCommit {
+  readonly sha: string;
+  readonly commit: {
+    readonly message: string;
+    readonly tree: { readonly sha: string };
+    readonly author: CommitAuthor;
+  };
+  /** The GitHub account the author's email belongs to, `null` when none. */
+  readonly author: { readonly login: string } | null;
   readonly parents: readonly { readonly sha: string }[];
 }
 
-/** A commit's tree and parents, as the write path compares them. */
-export interface CommitInfo {
+interface RawComparison {
+  readonly total_commits: number;
+  readonly commits: readonly RawComparedCommit[];
+}
+
+/** One commit on a branch, as the write path classifies and replays it. */
+export interface BranchCommit {
+  readonly sha: string;
   readonly treeSha: string;
   readonly parentShas: readonly string[];
+  readonly message: string;
+  readonly author: CommitAuthor;
+  /**
+   * The login of the GitHub account GitHub attributes the commit's author
+   * to, or `undefined` when it attributes it to none.
+   */
+  readonly authorLogin: string | undefined;
 }
 
 interface RawContentsFile {
@@ -136,6 +173,24 @@ interface RawGraphQlResponse {
   readonly errors?: readonly { readonly message: string }[];
 }
 
+/** A GraphQL actor, such as a PR's author or the actor of a timeline event. */
+interface RawGraphQlActor {
+  readonly __typename: string;
+  readonly login: string;
+}
+
+/** The response to {@link ContentsClient.findDraftPlacer}'s query. */
+interface RawDraftPlacerResponse extends RawGraphQlResponse {
+  readonly data?: {
+    readonly node: {
+      readonly author: RawGraphQlActor | null;
+      readonly timelineItems: {
+        readonly nodes: readonly { readonly actor: RawGraphQlActor | null }[];
+      };
+    } | null;
+  };
+}
+
 /** Config for {@link ContentsClient}. */
 export interface ContentsClientOptions {
   /** A bearer token with `contents: write` + `pull_requests: write`. */
@@ -151,19 +206,22 @@ export interface PullRequestResult {
   readonly number: number;
   readonly url: string;
   /**
-   * The commit holding this tick's files at the head of the PR's branch.
-   * The merge pass merges the PR at no other head, since the repo is
-   * stamped on that merge and another head can hold an earlier config's
-   * files.
+   * The head of the PR's branch as this tick left it: the converger commit
+   * holding this tick's files, or the last of the commits other authors
+   * added on top of it. The merge pass merges the PR at no other head,
+   * since the repo is stamped on that merge and another head can hold an
+   * earlier config's files.
    */
   readonly headSha: string;
   /** `true` when an existing open PR's branch was updated in place. */
   readonly updated: boolean;
   /**
    * `true` when an existing open PR's branch already held this tick's
-   * commit content — same tree, parented on the current default-branch
-   * head — so no commit was created and the ref was left alone. Pushing
-   * an identical commit would restart the PR's checks for nothing.
+   * converger commit — same tree, parented on the current default-branch
+   * head, with nothing but other authors' commits after it, none changing a
+   * file that converger commit writes — so no commit was created and the
+   * ref was left alone. Pushing an identical commit would restart the PR's
+   * checks for nothing.
    */
   readonly unchanged: boolean;
   /**
@@ -229,17 +287,67 @@ export class ContentsClient {
     return body.default_branch;
   }
 
-  /** Read a branch's head commit SHA. */
+  /**
+   * Read a branch's head commit SHA.
+   *
+   * @throws when the branch does not exist.
+   */
   async getBranchHeadSha(owner: string, repo: string, branch: string): Promise<string> {
+    const sha = await this.findBranchHeadSha(owner, repo, branch);
+    if (sha === undefined) {
+      throw new Error(`Failed to read ref heads/${branch} for ${owner}/${repo}: 404 Not Found`);
+    }
+    return sha;
+  }
+
+  /** Read a branch's head commit SHA, or `undefined` when the branch does not exist. */
+  async findBranchHeadSha(
+    owner: string,
+    repo: string,
+    branch: string,
+  ): Promise<string | undefined> {
     const res = await this.doFetch(
       `${this.apiBase}/repos/${owner}/${repo}/git/ref/heads/${branch}`,
       { headers: this.headers() },
     );
+    if (res.status === 404) {
+      return undefined;
+    }
     const body = await this.json<RawRef>(
       res,
       `Failed to read ref heads/${branch} for ${owner}/${repo}`,
     );
     return body.object.sha;
+  }
+
+  /**
+   * Read the commit a tag names, following an annotated tag through to its
+   * target, or `undefined` when the repo has no such tag or the token cannot
+   * see the repo, or the tag names no commit.
+   */
+  async findTagCommitSha(owner: string, repo: string, tag: string): Promise<string | undefined> {
+    const res = await this.doFetch(`${this.apiBase}/repos/${owner}/${repo}/git/ref/tags/${tag}`, {
+      headers: this.headers(),
+    });
+    if (res.status === 404) {
+      return undefined;
+    }
+    let target = (
+      await this.json<RawTagTarget>(res, `Failed to read ref tags/${tag} for ${owner}/${repo}`)
+    ).object;
+    while (target.type === "tag") {
+      const tagRes = await this.doFetch(
+        `${this.apiBase}/repos/${owner}/${repo}/git/tags/${target.sha}`,
+        { headers: this.headers() },
+      );
+      target = (
+        await this.json<RawTagTarget>(
+          tagRes,
+          `Failed to read tag object ${target.sha} for ${owner}/${repo}`,
+        )
+      ).object;
+    }
+    return target.type === "commit" ? target.sha : undefined;
   }
 
   /**
@@ -345,16 +453,17 @@ export class ContentsClient {
   }
 
   /**
-   * Create a tree rooted at `baseTreeSha` with the given file entries
-   * overlaid. Each entry's `mode` is recorded on its tree entry (this is
-   * how scripts get `100755`, which the contents API cannot do).
-   * Returns the new tree SHA.
+   * Create a tree rooted at `baseTreeSha` with the given entries overlaid.
+   * Each entry's `mode` is recorded on its tree entry (this is how scripts
+   * get `100755`, which the contents API cannot do). An entry whose `sha`
+   * is `null` removes its path, and one with {@link GITLINK_MODE} pins a
+   * submodule. Returns the new tree SHA.
    */
   async createTree(
     owner: string,
     repo: string,
     baseTreeSha: string,
-    entries: readonly { path: string; mode: string; sha: string }[],
+    entries: readonly { path: string; mode: string; sha: string | null }[],
   ): Promise<string> {
     const res = await this.doFetch(`${this.apiBase}/repos/${owner}/${repo}/git/trees`, {
       method: "POST",
@@ -364,7 +473,7 @@ export class ContentsClient {
         tree: entries.map((e) => ({
           path: e.path,
           mode: e.mode,
-          type: "blob",
+          type: e.mode === GITLINK_MODE ? "commit" : "blob",
           sha: e.sha,
         })),
       }),
@@ -374,31 +483,109 @@ export class ContentsClient {
   }
 
   /**
-   * Read a commit's tree SHA and parent SHAs. The write path compares
-   * them against the commit it is about to create, since a commit with
-   * the same tree and parents carries nothing the existing one does not.
+   * List the commits reachable from `headSha` that `baseSha` does not
+   * contain, each after every parent of its own among them, and a merge's
+   * first parent's line before its other parents'. The order is walked
+   * from `headSha` along the parent links, never taken from the
+   * comparison's: GitHub does not promise that one follows ancestry, and a
+   * replayed commit keeps an author date older than the commit it sits on.
+   *
+   * @throws when GitHub's comparison lists fewer commits than it counts,
+   *   since a partial list would leave commits out of a replay.
    */
-  async getCommit(owner: string, repo: string, sha: string): Promise<CommitInfo> {
-    const res = await this.doFetch(`${this.apiBase}/repos/${owner}/${repo}/git/commits/${sha}`, {
-      headers: this.headers(),
-    });
-    const body = await this.json<RawCommit>(
-      res,
-      `Failed to read commit ${sha} for ${owner}/${repo}`,
-    );
-    return {
-      treeSha: body.tree.sha,
-      parentShas: body.parents.map((p) => p.sha),
-    };
+  async listBranchCommits(
+    owner: string,
+    repo: string,
+    baseSha: string,
+    headSha: string,
+  ): Promise<BranchCommit[]> {
+    const listed = await this.compareCommits(owner, repo, baseSha, headSha);
+    const bySha = new Map(listed.map((c) => [c.sha, c]));
+    const ordered: BranchCommit[] = [];
+    const visited = new Set<string>();
+    // An explicit stack rather than recursion, so a long branch cannot
+    // overflow the call stack. A commit is emitted once every parent of its
+    // own among the listed ones has been.
+    const stack: { sha: string; expanded: boolean }[] = [{ sha: headSha, expanded: false }];
+    for (let top = stack.pop(); top !== undefined; top = stack.pop()) {
+      const commit = bySha.get(top.sha);
+      if (commit === undefined) {
+        continue;
+      }
+      if (top.expanded) {
+        ordered.push(commit);
+        continue;
+      }
+      if (visited.has(top.sha)) {
+        continue;
+      }
+      visited.add(top.sha);
+      stack.push({ sha: top.sha, expanded: true });
+      for (const parent of [...commit.parentShas].reverse()) {
+        if (!visited.has(parent)) {
+          stack.push({ sha: parent, expanded: false });
+        }
+      }
+    }
+    return ordered;
   }
 
-  /** Create a commit with the given tree and parent; returns its SHA. */
+  /** The commits GitHub's comparison of `baseSha...headSha` lists, every page. */
+  private async compareCommits(
+    owner: string,
+    repo: string,
+    baseSha: string,
+    headSha: string,
+  ): Promise<BranchCommit[]> {
+    const commits: BranchCommit[] = [];
+    for (let page = 1; ; page++) {
+      const res = await this.doFetch(
+        `${this.apiBase}/repos/${owner}/${repo}/compare/${baseSha}...${headSha}?per_page=100&page=${page}`,
+        { headers: this.headers() },
+      );
+      const body = await this.json<RawComparison>(
+        res,
+        `Failed to compare ${baseSha}...${headSha} for ${owner}/${repo}`,
+      );
+      for (const c of body.commits) {
+        commits.push({
+          sha: c.sha,
+          treeSha: c.commit.tree.sha,
+          parentShas: c.parents.map((p) => p.sha),
+          message: c.commit.message,
+          author: {
+            name: c.commit.author.name,
+            email: c.commit.author.email,
+            date: c.commit.author.date,
+          },
+          authorLogin: c.author?.login,
+        });
+      }
+      if (commits.length >= body.total_commits) {
+        return commits;
+      }
+      if (body.commits.length === 0) {
+        throw new Error(
+          `Comparing ${baseSha}...${headSha} for ${owner}/${repo} listed ` +
+            `${commits.length} of ${body.total_commits} commits`,
+        );
+      }
+    }
+  }
+
+  /**
+   * Create a commit with the given tree and parent; returns its SHA.
+   *
+   * @param author the git author to record, such as a replayed commit's
+   *   original one. Absent, GitHub records the token's own identity.
+   */
   async createCommit(
     owner: string,
     repo: string,
     message: string,
     treeSha: string,
     parentSha: string,
+    author?: CommitAuthor,
   ): Promise<string> {
     const res = await this.doFetch(`${this.apiBase}/repos/${owner}/${repo}/git/commits`, {
       method: "POST",
@@ -407,6 +594,7 @@ export class ContentsClient {
         message,
         tree: treeSha,
         parents: [parentSha],
+        ...(author !== undefined ? { author } : {}),
       }),
     });
     const body = await this.json<RawCreated>(res, `Failed to create commit for ${owner}/${repo}`);
@@ -414,17 +602,14 @@ export class ContentsClient {
   }
 
   /**
-   * Point the work branch at `commitSha`. Creates the ref when it does
-   * not exist; otherwise force-updates it (the converger owns the
-   * branch, and updating a stale prior-run branch is the intended
-   * "reset onto the current default head" behavior).
+   * Point the work branch at `commitSha`: create the ref, or force-update
+   * it when it exists (the converger owns the branch, and resetting it is
+   * the intended "reset onto the current default head" behavior).
    *
-   * @param exists `true` when the caller knows the branch exists, which
-   *   saves the create attempt. `false` claims nothing: a branch can
-   *   outlive its PR, and the create GitHub then refuses as "Reference
-   *   already exists" falls back to the force-update.
-   * @throws when GitHub refuses the create for any other reason, such as a
-   *   ruleset restricting branch creation, with GitHub's own message.
+   * @param exists whether the branch exists, as the caller read it with
+   *   {@link ContentsClient.findBranchHeadSha}.
+   * @throws when GitHub refuses the write, with GitHub's own message for a
+   *   refused create, such as a ruleset restricting branch creation.
    */
   async setBranchRef(
     owner: string,
@@ -440,16 +625,13 @@ export class ContentsClient {
         body: JSON.stringify({ ref: `refs/heads/${branch}`, sha: commitSha }),
       });
       const what = `Failed to create ref heads/${branch} for ${owner}/${repo}`;
-      if (res.status !== 422) {
-        await this.json<unknown>(res, what);
-        return;
-      }
       // GitHub answers 422 for every refused create, and only the message
-      // tells an existing branch from the rest.
-      const text = await res.text();
-      if (!text.includes("Reference already exists")) {
-        throw new Error(`${what}: 422 ${res.statusText} — ${text}`);
+      // says why.
+      if (res.status === 422) {
+        throw new Error(`${what}: 422 ${res.statusText} — ${await res.text()}`);
       }
+      await this.json<unknown>(res, what);
+      return;
     }
     const res = await this.doFetch(
       `${this.apiBase}/repos/${owner}/${repo}/git/refs/heads/${branch}`,
@@ -649,5 +831,50 @@ export class ContentsClient {
       nodeId,
       `Failed to mark ${owner}/${repo}#${number} ready for review`,
     );
+  }
+
+  /**
+   * The login of the account that made an open draft PR a draft: the actor
+   * of its latest conversion to draft, or its author when it has none, since
+   * it was then opened as one. GitHub records the conversion with the draft
+   * state itself, so the answer cannot fall out of step with it. An App's
+   * login is its REST form, `<slug>[bot]`, which GraphQL spells `<slug>`.
+   * `undefined` when GitHub names no account, as for a deleted one. Throws
+   * when the request fails, GraphQL reports an error, or `nodeId` names no
+   * node.
+   */
+  async findDraftPlacer(
+    owner: string,
+    repo: string,
+    number: number,
+    nodeId: string,
+  ): Promise<string | undefined> {
+    const what = `Failed to read who drafted ${owner}/${repo}#${number}`;
+    const actor = "{ __typename login }";
+    const res = await this.doFetch(`${this.apiBase}/graphql`, {
+      method: "POST",
+      headers: { ...this.headers(), "content-type": "application/json" },
+      body: JSON.stringify({
+        query:
+          `query($id: ID!) { node(id: $id) { ... on PullRequest { author ${actor} ` +
+          `timelineItems(last: 1, itemTypes: [CONVERT_TO_DRAFT_EVENT]) ` +
+          `{ nodes { ... on ConvertToDraftEvent { actor ${actor} } } } } } }`,
+        variables: { id: nodeId },
+      }),
+    });
+    const body = await this.json<RawDraftPlacerResponse>(res, what);
+    if (body.errors && body.errors.length > 0) {
+      throw new Error(`${what}: ${body.errors.map((e) => e.message).join("; ")}`);
+    }
+    const node = body.data?.node;
+    if (!node) {
+      throw new Error(`${what}: no such pull request`);
+    }
+    const placer =
+      node.timelineItems.nodes.length > 0 ? node.timelineItems.nodes[0].actor : node.author;
+    if (!placer) {
+      return undefined;
+    }
+    return placer.__typename === "Bot" ? `${placer.login}[bot]` : placer.login;
   }
 }

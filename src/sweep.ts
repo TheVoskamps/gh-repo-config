@@ -13,9 +13,9 @@
  * function itself stays convergence-agnostic and tests supply their own
  * stub. `runSweepFromEnv` wires in the real converge step (issue #14,
  * `convergeRepoFiles` in `./converge/writer.js`), which renders this
- * slice's payload set and opens/updates one PR per repo. GHAS toggles
- * (issue #15), CodeQL default-setup, and the `protect-main` ruleset
- * (issue #16) all wire in the same way.
+ * slice's payload set and opens/updates one PR per repo. GHAS toggles,
+ * CodeQL default-setup, and the `protect-main` and `protect-converge`
+ * rulesets all wire in the same way.
  *
  * Independent of the skip decision, every *managed* repo also
  * gets a merge pass: list the converger App's own open PRs on that
@@ -37,7 +37,10 @@
  * opened that PR as a draft, which is what also stops GitHub's own
  * native auto-merge, a mechanism this pass has no say over — and the
  * draft half additionally covers a PR a maintainer drafts by hand,
- * which the reservation never sees. Nor does the pass merge a PR whose
+ * which the reservation never sees. It also settles as `awaiting-human` a
+ * converger PR whose branch keeps another author's commit that no App on the
+ * repo's `protect-main` bypass list is known to have pushed, since its merge
+ * would bypass that ruleset's reviews. Nor does the pass merge a PR whose
  * head this tick's file convergence meant to close or replace and did not,
  * or the PR on the converge branch of a repo that was not due
  * ({@link settlePullRequest}).
@@ -53,7 +56,13 @@
  * converger PR merged this tick, since that merge can be what puts the
  * deletion's required `codeql.yml` on the default branch.
  *
- * The `protect-main` ruleset convergence step (issue #16) is different:
+ * The `protect-converge` ruleset step runs in that same branch, first, so
+ * the work branch is guarded before file convergence touches it; it requires
+ * no status check, so nothing waits on a workflow reaching the default
+ * branch. File convergence trusts a kept commit's author only when that
+ * step confirmed the ruleset in place.
+ *
+ * The `protect-main` ruleset convergence step is different:
  * it runs in a SEPARATE pass AFTER the merge pass, because it must not
  * require a status-check context whose producing workflow is not yet on
  * the target's default branch (the phantom-check guard). Per
@@ -64,9 +73,9 @@
  * other converger-authored PR, is DEFERRED (ruleset skipped) and
  * NOT stamped this tick; the next tick retries. This ordering gate
  * applies only when a ruleset step is injected — without one, every repo
- * whose file/GHAS/default-setup converge steps succeeded is stamped,
- * less a repo whose merge pass or post-merge stale-configuration deletion
- * threw, a private repo left unstamped because its
+ * whose protect-converge/file/GHAS/default-setup converge steps succeeded
+ * is stamped, less a repo whose merge pass or post-merge
+ * stale-configuration deletion threw, a private repo left unstamped because its
  * `gh-repo-config-private-code-security` value did not resolve, and a
  * repo whose stale-configuration deletion is unfinished.
  */
@@ -111,8 +120,11 @@ import {
 } from "./converge/default-setup.js";
 import { RulesetsClient, type RulesetsClientOptions } from "./github/rulesets.js";
 import {
+  convergeProtectConverge,
   convergeProtectMainRuleset,
+  readProtectMainBypassAppIds,
   type AppBypass,
+  type ProtectConvergeResult,
   type RulesetConvergeResult,
 } from "./converge/ruleset.js";
 import { assertPrAutomationPermissions } from "./converge/app-permissions.js";
@@ -155,6 +167,12 @@ export interface SweepDefaultSetupResult {
 export interface SweepRulesetResult {
   readonly repo: string;
   readonly result: RulesetConvergeResult;
+}
+
+/** One repo's `protect-converge` ruleset convergence outcome, keyed by repo name. */
+export interface SweepProtectConvergeResult {
+  readonly repo: string;
+  readonly result: ProtectConvergeResult;
 }
 
 /** The full result of a sweep run, for logging and CI assertions. */
@@ -234,14 +252,19 @@ export interface SweepReport {
    */
   readonly defaultSetupResults: readonly SweepDefaultSetupResult[];
   /**
-   * Per-repo `protect-main` ruleset convergence outcome (issue #16) —
-   * created / updated / unchanged / org-governed, plus any uninstalled
-   * bypass Apps and whether `code_quality` was skipped. Only present for
-   * repos whose ruleset step ran this tick — a repo whose file PR did
-   * not merge yet is deferred (see {@link SweepReport.rulesetDeferred}),
-   * so it contributes no entry here.
+   * Per-repo `protect-main` ruleset convergence outcome — created / updated
+   * / unchanged, plus any uninstalled bypass Apps and whether
+   * `code_quality` was skipped. Only present for repos whose ruleset step
+   * ran this tick — a repo whose file PR did not merge yet is deferred (see
+   * {@link SweepReport.rulesetDeferred}), so it contributes no entry here.
    */
   readonly rulesetResults: readonly SweepRulesetResult[];
+  /**
+   * Per-repo `protect-converge` ruleset convergence outcome — created /
+   * updated / unchanged — for every due repo whose
+   * {@link SweepOptions.convergeProtectConverge} step returned one.
+   */
+  readonly protectConvergeResults: readonly SweepProtectConvergeResult[];
   /**
    * Repos whose `protect-main` ruleset step was deferred this tick
    * because the default branch is not known to hold this tick's files:
@@ -280,9 +303,9 @@ export interface SweepReport {
   /**
    * Repos that did not end the sweep successfully: the old stamp could
    * not be cleared (and so nothing was converged), a converge step
-   * (file, GHAS, default-setup or ruleset) threw or returned a `failed`
-   * outcome, the post-merge stale-configuration deletion threw,
-   * convergence succeeded but the subsequent `stampVersion` batch write
+   * (`protect-converge`, file, GHAS, default-setup or ruleset) threw or
+   * returned a `failed` outcome, the post-merge stale-configuration
+   * deletion threw, convergence succeeded but the subsequent `stampVersion` batch write
    * for that repo failed, or that repo's merge-pass work (listing or
    * evaluating/merging its open PRs) threw an unexpected error. This
    * sweep stamps none of them, and the next one must retry each. A repo
@@ -377,7 +400,9 @@ function markFailed(results: SweepRepoResult[], repo: string, reason: string): v
  * updated", "PR #12 unchanged", "no diff, no PR", "no diff, obsolete
  * PR #12 closed", or "3 file(s) would change (dry-run, PR #12 would be
  * updated)". A PR description that could not be updated is named after the
- * PR, with the error.
+ * PR, with the error, and so is each commit another author added to the
+ * PR's branch that was dropped, or under a dry run would be, because it
+ * could not be replayed.
  */
 export function describeConvergeResult(result: ConvergeResult, dryRun: boolean): string {
   if (result.noop) {
@@ -391,11 +416,16 @@ export function describeConvergeResult(result: ConvergeResult, dryRun: boolean):
     // dryRun with a diff no open PR carries: files would change but no PR
     // is opened or updated.
     const outdated = result.outdatedPullRequest;
+    const wouldDrop =
+      result.droppedCommits === undefined
+        ? ""
+        : `; would drop commit(s) that could not be replayed: ${result.droppedCommits.join(", ")}`;
     return (
       `${result.changed.length} file(s) would change (dry-run, ` +
       (outdated === undefined
         ? "no PR)"
-        : `PR #${outdated.number} would be updated) (${outdated.url})`)
+        : `PR #${outdated.number} would be updated) (${outdated.url})`) +
+      wouldDrop
     );
   }
   const verb = pr.unchanged ? "unchanged" : pr.updated ? "updated" : "opened";
@@ -403,7 +433,11 @@ export function describeConvergeResult(result: ConvergeResult, dryRun: boolean):
     result.bodyUpdateError === undefined
       ? ""
       : `; description not updated — ${result.bodyUpdateError}`;
-  return `PR #${pr.number} ${verb} (${pr.url})${bodyError}`;
+  const dropped =
+    result.droppedCommits === undefined
+      ? ""
+      : `; dropped commit(s) that could not be replayed: ${result.droppedCommits.join(", ")}`;
+  return `PR #${pr.number} ${verb} (${pr.url})${bodyError}${dropped}`;
 }
 
 /**
@@ -426,14 +460,19 @@ const CONVERGE_SKIPPED_REASON =
  * Settle one listed PR of a repo in the merge pass, merging it when it is
  * green and its listed head is one the sweep may merge. The PR file
  * convergence reported on, or the one on {@link CONVERGE_BRANCH} when that
- * step failed or the repo was not due, is never merged at a head not known to
- * be this tick's commit: its checks may be green while it holds files this
- * tick did not converge the repo to. Such a PR is still reported as held for
- * a human when it is. Any other PR may be merged at its listed head.
+ * step failed or the repo was not due, is never merged at a head other than
+ * the one this tick's file convergence left on the branch: its checks may be
+ * green while it holds files this tick did not converge the repo to. That
+ * head is the converger's commit, or another author's commit kept on top of
+ * it. Such a PR is still reported as held for a human when it is, and so is
+ * one whose branch keeps another author's commit that no App on the repo's
+ * `protect-main` bypass list is known to have pushed, which is never merged.
+ * Any other PR may be merged at its listed head.
  *
  * A dry run settles the PR file convergence reported on as the real run
  * would leave it: with that run's draft state and, when its branch would
- * move, that run's commit.
+ * move, at the new head that run would leave on it, where no check has run
+ * yet.
  *
  * @param written the repo's file-convergence result, if it returned one.
  * @param notConverged why the repo's file convergence did not complete this
@@ -473,6 +512,17 @@ async function settlePullRequest(
   }
 
   const asLeft = { ...pr, draft: left.draft };
+  // The merge below bypasses `protect-main`'s reviews as the converger App,
+  // so a PR keeping a commit no bypass App is known to have pushed is left
+  // to a person whatever its checks say, even when it is listed ready.
+  if (written.unreviewedCommits !== undefined) {
+    return {
+      pr: asLeft,
+      outcome: "awaiting-human",
+      checks: [],
+      reason: `carries commit(s) no protect-main bypass App is known to have pushed: ${written.unreviewedCommits.join(", ")}`,
+    };
+  }
   // The list can lag behind this tick's push to the branch and show the
   // head it replaced.
   const headSha = written.pullRequest?.headSha;
@@ -489,7 +539,7 @@ async function settlePullRequest(
         pr,
         outcome: "awaiting-retry",
         checks: [],
-        reason: `PR head is ${pr.headSha}, not this sweep's commit ${headSha} — retrying next tick`,
+        reason: `PR head is ${pr.headSha}, not the head this sweep left on the branch, ${headSha} — retrying next tick`,
       }
     );
   }
@@ -607,11 +657,17 @@ function describeRulesetResult(result: RulesetConvergeResult): string {
     case "unchanged":
       head = "protect-main ruleset: unchanged";
       break;
-    case "org-governed":
-      head = `protect-main ruleset: ${result.reason ?? "org-governed"}`;
-      break;
   }
   return [head, ...extras].join("; ");
+}
+
+/**
+ * One-line human-readable summary of a repo's {@link ProtectConvergeResult}.
+ */
+function describeProtectConvergeResult(result: ProtectConvergeResult): string {
+  return result.outcome === "updated"
+    ? `protect-converge ruleset: updated (changed: ${(result.changedFields ?? []).join(", ")})`
+    : `protect-converge ruleset: ${result.outcome}`;
 }
 
 /**
@@ -731,9 +787,27 @@ export interface SweepOptions {
    * merge pass leaves the PR on {@link CONVERGE_BRANCH} open. A stub that
    * returns nothing (the common case in tests that don't care about file
    * convergence) simply contributes no `convergeResults` entry, and any
-   * merge counts.
+   * merge counts. `protectConvergeInPlace` is whether the
+   * {@link SweepOptions.convergeProtectConverge} step returned normally for
+   * the repo this tick, and `false` when that step is omitted.
    */
-  readonly converge?: (repo: string) => Promise<ConvergeResult | void> | ConvergeResult | void;
+  readonly converge?: (
+    repo: string,
+    protectConvergeInPlace: boolean,
+  ) => Promise<ConvergeResult | void> | ConvergeResult | void;
+  /**
+   * Injectable `protect-converge` ruleset convergence step, run for each due
+   * repo before {@link converge}, so the work branch is guarded before file
+   * convergence moves it, and whatever happens to the converger PR. Returning
+   * normally confirms the ruleset in place, or under `dryRun` that a real run
+   * would put it there. A thrown error marks the repo `failed` and skips
+   * stamping, and {@link converge} still runs. A stub returning nothing
+   * contributes no {@link SweepReport.protectConvergeResults} entry.
+   * `runSweepFromEnv` wires in the real {@link convergeProtectConverge}.
+   */
+  readonly convergeProtectConverge?: (
+    repo: string,
+  ) => Promise<ProtectConvergeResult | void> | ProtectConvergeResult | void;
   /**
    * Injectable GHAS/merge-button settings-convergence step (issue #15).
    * Like {@link converge}, stays convergence-agnostic here — tests
@@ -800,7 +874,7 @@ export interface SweepOptions {
     repo: string,
   ) => Promise<StaleConfigurationsResult | void> | StaleConfigurationsResult | void;
   /**
-   * Injectable `protect-main` ruleset convergence step (issue #16). Runs
+   * Injectable `protect-main` ruleset convergence step. Runs
    * in a **separate pass after the merge pass**, gated by the ordering
    * rule: for each due repo not already failed this tick, the ruleset
    * step runs only once the repo's file convergence has reached the
@@ -814,9 +888,9 @@ export interface SweepOptions {
    * {@link convergeProtectMainRuleset}.
    *
    * When this option is **omitted**, there is no ruleset pass and no
-   * ordering gate: stamping is gated on the file/GHAS/default-setup
-   * converge steps, on neither the merge pass nor the post-merge
-   * stale-configuration deletion throwing, on the repo's
+   * ordering gate: stamping is gated on the
+   * protect-converge/file/GHAS/default-setup converge steps, on neither
+   * the merge pass nor the post-merge stale-configuration deletion throwing, on the repo's
    * stale-configuration deletion not being unfinished, and on a private
    * repo's `gh-repo-config-private-code-security` value resolving. A
    * thrown error marks the repo `failed` and skips stamping.
@@ -875,6 +949,7 @@ export async function runSweep(
 ): Promise<SweepReport> {
   const log = options.log ?? ((m: string) => console.log(m));
   const converge = options.converge ?? (() => {});
+  const convergeProtectConvergeStep = options.convergeProtectConverge;
   const convergeGhas = options.convergeGhas ?? (() => {});
   const convergeDefaultSetupStep = options.convergeDefaultSetup ?? (() => {});
   const deleteStaleConfigurationsStep = options.deleteStaleConfigurations;
@@ -907,6 +982,7 @@ export async function runSweep(
   const ghasResults: SweepGhasResult[] = [];
   const defaultSetupResults: SweepDefaultSetupResult[] = [];
   const rulesetResults: SweepRulesetResult[] = [];
+  const protectConvergeResults: SweepProtectConvergeResult[] = [];
   const rulesetDeferred: string[] = [];
   const codeSecurityUnstamped: string[] = [];
   // Members of `convergedOk` that are private, carry no Code Security value
@@ -914,9 +990,9 @@ export async function runSweep(
   // in full, ruleset included, and withheld from the stamp alone, so the
   // tick after the property is provisioned converges them again.
   const codeSecurityUnresolvedRepos = new Set<string>();
-  // Repos whose per-repo converge steps (file + GHAS + default-setup) all
-  // succeeded this tick — the ones the stale-configuration rerun and the
-  // ruleset pass below run on, and the stamp candidates, pending the
+  // Repos whose per-repo converge steps (protect-converge + file + GHAS +
+  // default-setup) all succeeded this tick — the ones the
+  // stale-configuration rerun and the ruleset pass below run on, and the stamp candidates, pending the
   // ruleset ordering gate and less a repo the merge pass or the rerun
   // throws on (which that pass removes from this list),
   // `codeSecurityUnresolvedRepos` and the repos whose stale-configuration
@@ -980,13 +1056,34 @@ export async function runSweep(
       // (via `markFailed`, which never clobbers an already-recorded
       // failure) and excludes it from `toStamp`.
 
+      // `protect-converge` goes first, so the work branch is guarded before
+      // file convergence moves it. File convergence runs whatever this
+      // step's outcome, and trusts a kept commit's author only when it
+      // returned normally.
+      let protectConvergeInPlace = false;
+      if (convergeProtectConvergeStep) {
+        try {
+          const protectConvergeResult = await convergeProtectConvergeStep(repo.repo);
+          if (protectConvergeResult) {
+            protectConvergeResults.push({ repo: repo.repo, result: protectConvergeResult });
+            log(`  ${repo.repo}: ${describeProtectConvergeResult(protectConvergeResult)}`);
+          }
+          protectConvergeInPlace = true;
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          log(`  ${repo.repo}: protect-converge ruleset convergence failed, not stamping — ${msg}`);
+          markFailed(results, repo.repo, `protect-converge ruleset convergence failed: ${msg}`);
+        }
+      }
+      const protectConvergeOk = convergeProtectConvergeStep === undefined || protectConvergeInPlace;
+
       // Default to no-op-true so a repo whose injected converge step
       // returns nothing (the common test stub) is treated as "no PR to
       // wait on" by the ordering gate, matching prior stamp-immediately
       // behavior for such stubs.
       let repoFileNoop = true;
       try {
-        const convergeResult = await converge(repo.repo);
+        const convergeResult = await converge(repo.repo, protectConvergeInPlace);
         if (convergeResult) {
           convergeResults.push({ repo: repo.repo, result: convergeResult });
           repoFileNoop = convergeResult.noop;
@@ -1075,7 +1172,12 @@ export async function runSweep(
         repo.privateCodeSecurity === undefined &&
         codeSecurityDefaultRead.provenance !== "set";
 
-      if (!fileNotConverged.has(repo.repo) && ghasConvergeOk && defaultSetupOk) {
+      if (
+        !fileNotConverged.has(repo.repo) &&
+        protectConvergeOk &&
+        ghasConvergeOk &&
+        defaultSetupOk
+      ) {
         convergedOk.push(repo.repo);
         fileConvergeNoop.set(repo.repo, repoFileNoop);
         if (codeSecurityUnresolved) codeSecurityUnresolvedRepos.add(repo.repo);
@@ -1190,7 +1292,7 @@ export async function runSweep(
     }
   }
 
-  // The `protect-main` ruleset pass (issue #16) runs AFTER the merge pass
+  // The ruleset pass runs AFTER the merge pass
   // so the ordering gate can observe which repos' file
   // convergence reached the default branch this tick. For each repo still
   // in `convergedOk`:
@@ -1306,6 +1408,7 @@ export async function runSweep(
     ghasResults,
     defaultSetupResults,
     rulesetResults,
+    protectConvergeResults,
     rulesetDeferred,
     staleConfigurationsUnfinished,
     stamped: dryRun ? [] : stamped,
@@ -1482,8 +1585,26 @@ export async function runSweepFromEnv(env: NodeJS.ProcessEnv = process.env): Pro
   return runSweep(client, org, CURRENT_VERSION, {
     dryRun,
     ...(config.configHash !== undefined ? { configHash: config.configHash } : {}),
-    converge: async (repo: string) =>
+    // The real `protect-converge` step, run before each due repo's file
+    // convergence: the Apps the sweep makes `protect-main` bypass actors and
+    // every other App on its live bypass list may push the work branch.
+    convergeProtectConverge: (repo: string) =>
+      convergeProtectConverge(rulesetsClient, org, repo, resolveAppBypass(), dryRun),
+    converge: async (repo: string, protectConvergeInPlace: boolean) =>
       convergeRepoFiles(contentsClient, org, repo, dryRun, {
+        appSlug,
+        protectConvergeInPlace,
+        // An App's commits are authored by its `<slug>[bot]` account, and the
+        // ruleset names the App by app_id, which the installations map back
+        // to its slug.
+        bypassAppLogins: async () => {
+          const appIds = await readProtectMainBypassAppIds(rulesetsClient, org, repo);
+          return new Set(
+            [...installations]
+              .filter(([, installation]) => appIds.has(installation.appId))
+              .map(([slug]) => `${slug}[bot]`),
+          );
+        },
         ...renderOptions,
         communityFiles: await resolveCommunityFiles(),
         // The sweeper-workflow payload (issue #92) lands on the one repo
@@ -1519,11 +1640,10 @@ export async function runSweepFromEnv(env: NodeJS.ProcessEnv = process.env): Pro
     // converger PR merged this tick.
     deleteStaleConfigurations: (repo: string) =>
       deleteStaleConfigurations(codeScanningClient, org, repo, dryRun),
-    // The real `protect-main` ruleset convergence step (issue #16). Runs
-    // in the ordering-gated pass after the merge pass: create/converge
-    // the ruleset (or delete-and-defer when an org ruleset governs).
-    // Resolves the repo's default branch at call time and takes the App
-    // bypass app_ids from the installations read before the sweep; a
+    // The real `protect-main` ruleset convergence step. Runs in the
+    // ordering-gated pass after the merge pass, whatever org rulesets also
+    // apply. Resolves the repo's default branch at call time and takes the
+    // App bypass app_ids from the installations read before the sweep; a
     // `code_quality` 422 is retried without that rule.
     convergeRuleset: async (repo: string) => {
       const defaultBranch = await contentsClient.getDefaultBranch(org, repo);

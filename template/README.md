@@ -168,9 +168,10 @@ repo with the older release, provided that release compares the hash
 too. The hash is of the file's bytes, so an edit that changes no value,
 such as whitespace, re-converges every managed repo as well.
 
-A repo whose default branch already holds every rendered file gets no
-PR, and a converger PR an earlier config left open there is closed,
-since merging it would put that earlier config's files back.
+A repo whose default branch already holds everything the converger
+would write gets no PR, and a converger PR an earlier config left open
+there is closed, since merging it would put that earlier config's files
+back.
 
 A run that writes reads `gh-repo-config.json` at the default branch's
 current head, whatever started it. A dispatch on another branch and a
@@ -201,8 +202,12 @@ How this repo takes a converger change to its own
 - `auto` — the change merges like any other converger PR.
 - `off` — the file is not converged at all. A draft PR that `manual`
   left open is no longer held: the next tick with something to commit
-  drops this file's change from the PR and marks it ready, and a tick
-  that converges this repo with nothing to commit closes it.
+  drops the converger's own change to this file from the PR and marks
+  it ready, and a tick that converges this repo with nothing to commit
+  closes it. Another author's commit that changes this file stays on
+  the PR only when it applies to the default branch's copy of the
+  file: one made on top of the converger's own change is dropped and
+  named in the sweep log. The PR is marked ready either way.
 
 ```json
 {
