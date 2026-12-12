@@ -839,7 +839,9 @@ export class ContentsClient {
    * it was then opened as one. GitHub records the conversion with the draft
    * state itself, so the answer cannot fall out of step with it. An App's
    * login is its REST form, `<slug>[bot]`, which GraphQL spells `<slug>`.
-   * `undefined` when GitHub names no account, as for a deleted one.
+   * `undefined` when GitHub names no account, as for a deleted one. Throws
+   * when the request fails, GraphQL reports an error, or `nodeId` names no
+   * node.
    */
   async findDraftPlacer(
     owner: string,

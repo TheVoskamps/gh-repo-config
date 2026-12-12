@@ -262,7 +262,8 @@ function hasOwnCopy(desired: DesiredFile, existingPaths: ReadonlySet<string>): b
  * @param repo the target repo's name (without owner).
  * @param dryRun when `true`, decide and report diffs without writing.
  * @param options the converger App's slug, the reader of the repo's
- *   `protect-main` bypass Apps, and the per-org inputs
+ *   `protect-main` bypass Apps, whether this run confirmed the repo's
+ *   `protect-converge` ruleset in place, and the per-org inputs
  *   {@link buildDesiredFiles} takes. When `communityFiles` is absent it is
  *   read here from the owner's `.github` repo ({@link readOrgCommunityFiles});
  *   a sweep converging many repos of one org passes it in, read once,

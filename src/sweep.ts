@@ -74,9 +74,8 @@
  * NOT stamped this tick; the next tick retries. This ordering gate
  * applies only when a ruleset step is injected — without one, every repo
  * whose protect-converge/file/GHAS/default-setup converge steps succeeded
- * is stamped,
- * less a repo whose merge pass or post-merge stale-configuration deletion
- * threw, a private repo left unstamped because its
+ * is stamped, less a repo whose merge pass or post-merge
+ * stale-configuration deletion threw, a private repo left unstamped because its
  * `gh-repo-config-private-code-security` value did not resolve, and a
  * repo whose stale-configuration deletion is unfinished.
  */
@@ -305,8 +304,8 @@ export interface SweepReport {
    * Repos that did not end the sweep successfully: the old stamp could
    * not be cleared (and so nothing was converged), a converge step
    * (`protect-converge`, file, GHAS, default-setup or ruleset) threw or
-   * returned a `failed` outcome, the post-merge stale-configuration deletion threw,
-   * convergence succeeded but the subsequent `stampVersion` batch write
+   * returned a `failed` outcome, the post-merge stale-configuration
+   * deletion threw, convergence succeeded but the subsequent `stampVersion` batch write
    * for that repo failed, or that repo's merge-pass work (listing or
    * evaluating/merging its open PRs) threw an unexpected error. This
    * sweep stamps none of them, and the next one must retry each. A repo
@@ -468,8 +467,7 @@ const CONVERGE_SKIPPED_REASON =
  * it. Such a PR is still reported as held for a human when it is, and so is
  * one whose branch keeps another author's commit that no App on the repo's
  * `protect-main` bypass list is known to have pushed, which is never merged.
- * Any other PR
- * may be merged at its listed head.
+ * Any other PR may be merged at its listed head.
  *
  * A dry run settles the PR file convergence reported on as the real run
  * would leave it: with that run's draft state and, when its branch would
@@ -789,8 +787,9 @@ export interface SweepOptions {
    * merge pass leaves the PR on {@link CONVERGE_BRANCH} open. A stub that
    * returns nothing (the common case in tests that don't care about file
    * convergence) simply contributes no `convergeResults` entry, and any
-   * merge counts. `protectConvergeInPlace` is whether
-   * {@link convergeProtectConverge} returned normally for the repo this tick.
+   * merge counts. `protectConvergeInPlace` is whether the
+   * {@link SweepOptions.convergeProtectConverge} step returned normally for
+   * the repo this tick, and `false` when that step is omitted.
    */
   readonly converge?: (
     repo: string,
@@ -891,8 +890,7 @@ export interface SweepOptions {
    * When this option is **omitted**, there is no ruleset pass and no
    * ordering gate: stamping is gated on the
    * protect-converge/file/GHAS/default-setup converge steps, on neither
-   * the merge pass nor the post-merge
-   * stale-configuration deletion throwing, on the repo's
+   * the merge pass nor the post-merge stale-configuration deletion throwing, on the repo's
    * stale-configuration deletion not being unfinished, and on a private
    * repo's `gh-repo-config-private-code-security` value resolving. A
    * thrown error marks the repo `failed` and skips stamping.
@@ -993,8 +991,8 @@ export async function runSweep(
   // tick after the property is provisioned converges them again.
   const codeSecurityUnresolvedRepos = new Set<string>();
   // Repos whose per-repo converge steps (protect-converge + file + GHAS +
-  // default-setup) all succeeded this tick — the ones the stale-configuration rerun and the
-  // ruleset pass below run on, and the stamp candidates, pending the
+  // default-setup) all succeeded this tick — the ones the
+  // stale-configuration rerun and the ruleset pass below run on, and the stamp candidates, pending the
   // ruleset ordering gate and less a repo the merge pass or the rerun
   // throws on (which that pass removes from this list),
   // `codeSecurityUnresolvedRepos` and the repos whose stale-configuration

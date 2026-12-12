@@ -19,9 +19,9 @@
  * `src/github/code-scanning.ts`), and the `protect-main` and
  * `protect-converge` rulesets (`src/converge/ruleset.ts`,
  * `src/github/rulesets.ts`) — the latter two pure API mutations, with
- * the rulesets asserted only after the repo's
- * file convergence has reached the default branch (the ordering gate
- * in `src/sweep.ts`).
+ * `protect-converge` asserted before the repo's file convergence and
+ * `protect-main` only after that file convergence has reached the default
+ * branch (the ordering gate in `src/sweep.ts`).
  */
 export { CURRENT_VERSION, PACKAGE_NAME } from "./version.js";
 
