@@ -55,6 +55,7 @@ const BYPASS_LOGIN = "pr-automation[bot]";
 const CONVERGE_OPTIONS = {
   appSlug: APP_SLUG,
   bypassAppLogins: async () => new Set([CONVERGER_LOGIN, BYPASS_LOGIN]),
+  protectConvergeInPlace: true,
 };
 
 // Build a base64 blob body for a given content string.
@@ -123,17 +124,32 @@ function readRoutes({ treeEntries = {}, blobs = {}, community = {} }) {
 }
 
 // Write routes: blob/tree/commit creation, ref set, PR list/create, the
-// close and body update of `OPEN_PR_7`, and the draft-state GraphQL
-// mutations. `branchHead` is the work branch's only commit past the default
-// branch, the converger's; its default differs from the tree and parent
-// this converge writes, so the branch is reset. The work branch exists when
-// `branchExists`, by default exactly when a PR is open on it.
+// close and body update of `OPEN_PR_7`, the draft-state GraphQL mutations,
+// and the query for who drafted the open PR, answered with `drafter`, a
+// person by default. `branchHead` is the work branch's only commit past the
+// default branch, the converger's; its default differs from the tree and
+// parent this converge writes, so the branch is reset. The work branch
+// exists when `branchExists`, by default exactly when a PR is open on it.
 function writeRoutes({
   openPr = [],
   branchHead = { tree: "oldtree", parents: ["oldbase"] },
   branchExists = openPr.length > 0,
+  drafter = { __typename: "User", login: "maintainer" },
 } = {}) {
   return [
+    {
+      match: "/graphql",
+      method: "POST",
+      when: (u, body) => body?.query?.startsWith("query") === true,
+      body: {
+        data: {
+          node: {
+            author: { __typename: "Bot", login: APP_SLUG },
+            timelineItems: { nodes: [{ actor: drafter }] },
+          },
+        },
+      },
+    },
     branchExists
       ? { match: `/git/ref/heads/${CONVERGE_BRANCH}`, body: { object: { sha: "branchhead" } } }
       : {
@@ -252,7 +268,7 @@ test("empty target → all files changed, blobs+tree+commit+ref+PR created", asy
 // Every call that is not a read, as [method, path under the repo, body].
 function writes(fetch) {
   return fetch.calls
-    .filter((c) => c.method !== "GET")
+    .filter((c) => c.method !== "GET" && !c.body?.query?.startsWith("query"))
     .map((c) => [c.method, c.url.slice(c.url.indexOf(`/${REPO}/`) + REPO.length + 2), c.body]);
 }
 
@@ -975,8 +991,11 @@ function createdPr(fetch) {
   return fetch.calls.find((c) => c.method === "POST" && c.url.endsWith("/pulls"))?.body;
 }
 
+// The GraphQL mutations made, leaving out the read of who drafted a PR.
 function graphqlCalls(fetch) {
-  return fetch.calls.filter((c) => c.url.endsWith("/graphql"));
+  return fetch.calls.filter(
+    (c) => c.url.endsWith("/graphql") && c.body.query.startsWith("mutation"),
+  );
 }
 
 test("a sweeper-repo PR carrying the trust anchor is opened as a draft under manual (issue #92)", async () => {
@@ -1495,7 +1514,17 @@ function gitRepo() {
   const commits = new Map();
   const logins = new Map();
   const calls = [];
-  const state = { main: undefined, branch: undefined, pr: undefined, body: "", draft: false };
+  // `drafter` is the login GitHub records as having made the PR a draft, and
+  // `failBodyUpdates` makes every PR description update throw.
+  const state = {
+    main: undefined,
+    branch: undefined,
+    pr: undefined,
+    body: "",
+    draft: false,
+    drafter: undefined,
+    failBodyUpdates: false,
+  };
 
   const blob = (content) => {
     const sha = `blob:${content}`;
@@ -1609,15 +1638,19 @@ function gitRepo() {
       state.pr = 1;
       state.body = body;
       state.draft = draft;
+      state.drafter = draft ? CONVERGER_LOGIN : undefined;
       return { number: 1, url: "u" };
     },
     updatePullRequestBody: async (o, r, number, body) => {
+      if (state.failBodyUpdates) throw new Error("description update refused");
       state.body = body;
     },
     convertPullRequestToDraft: async () => {
       calls.push("convertPullRequestToDraft");
       state.draft = true;
+      state.drafter = CONVERGER_LOGIN;
     },
+    findDraftPlacer: async () => state.drafter,
     markPullRequestReadyForReview: async () => {
       calls.push("markPullRequestReadyForReview");
       state.draft = false;
@@ -1637,6 +1670,11 @@ function gitRepo() {
         communityFiles: {},
         ...options,
       }),
+    /** A maintainer converting the PR to a draft. */
+    draftByHand() {
+      state.draft = true;
+      state.drafter = "maintainer";
+    },
     /** Another author's commit of `files` on top of the work branch. */
     push(login, message, files) {
       state.branch = commit(
@@ -2097,8 +2135,8 @@ test("a draft held for an unreviewed commit is marked ready once that commit is 
   assert.deepEqual(repo.calls, ["createCommit", "setBranchRef", "markPullRequestReadyForReview"]);
   assert.doesNotMatch(repo.state.body, /bypass list/);
 
-  // A draft whose description carries no sweep-draft marker is a person's.
-  repo.state.draft = true;
+  // A draft a maintainer placed is theirs to lift.
+  repo.draftByHand();
   repo.advanceMain({ "README.md": "and again\n" });
   repo.calls.length = 0;
   const handDrafted = await repo.converge(EDITED);
@@ -2110,7 +2148,7 @@ test("a PR drafted by hand before an unreviewed commit arrived stays a draft onc
   const repo = gitRepo();
   await repo.converge();
   // A maintainer drafts the PR, then alice pushes onto it.
-  repo.state.draft = true;
+  repo.draftByHand();
   const clash = repo.push("alice", "Edit the readme", { "README.md": "mine\n" });
   repo.calls.length = 0;
   const held = await repo.converge();
@@ -2130,4 +2168,135 @@ test("a PR drafted by hand before an unreviewed commit arrived stays a draft onc
   assert.equal(dropped.pullRequest.draft, true);
   assert.deepEqual(repo.calls, ["createCommit", "setBranchRef"]);
   assert.equal(repo.state.draft, true);
+});
+
+test("on a run that did not confirm protect-converge in place, every kept or replayed commit holds the PR, as a dry run reports", async () => {
+  const repo = gitRepo();
+  let reads = 0;
+  const options = {
+    protectConvergeInPlace: false,
+    bypassAppLogins: async () => {
+      reads++;
+      return new Set([BYPASS_LOGIN]);
+    },
+  };
+  await repo.converge(options);
+  // A bypass App's author, which any pusher can put on a commit.
+  const kept = repo.push(BYPASS_LOGIN, "Add a changeset", { ".changeset/a.md": "a\n" });
+
+  const dryKept = await repo.converge(options, true);
+  assert.equal(dryKept.pullRequest.draft, true);
+  assert.deepEqual(dryKept.unreviewedCommits, [kept]);
+  repo.calls.length = 0;
+  const held = await repo.converge(options);
+  assert.equal(held.pullRequest.unchanged, true);
+  assert.equal(held.pullRequest.draft, true);
+  assert.deepEqual(held.unreviewedCommits, [kept]);
+  assert.deepEqual(repo.calls, ["convertPullRequestToDraft"]);
+
+  repo.advanceMain({ "README.md": "hello again\n" });
+  const replayed = await repo.converge(options);
+  assert.equal(replayed.pullRequest.updated, true);
+  assert.equal(replayed.pullRequest.draft, true);
+  assert.deepEqual(replayed.unreviewedCommits, [repo.state.branch]);
+  assert.equal(reads, 0);
+
+  // The next run that confirms it trusts the author again, and lifts its own draft.
+  repo.calls.length = 0;
+  const trusted = await repo.converge({ ...options, protectConvergeInPlace: true });
+  assert.equal(trusted.unreviewedCommits, undefined);
+  assert.equal(trusted.pullRequest.draft, false);
+  assert.deepEqual(repo.calls, ["markPullRequestReadyForReview"]);
+});
+
+test("a draft the sweep lifted while its description update failed is not lifted again once a maintainer drafts it", async () => {
+  const repo = gitRepo();
+  await repo.converge();
+  repo.push("alice", "Edit the readme", { "README.md": "mine\n" });
+  assert.equal((await repo.converge()).pullRequest.draft, true);
+
+  // The lift tick: the commit no longer applies, and the description update fails.
+  repo.advanceMain({ "README.md": "hello again\n" });
+  repo.state.failBodyUpdates = true;
+  repo.calls.length = 0;
+  const released = await repo.converge(EDITED);
+  assert.equal(released.pullRequest.draft, false);
+  assert.match(released.bodyUpdateError, /description update refused/);
+  assert.deepEqual(repo.calls, ["createCommit", "setBranchRef", "markPullRequestReadyForReview"]);
+
+  repo.state.failBodyUpdates = false;
+  repo.draftByHand();
+  repo.advanceMain({ "README.md": "and again\n" });
+  repo.calls.length = 0;
+  const handDrafted = await repo.converge(EDITED);
+  assert.equal(handDrafted.pullRequest.draft, true);
+  assert.deepEqual(repo.calls, ["createCommit", "setBranchRef"]);
+  assert.equal(repo.state.draft, true);
+});
+
+test("a draft the sweep placed while its description update failed is lifted once the unreviewed commit is dropped", async () => {
+  const repo = gitRepo();
+  await repo.converge();
+  const clash = repo.push("alice", "Edit the readme", { "README.md": "mine\n" });
+
+  // The converting tick: the description update fails.
+  repo.state.failBodyUpdates = true;
+  repo.calls.length = 0;
+  const held = await repo.converge();
+  assert.equal(held.pullRequest.draft, true);
+  assert.deepEqual(held.unreviewedCommits, [clash]);
+  assert.match(held.bodyUpdateError, /description update refused/);
+  assert.deepEqual(repo.calls, ["convertPullRequestToDraft"]);
+  assert.doesNotMatch(repo.state.body, /bypass list/);
+
+  repo.advanceMain({ "README.md": "hello again\n" });
+  repo.calls.length = 0;
+  const released = await repo.converge(EDITED);
+  assert.deepEqual(released.droppedCommits, [clash]);
+  assert.equal(released.pullRequest.draft, false);
+  assert.deepEqual(repo.calls, ["createCommit", "setBranchRef", "markPullRequestReadyForReview"]);
+  assert.equal(repo.state.draft, false);
+});
+
+test("findDraftPlacer names the actor of a PR's latest conversion to draft, else its author, in REST form", async () => {
+  const cases = [
+    {
+      node: {
+        author: { __typename: "User", login: "alice" },
+        timelineItems: { nodes: [{ actor: { __typename: "Bot", login: APP_SLUG } }] },
+      },
+      placer: CONVERGER_LOGIN,
+    },
+    {
+      node: {
+        author: { __typename: "Bot", login: APP_SLUG },
+        timelineItems: { nodes: [{ actor: { __typename: "User", login: "maintainer" } }] },
+      },
+      placer: "maintainer",
+    },
+    {
+      node: { author: { __typename: "Bot", login: APP_SLUG }, timelineItems: { nodes: [] } },
+      placer: CONVERGER_LOGIN,
+    },
+    {
+      node: { author: null, timelineItems: { nodes: [] } },
+      placer: undefined,
+    },
+  ];
+  for (const { node, placer } of cases) {
+    const fetch = fakeFetch([{ match: "/graphql", method: "POST", body: { data: { node } } }]);
+    const client = new ContentsClient({ token: "t", fetch });
+    assert.equal(await client.findDraftPlacer(OWNER, REPO, 7, "PR_7"), placer);
+    assert.deepEqual(fetch.calls[0].body.variables, { id: "PR_7" });
+    assert.match(fetch.calls[0].body.query, /CONVERT_TO_DRAFT_EVENT/);
+  }
+
+  const failing = fakeFetch([
+    { match: "/graphql", method: "POST", body: { errors: [{ message: "Not permitted" }] } },
+  ]);
+  await assert.rejects(
+    () =>
+      new ContentsClient({ token: "t", fetch: failing }).findDraftPlacer(OWNER, REPO, 7, "PR_7"),
+    /Failed to read who drafted TheVoskamps\/example#7: Not permitted/,
+  );
 });

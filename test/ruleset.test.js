@@ -10,7 +10,7 @@ import {
   DEFAULT_PR_AUTOMATION_IDENTITY,
   buildDesiredConvergeRuleset,
   convergeProtectConvergeRuleset,
-  convergeRulesets,
+  convergeProtectConverge,
   CONVERGE_RULESET_NAME,
   CONVERGE_BRANCH,
 } from "../dist/index.js";
@@ -486,9 +486,6 @@ function fakeClient(overrides = {}) {
       calls.push({ op: "update", id, body });
       return { kind: "ok", ruleset: { id, ...body } };
     },
-    deleteRuleset: async (o, r, id) => {
-      calls.push({ op: "delete", id });
-    },
   };
   return { calls, client: { ...base, ...overrides } };
 }
@@ -743,7 +740,7 @@ test("protect-converge's bypass actors are the admin role and each given App, al
   ]);
 });
 
-test("convergeRulesets gives protect-converge every App on the protect-main bypass list it leaves", async () => {
+test("convergeProtectConverge gives protect-converge the sweep's Apps and every other App on the live protect-main bypass list", async () => {
   const team = { actor_id: 99, actor_type: "Team", bypass_mode: "pull_request" };
   const extraApp = { actor_id: 77, actor_type: "Integration", bypass_mode: "pull_request" };
   const desired = buildDesiredRuleset(APPS);
@@ -753,15 +750,16 @@ test("convergeRulesets gives protect-converge every App on the protect-main bypa
       id: 7,
       source_type: "Repository",
       ...desired,
+      // Neither of the sweep's Apps is on it yet.
       bypass_actors: [ADMIN, team, extraApp],
     }),
   });
-  const result = await convergeRulesets(client, "O", "r", "main", APPS, false);
-  assert.equal(result.outcome, "updated");
-  assert.deepEqual(result.protectConverge, { outcome: "created" });
-  const created = calls.find((c) => c.op === "create");
-  assert.equal(created.body.name, CONVERGE_RULESET_NAME);
-  assert.deepEqual(actorKeys(created.body), [
+  const uninstalled = { slug: "not-installed", appId: undefined };
+  const result = await convergeProtectConverge(client, "O", "r", [...APPS, uninstalled], false);
+  assert.deepEqual(result, { outcome: "created" });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].body.name, CONVERGE_RULESET_NAME);
+  assert.deepEqual(actorKeys(calls[0].body), [
     "Integration:3835765:always",
     "Integration:4319606:always",
     "Integration:77:always",
@@ -769,16 +767,22 @@ test("convergeRulesets gives protect-converge every App on the protect-main bypa
   ]);
 });
 
-test("convergeRulesets under dryRun decides protect-converge from the protect-main a real run would create, without writing", async () => {
-  const { client, calls } = fakeClient();
-  const result = await convergeRulesets(client, "O", "r", "main", APPS, true);
-  assert.equal(result.outcome, "created");
-  assert.deepEqual([...result.bypassAppIds].sort(), [3835765, 4319606]);
-  assert.deepEqual(result.protectConverge, { outcome: "created" });
-  assert.equal(calls.length, 0);
+test("convergeProtectConverge on a repo with no protect-main yet lets the sweep's Apps push, and under dryRun writes nothing", async () => {
+  for (const dryRun of [false, true]) {
+    const { client, calls } = fakeClient();
+    assert.deepEqual(await convergeProtectConverge(client, "O", "r", APPS, dryRun), {
+      outcome: "created",
+    });
+    assert.deepEqual(
+      calls.map((c) => actorKeys(c.body)),
+      dryRun
+        ? []
+        : [["Integration:3835765:always", "Integration:4319606:always", "RepositoryRole:5:always"]],
+    );
+  }
 });
 
-test("convergeRulesets converges both rulesets under an active org branch ruleset exactly as without one, deleting nothing", async () => {
+test("protect-main and protect-converge converge under an active org branch ruleset exactly as without one, deleting nothing", async () => {
   // Org rulesets on the default branch, one of each converged name among
   // them: GitHub enforces them alongside the repo's own, so none stands in
   // for protect-main or protect-converge, and none is taken for the repo copy.
@@ -817,20 +821,21 @@ test("convergeRulesets converges both rulesets under an active org branch rulese
     },
   ];
   for (const { repoRulesets, getRuleset } of scenarios) {
+    // The fake client, like the real one, has no delete to call.
     const run = async (listed) => {
       const { client, calls } = fakeClient({
         listRulesets: async () => listed,
         ...(getRuleset !== undefined ? { getRuleset } : {}),
       });
-      const result = await convergeRulesets(client, "O", "r", "main", APPS, false);
-      return { result, calls };
+      const protectConverge = await convergeProtectConverge(client, "O", "r", APPS, false);
+      const main = await convergeProtectMainRuleset(client, "O", "r", "main", APPS, false);
+      return { protectConverge, main, calls };
     };
     const plain = await run(repoRulesets);
     const withOrg = await run([...orgRulesets, ...repoRulesets]);
     assert.deepEqual(withOrg, plain);
-    assert.ok(!withOrg.calls.some((c) => c.op === "delete"));
-    assert.equal(withOrg.result.outcome, repoRulesets.length === 0 ? "created" : "updated");
-    assert.deepEqual(withOrg.result.protectConverge, { outcome: "created" });
+    assert.equal(withOrg.main.outcome, repoRulesets.length === 0 ? "created" : "updated");
+    assert.deepEqual(withOrg.protectConverge, { outcome: "created" });
   }
 });
 

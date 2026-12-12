@@ -173,6 +173,24 @@ interface RawGraphQlResponse {
   readonly errors?: readonly { readonly message: string }[];
 }
 
+/** A GraphQL actor, such as a PR's author or the actor of a timeline event. */
+interface RawGraphQlActor {
+  readonly __typename: string;
+  readonly login: string;
+}
+
+/** The response to {@link ContentsClient.findDraftPlacer}'s query. */
+interface RawDraftPlacerResponse extends RawGraphQlResponse {
+  readonly data?: {
+    readonly node: {
+      readonly author: RawGraphQlActor | null;
+      readonly timelineItems: {
+        readonly nodes: readonly { readonly actor: RawGraphQlActor | null }[];
+      };
+    } | null;
+  };
+}
+
 /** Config for {@link ContentsClient}. */
 export interface ContentsClientOptions {
   /** A bearer token with `contents: write` + `pull_requests: write`. */
@@ -813,5 +831,48 @@ export class ContentsClient {
       nodeId,
       `Failed to mark ${owner}/${repo}#${number} ready for review`,
     );
+  }
+
+  /**
+   * The login of the account that made an open draft PR a draft: the actor
+   * of its latest conversion to draft, or its author when it has none, since
+   * it was then opened as one. GitHub records the conversion with the draft
+   * state itself, so the answer cannot fall out of step with it. An App's
+   * login is its REST form, `<slug>[bot]`, which GraphQL spells `<slug>`.
+   * `undefined` when GitHub names no account, as for a deleted one.
+   */
+  async findDraftPlacer(
+    owner: string,
+    repo: string,
+    number: number,
+    nodeId: string,
+  ): Promise<string | undefined> {
+    const what = `Failed to read who drafted ${owner}/${repo}#${number}`;
+    const actor = "{ __typename login }";
+    const res = await this.doFetch(`${this.apiBase}/graphql`, {
+      method: "POST",
+      headers: { ...this.headers(), "content-type": "application/json" },
+      body: JSON.stringify({
+        query:
+          `query($id: ID!) { node(id: $id) { ... on PullRequest { author ${actor} ` +
+          `timelineItems(last: 1, itemTypes: [CONVERT_TO_DRAFT_EVENT]) ` +
+          `{ nodes { ... on ConvertToDraftEvent { actor ${actor} } } } } } }`,
+        variables: { id: nodeId },
+      }),
+    });
+    const body = await this.json<RawDraftPlacerResponse>(res, what);
+    if (body.errors && body.errors.length > 0) {
+      throw new Error(`${what}: ${body.errors.map((e) => e.message).join("; ")}`);
+    }
+    const node = body.data?.node;
+    if (!node) {
+      throw new Error(`${what}: no such pull request`);
+    }
+    const placer =
+      node.timelineItems.nodes.length > 0 ? node.timelineItems.nodes[0].actor : node.author;
+    if (!placer) {
+      return undefined;
+    }
+    return placer.__typename === "Bot" ? `${placer.login}[bot]` : placer.login;
   }
 }

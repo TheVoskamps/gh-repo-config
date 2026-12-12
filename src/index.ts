@@ -92,6 +92,7 @@ export {
   type SweepGhasResult,
   type SweepDefaultSetupResult,
   type SweepRulesetResult,
+  type SweepProtectConvergeResult,
   type SweepOptions,
 } from "./sweep.js";
 
@@ -213,7 +214,7 @@ export {
 export {
   convergeProtectMainRuleset,
   convergeProtectConvergeRuleset,
-  convergeRulesets,
+  convergeProtectConverge,
   readProtectMainBypassAppIds,
   buildDesiredRuleset,
   buildDesiredConvergeRuleset,

@@ -285,6 +285,74 @@ test("a file-converge failure marks the repo failed even when convergeGhas succe
   assert.equal(report.ghasResults[0].repo, "fixture-opt-in");
 });
 
+test("protect-converge converges before file convergence on every due repo, and file convergence learns whether it is in place", async () => {
+  const client = fakeClient({
+    defaultMode: "opt-out",
+    repos: [
+      { repo: "fixture-guarded", mode: "opt-in", version: "0.1.0" },
+      { repo: "fixture-unguarded", mode: "opt-in", version: "0.1.0" },
+    ],
+  });
+  const order = [];
+  const logs = [];
+  const report = await runSweep(client, "TheVoskamps", V, {
+    log: (m) => logs.push(m),
+    convergeProtectConverge: (repo) => {
+      order.push(`protect-converge ${repo}`);
+      if (repo === "fixture-unguarded") throw new Error("boom-ruleset");
+      return { outcome: "created" };
+    },
+    converge: (repo, protectConvergeInPlace) => {
+      order.push(`converge ${repo} ${protectConvergeInPlace}`);
+      return { changed: [".github/dependabot.yml"], noop: false };
+    },
+    // The protect-main step defers both repos, whose PRs never merge.
+    convergeRuleset: () => {
+      throw new Error("protect-main must wait for the PR to merge");
+    },
+  });
+
+  assert.deepEqual(order, [
+    "protect-converge fixture-guarded",
+    "converge fixture-guarded true",
+    "protect-converge fixture-unguarded",
+    "converge fixture-unguarded false",
+  ]);
+  assert.deepEqual(report.protectConvergeResults, [
+    { repo: "fixture-guarded", result: { outcome: "created" } },
+  ]);
+  assert.ok(logs.includes("  fixture-guarded: protect-converge ruleset: created"));
+  // While its converger PR is open, a repo still gets protect-converge.
+  assert.deepEqual(report.rulesetDeferred, ["fixture-guarded"]);
+  assert.ok(logs.some((l) => l.startsWith("  fixture-guarded: protect-main ruleset deferred — ")));
+  // A failed protect-converge fails the repo, and its file result still surfaces.
+  assert.deepEqual(report.failed, ["fixture-unguarded"]);
+  const failed = report.results.find((r) => r.repo === "fixture-unguarded");
+  assert.match(failed.reason, /protect-converge ruleset convergence failed: boom-ruleset/);
+  assert.deepEqual(
+    report.convergeResults.map((c) => c.repo),
+    ["fixture-guarded", "fixture-unguarded"],
+  );
+  assert.deepEqual(report.stamped, []);
+});
+
+test("without a protect-converge step, file convergence is told it is not in place", async () => {
+  const client = fakeClient({
+    defaultMode: "opt-out",
+    repos: [{ repo: "fixture-opt-in", mode: "opt-in", version: "0.1.0" }],
+  });
+  const seen = [];
+  const report = await runSweep(client, "TheVoskamps", V, {
+    log: () => {},
+    converge: (repo, protectConvergeInPlace) => {
+      seen.push(protectConvergeInPlace);
+    },
+  });
+  assert.deepEqual(seen, [false]);
+  assert.deepEqual(report.protectConvergeResults, []);
+  assert.deepEqual(report.stamped, ["fixture-opt-in"]);
+});
+
 test("a declared default of opt-in converges the unset repo", async () => {
   const client = fakeClient({
     defaultMode: "opt-in",
@@ -561,7 +629,8 @@ test("runSweepFromEnv drives runSweep against the real CURRENT_VERSION", async (
       };
     }
     // Ruleset convergence: no existing ruleset, so the converger creates
-    // protect-main and then protect-converge.
+    // protect-converge before file convergence and protect-main after the
+    // merge pass.
     if (url.includes("/rulesets") && method === "GET" && !url.match(/\/rulesets\/\d+/)) {
       return { ok: true, status: 200, statusText: "OK", json: async () => [] };
     }
@@ -741,6 +810,9 @@ test("runSweepFromEnv drives runSweep against the real CURRENT_VERSION", async (
     assert.equal(report.rulesetResults[0].repo, "fixture-behind");
     assert.equal(report.rulesetResults[0].result.outcome, "created");
     assert.equal(report.rulesetResults[0].result.uninstalledApps, undefined);
+    assert.deepEqual(report.protectConvergeResults, [
+      { repo: "fixture-behind", result: { outcome: "created" } },
+    ]);
 
     // Finding: runSweepFromEnv's converge callback must not discard the
     // ConvergeResult — the real convergeRepoFiles() write path opened a

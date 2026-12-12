@@ -7,11 +7,14 @@ held twice: `src/converge/writer.ts` puts it in draft state, which binds
 every merge mechanism including GitHub-native auto-merge, and the merge
 pass's `humanApprovalPaths` refuses it, which holds it while a human has
 marked it ready without merging. A converger PR keeping another author's
-commit that no `protect-main` bypass App authored is held the same two
-ways, the merge pass refusing it on the writer's `unreviewedCommits`.
-Neither lock is removed as redundant with the other, and that author
-test is not removed as redundant with the `protect-converge` ruleset,
-which limits who can push the converge branch.
+commit that no `protect-main` bypass App is known to have pushed is held
+the same two ways, the merge pass refusing it on the writer's
+`unreviewedCommits`. Neither lock is removed as redundant with the
+other, and that author test is not removed as redundant with the
+`protect-converge` ruleset, which limits who can push the converge
+branch. The author test trusts a commit's author only on a run that
+confirmed `protect-converge` in place, so that ruleset is converged
+before the writer on every run and never waits on the converger PR.
 
 ## The sweeper hold policy has one definition
 

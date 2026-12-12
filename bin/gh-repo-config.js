@@ -108,6 +108,12 @@ switch (command) {
             (extra.length > 0 ? ` (${extra.join("; ")})` : ""),
         );
       }
+      for (const { repo, result } of report.protectConvergeResults) {
+        console.log(
+          `  ${repo}: protect-converge ruleset ${result.outcome}` +
+            (result.changedFields ? ` (changed: ${result.changedFields.join(", ")})` : ""),
+        );
+      }
       for (const repo of report.rulesetDeferred) {
         console.log(
           `  ${repo}: protect-main ruleset deferred — file PR not yet merged, ` +

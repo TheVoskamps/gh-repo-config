@@ -1,22 +1,21 @@
 /**
- * The ruleset convergence step. Pure API mutation — no files, no PR.
- * Creates or converges (in place) the repo-level `protect-main` ruleset
- * to the canonical shape carried in
- * `assets/protect-main-ruleset.json`. Then it converges the repo-level
- * `protect-converge` ruleset from `assets/protect-converge-ruleset.json`,
- * which lets only the repository admin role and the Apps on that
- * `protect-main` bypass list create, update or delete the converger's
- * work branch. Both are converged whatever org-level rulesets also target
- * the repo's branches: GitHub enforces every ruleset targeting a branch
- * together, so an org ruleset never stands in for either.
+ * The ruleset convergence steps. Pure API mutation — no files, no PR.
+ * {@link convergeProtectMainRuleset} creates or converges (in place) the
+ * repo-level `protect-main` ruleset to the canonical shape carried in
+ * `assets/protect-main-ruleset.json`. {@link convergeProtectConverge}
+ * converges the repo-level `protect-converge` ruleset from
+ * `assets/protect-converge-ruleset.json`, which lets only the repository
+ * admin role, the Apps the sweep makes `protect-main` bypass actors and
+ * every other App on that bypass list create, update or delete the
+ * converger's work branch. Both are converged whatever org-level rulesets
+ * also target the repo's branches: GitHub enforces every ruleset targeting
+ * a branch together, so an org ruleset never stands in for either.
  *
  * The decision logic (build the desired body, semantic-compare desired vs
  * existing) is factored into pure functions so the sweep's unit tests can
  * exercise create / update / unchanged / bypass-union /
- * code_quality-retry without a live API.
- * {@link convergeProtectMainRuleset} and
- * {@link convergeProtectConvergeRuleset} are the thin I/O orchestration on
- * top, and {@link convergeRulesets} runs them in that order.
+ * code_quality-retry without a live API; the exported converge functions
+ * are the thin I/O orchestration on top.
  */
 import { readAssetText } from "./assets.js";
 import type {
@@ -40,10 +39,7 @@ const DEFAULT_BRANCH_SYMBOLIC = "~DEFAULT_BRANCH";
 /** How one repo's ruleset convergence settled. */
 export type RulesetOutcome = "created" | "updated" | "unchanged";
 
-/**
- * Full result of converging one repo's `protect-main` ruleset, and, from
- * {@link convergeRulesets}, its `protect-converge` ruleset.
- */
+/** Full result of converging one repo's `protect-main` ruleset. */
 export interface RulesetConvergeResult {
   readonly outcome: RulesetOutcome;
   /** For `updated`: the field names that differed. */
@@ -52,14 +48,6 @@ export interface RulesetConvergeResult {
   readonly uninstalledApps?: readonly string[];
   /** Set when the `code_quality` rule was dropped after a 422. */
   readonly codeQualitySkipped?: boolean;
-  /**
-   * The app_ids of the Apps, in any bypass mode, on the repo's own
-   * `protect-main` bypass list as this step leaves it, or under `dryRun` as a
-   * real run would.
-   */
-  readonly bypassAppIds: readonly number[];
-  /** How {@link convergeRulesets} settled the repo's `protect-converge` ruleset. */
-  readonly protectConverge?: ProtectConvergeResult;
 }
 
 /** How one repo's `protect-converge` ruleset convergence settled. */
@@ -463,12 +451,10 @@ export async function convergeProtectMainRuleset(
   const desired = buildDesiredRuleset(appBypass);
 
   if (!existingRepoCopy) {
-    const bypassAppIds = appIdsOf(desired.bypass_actors);
     if (dryRun) {
       return {
         outcome: "created",
         ...(uninstalledApps.length > 0 ? { uninstalledApps } : {}),
-        bypassAppIds,
       };
     }
     const write = await writeWithCodeQualityRetry(desired, (body) =>
@@ -478,7 +464,6 @@ export async function convergeProtectMainRuleset(
       outcome: "created",
       ...(uninstalledApps.length > 0 ? { uninstalledApps } : {}),
       ...(write.codeQualitySkipped ? { codeQualitySkipped: true } : {}),
-      bypassAppIds,
     };
   }
 
@@ -491,15 +476,11 @@ export async function convergeProtectMainRuleset(
     bypass_actors: unionBypassActors(existing.bypass_actors, desired.bypass_actors),
   };
   const { changed: changedFields } = rulesetSemanticDiff(desiredWithUnion, existing, defaultBranch);
-  // With nothing changed, the existing list already holds every desired
-  // actor, so the union is that list.
-  const bypassAppIds = appIdsOf(desiredWithUnion.bypass_actors);
 
   if (changedFields.length === 0) {
     return {
       outcome: "unchanged",
       ...(uninstalledApps.length > 0 ? { uninstalledApps } : {}),
-      bypassAppIds,
     };
   }
 
@@ -508,7 +489,6 @@ export async function convergeProtectMainRuleset(
       outcome: "updated",
       changedFields,
       ...(uninstalledApps.length > 0 ? { uninstalledApps } : {}),
-      bypassAppIds,
     };
   }
 
@@ -520,7 +500,6 @@ export async function convergeProtectMainRuleset(
     changedFields,
     ...(uninstalledApps.length > 0 ? { uninstalledApps } : {}),
     ...(write.codeQualitySkipped ? { codeQualitySkipped: true } : {}),
-    bypassAppIds,
   };
 }
 
@@ -595,21 +574,21 @@ export function convergeRulesetSemanticDiff(
 
 /**
  * Converge one repo's `protect-converge` ruleset to
- * {@link buildDesiredConvergeRuleset}`(bypassAppIds)`: create it when the
+ * {@link buildDesiredConvergeRuleset}`(appIds)`: create it when the
  * repo has no repo-level copy, replace its body when it differs, and
  * otherwise leave it.
  *
- * @param bypassAppIds the app_ids on the repo's `protect-main` bypass list.
+ * @param appIds the app_ids of the Apps that may push the work branch.
  * @param dryRun when `true`, decide and report without writing.
  */
 export async function convergeProtectConvergeRuleset(
   client: RulesetsClient,
   owner: string,
   repo: string,
-  bypassAppIds: readonly number[],
+  appIds: readonly number[],
   dryRun: boolean,
 ): Promise<ProtectConvergeResult> {
-  const desired = buildDesiredConvergeRuleset(bypassAppIds);
+  const desired = buildDesiredConvergeRuleset(appIds);
   const summary = (await client.listRulesets(owner, repo)).find(
     (r) => r.name === CONVERGE_RULESET_NAME && r.source_type !== "Organization",
   );
@@ -643,35 +622,27 @@ function assertWritten(result: RulesetWriteResult, owner: string, repo: string):
 }
 
 /**
- * Converge one repo's rulesets: `protect-main` by
- * {@link convergeProtectMainRuleset}, then `protect-converge` by
- * {@link convergeProtectConvergeRuleset} from the bypass Apps that step left
- * on `protect-main`.
+ * Converge one repo's `protect-converge` ruleset by
+ * {@link convergeProtectConvergeRuleset}, with the installed Apps among
+ * `appBypass` and every App on the repo's live `protect-main` bypass list as
+ * its App bypass actors. `appBypass` is what {@link convergeProtectMainRuleset}
+ * adds to that list, so a repo whose `protect-main` does not exist yet, or
+ * lacks them, still lets the converger push its work branch.
+ *
+ * @param appBypass the Apps the sweep makes `protect-main` bypass actors,
+ *   each with its resolved app_id, or `undefined` when not installed.
+ * @param dryRun when `true`, decide and report without writing.
  */
-export async function convergeRulesets(
+export async function convergeProtectConverge(
   client: RulesetsClient,
   owner: string,
   repo: string,
-  defaultBranch: string,
   appBypass: readonly AppBypass[],
   dryRun: boolean,
-): Promise<RulesetConvergeResult> {
-  const main = await convergeProtectMainRuleset(
-    client,
-    owner,
-    repo,
-    defaultBranch,
-    appBypass,
-    dryRun,
-  );
-  const protectConverge = await convergeProtectConvergeRuleset(
-    client,
-    owner,
-    repo,
-    main.bypassAppIds,
-    dryRun,
-  );
-  return { ...main, protectConverge };
+): Promise<ProtectConvergeResult> {
+  const live = await readProtectMainBypassAppIds(client, owner, repo);
+  const swept = appBypass.flatMap((a) => (a.appId === undefined ? [] : [a.appId]));
+  return convergeProtectConvergeRuleset(client, owner, repo, [...swept, ...live], dryRun);
 }
 
 /**
