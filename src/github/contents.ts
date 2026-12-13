@@ -352,15 +352,20 @@ export class ContentsClient {
    *
    * The compare API answers 404 "No common ancestor" when the two share no
    * history, as a branch left over from before a default-branch rewrite
-   * does. Every commit `headSha` reaches is then one `baseSha` lacks, so
-   * they are listed from `headSha`'s history instead. A 404 with any other
-   * message throws.
+   * does. Every commit `headSha` reaches is then one `baseSha` lacks, most
+   * of them the rewritten-away history the branch was based on, so only the
+   * newest are listed: see {@link ContentsClient.listCommitsAbove}, which
+   * `isBoundary` is passed to. A 404 with any other message throws.
+   *
+   * @param isBoundary in that case, whether a commit is the one the listing
+   *   stops at. Absent, no commit is.
    */
   async listCommitsBetween(
     owner: string,
     repo: string,
     baseSha: string,
     headSha: string,
+    isBoundary: (commit: BranchCommit) => boolean = () => false,
   ): Promise<BranchCommit[]> {
     const commits: BranchCommit[] = [];
     for (let page = 1; ; page++) {
@@ -369,7 +374,7 @@ export class ContentsClient {
         { headers: this.headers() },
       );
       if (page === 1 && res.status === 404 && (await isNoCommonAncestor(res))) {
-        return this.listCommitsReachable(owner, repo, headSha);
+        return this.listCommitsAbove(owner, repo, headSha, isBoundary);
       }
       const body = await this.json<RawCompare>(
         res,
@@ -385,31 +390,35 @@ export class ContentsClient {
   }
 
   /**
-   * List every commit `headSha` reaches, oldest first, each with the GitHub
-   * account its author is attributed to.
+   * List the commits of `headSha`'s history newer than the newest one
+   * `isBoundary` accepts, oldest first, each with the GitHub account its
+   * author is attributed to. The read is one page of that history, newest
+   * first, so when no commit on it is accepted, the listing is that page's
+   * commits: the whole history when it is shorter than a page.
    */
-  private async listCommitsReachable(
+  private async listCommitsAbove(
     owner: string,
     repo: string,
     headSha: string,
+    isBoundary: (commit: BranchCommit) => boolean,
   ): Promise<BranchCommit[]> {
+    const res = await this.doFetch(
+      `${this.apiBase}/repos/${owner}/${repo}/commits?sha=${headSha}&per_page=100`,
+      { headers: this.headers() },
+    );
+    const body = await this.json<RawCompare["commits"]>(
+      res,
+      `Failed to list the commits of ${headSha} for ${owner}/${repo}`,
+    );
     const newestFirst: BranchCommit[] = [];
-    for (let page = 1; ; page++) {
-      const res = await this.doFetch(
-        `${this.apiBase}/repos/${owner}/${repo}/commits?sha=${headSha}&per_page=100&page=${page}`,
-        { headers: this.headers() },
-      );
-      const body = await this.json<RawCompare["commits"]>(
-        res,
-        `Failed to list the commits of ${headSha} for ${owner}/${repo}`,
-      );
-      for (const c of body) {
-        newestFirst.push(toBranchCommit(c));
+    for (const c of body) {
+      const commit = toBranchCommit(c);
+      if (isBoundary(commit)) {
+        break;
       }
-      if (body.length < 100) {
-        return newestFirst.reverse();
-      }
+      newestFirst.push(commit);
     }
+    return newestFirst.reverse();
   }
 
   /**

@@ -125,7 +125,9 @@ export interface ConvergeResult {
    * existed with no open PR, as a closed PR leaves it: the SHAs of the
    * commits on it the default branch lacks whose GitHub author is not
    * `<appSlug>[bot]`, which resetting the branch discarded, or under
-   * `dryRun` would discard. Empty when every such commit is the App's.
+   * `dryRun` would discard. Empty when every such commit is the App's. On a
+   * branch sharing no history with the default branch, only the commits
+   * above its newest `<appSlug>[bot]` commit are named.
    */
   readonly discardedCommits?: readonly string[];
 }
@@ -511,7 +513,10 @@ async function attemptConverge(
 /**
  * When {@link CONVERGE_BRANCH} exists, the SHAs of its commits `baseSha`
  * lacks whose GitHub author is not `<appSlug>[bot]`; `undefined` when the
- * branch does not exist.
+ * branch does not exist. `baseSha` lacks every commit of a branch sharing
+ * no history with it, so from such a branch only the commits above its
+ * newest `<appSlug>[bot]` commit are taken: the ones people added on top of
+ * the converger's own.
  */
 async function leftoverBranchCommits(
   client: ContentsClient,
@@ -525,7 +530,13 @@ async function leftoverBranchCommits(
     return undefined;
   }
   const appLogin = appSlug === undefined ? undefined : `${appSlug}[bot]`;
-  const commits = await client.listCommitsBetween(owner, repo, baseSha, headSha);
+  const commits = await client.listCommitsBetween(
+    owner,
+    repo,
+    baseSha,
+    headSha,
+    (c) => appLogin !== undefined && c.authorLogin === appLogin,
+  );
   return commits
     .filter((c) => c.authorLogin === undefined || c.authorLogin !== appLogin)
     .map((c) => c.sha);

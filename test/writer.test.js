@@ -534,17 +534,20 @@ function compare404(message) {
 
 const NO_COMMON_ANCESTOR = "No common ancestor between basecommit and branchhead.";
 
-test("a work branch sharing no history with the default branch is reset, a PR opened, and its other authors' commits named", async () => {
+test("a work branch sharing no history with the default branch is reset, a PR opened, and the other authors' commits above the App's named", async () => {
   const fetch = fakeFetch([
     ...readRoutes({ treeEntries: {}, blobs: {} }),
     compare404(NO_COMMON_ANCESTOR),
     {
-      // The commit list is newest first.
-      match: "/commits?sha=branchhead&per_page=100&page=1",
+      // The commit list is newest first; `old1` and `old2` are the
+      // rewritten-away default-branch history the App's commit was based on.
+      match: "/commits?sha=branchhead&per_page=100",
       body: [
         branchCommit("u1", null),
-        branchCommit("appsha", `${APP_SLUG}[bot]`),
         branchCommit("h1", "ada"),
+        branchCommit("appsha", `${APP_SLUG}[bot]`),
+        branchCommit("old1", "ada"),
+        branchCommit("old2", null),
       ],
     },
     ...writeRoutes({ openPr: [], branch: true }),
@@ -583,23 +586,45 @@ test("a compare 404 other than no common ancestor throws, and writes no ref and 
   }
 });
 
-test("listCommitsBetween lists every page of the head's history, oldest first, when the two share no history", async () => {
+test("listCommitsBetween lists the head's commits above the boundary, oldest first, from one page, when the two share no history", async () => {
   const newest = Array.from({ length: 100 }, (_, i) => branchCommit(`n${i}`, "ada"));
-  const fetch = fakeFetch([
-    {
-      match: "/compare/base...head",
-      status: 404,
-      statusText: "Not Found",
-      body: { message: "No common ancestor between base and head." },
-    },
-    { match: "/commits?sha=head&per_page=100&page=1", body: newest },
-    { match: "/commits?sha=head&per_page=100&page=2", body: [branchCommit("root", null)] },
-  ]);
-  const client = new ContentsClient({ token: "t", fetch });
-  const commits = await client.listCommitsBetween(OWNER, REPO, "base", "head");
-  assert.equal(commits.length, 101);
-  assert.deepEqual(commits[0], { sha: "root" });
-  assert.deepEqual(commits[100], { sha: "n0", authorLogin: "ada" });
+  const isBoundary = (c) => c.authorLogin === "bot";
+  for (const [label, page, expected] of [
+    [
+      "a boundary commit",
+      [
+        branchCommit("n0", "ada"),
+        branchCommit("n1", null),
+        branchCommit("b", "bot"),
+        branchCommit("old", "ada"),
+      ],
+      [{ sha: "n1" }, { sha: "n0", authorLogin: "ada" }],
+    ],
+    [
+      "no boundary on a full page",
+      newest,
+      [...newest].reverse().map((c) => ({ sha: c.sha, authorLogin: "ada" })),
+    ],
+    [
+      "no boundary on a short history",
+      [branchCommit("n0", "ada"), branchCommit("root", null)],
+      [{ sha: "root" }, { sha: "n0", authorLogin: "ada" }],
+    ],
+  ]) {
+    const fetch = fakeFetch([
+      {
+        match: "/compare/base...head",
+        status: 404,
+        statusText: "Not Found",
+        body: { message: "No common ancestor between base and head." },
+      },
+      { match: "/commits?sha=head&per_page=100", body: page },
+    ]);
+    const client = new ContentsClient({ token: "t", fetch });
+    const commits = await client.listCommitsBetween(OWNER, REPO, "base", "head", isBoundary);
+    assert.deepEqual(commits, expected, label);
+    assert.equal(fetch.calls.filter((c) => c.url.includes("/commits?")).length, 1, label);
+  }
 });
 
 test("findBranchHeadSha reads a branch's head, and undefined for an absent branch", async () => {
