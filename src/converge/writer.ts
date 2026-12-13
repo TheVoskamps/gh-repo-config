@@ -346,11 +346,6 @@ async function attemptConverge(
     };
   }
 
-  // Create a blob per changed file, then one tree overlaying them on the
-  // default-branch head's tree, then — unless an open PR's branch already
-  // holds that tree on that base — a commit, then point the work branch
-  // at it. The git-data flow lets each tree entry carry an explicit mode,
-  // so scripts land 100755. A dry run creates none of them.
   const changedPaths = changed.map((f) => f.path);
 
   // Whether the work branch exists decides create versus update. An open
@@ -363,6 +358,11 @@ async function attemptConverge(
       ? await leftoverBranchCommits(client, owner, repo, baseSha, options.appSlug)
       : undefined;
 
+  // Create a blob per changed file, then one tree overlaying them on the
+  // default-branch head's tree, then — unless an open PR's branch already
+  // holds that tree on that base — a commit, then point the work branch
+  // at it. The git-data flow lets each tree entry carry an explicit mode,
+  // so scripts land 100755. A dry run creates none of them.
   const treeSha = dryRun
     ? undefined
     : await createConvergedTree(client, owner, repo, baseSha, changed);
