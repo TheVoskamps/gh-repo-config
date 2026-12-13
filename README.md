@@ -139,8 +139,10 @@ A pin is a line of the form
 version, and pins are matched by action and subpath together, so
 `github/codeql-action/init` and `github/codeql-action/analyze` are
 reconciled separately. Where the repo's copy pins one action and subpath
-at several versions, the highest is the one compared, and every
-occurrence in the written file ends on it.
+at several versions, the highest is the one compared, against each of
+the payload's lines for that action and subpath in turn: a line it is
+newer than takes it when its SHA passes the tag check, and every other
+line is written with the payload's pin.
 
 A tag lookup that fails for any reason other than the tag not existing
 fails the repo's file convergence for that run, so a transient error
