@@ -455,15 +455,30 @@ async function attemptConverge(
     };
   }
 
-  const created = await client.createPullRequest(
-    owner,
-    repo,
-    CONVERGE_BRANCH,
-    defaultBranch,
-    "Converge repo configuration",
-    body,
-    draft,
-  );
+  // The reset above has already discarded the other authors' commits, so a
+  // failure to open the PR rethrows with their SHAs in the message, which is
+  // the only place the sweep's failure line can report them from.
+  let created: { number: number; url: string };
+  try {
+    created = await client.createPullRequest(
+      owner,
+      repo,
+      CONVERGE_BRANCH,
+      defaultBranch,
+      "Converge repo configuration",
+      body,
+      draft,
+    );
+  } catch (err) {
+    if (discardedCommits === undefined || discardedCommits.length === 0) {
+      throw err;
+    }
+    const msg = err instanceof Error ? err.message : String(err);
+    throw new Error(
+      `${msg}; other authors' commits discarded from the branch: ${discardedCommits.join(", ")}`,
+      { cause: err },
+    );
+  }
   return {
     changed: changedPaths,
     pullRequest: {

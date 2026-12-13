@@ -415,6 +415,47 @@ test("a work branch with no open PR is updated onto this run's commit alone, wit
   assert.deepEqual(result.discardedCommits, ["humansha"]);
 });
 
+test("a PR create that fails after the reset throws an error naming the discarded commits", async () => {
+  for (const [label, commits, suffix] of [
+    [
+      "other authors' commits",
+      [
+        branchCommit("appsha", `${APP_SLUG}[bot]`),
+        branchCommit("h1", "ada"),
+        branchCommit("h2", null),
+      ],
+      "; other authors' commits discarded from the branch: h1, h2",
+    ],
+    ["the App's alone", [branchCommit("appsha", `${APP_SLUG}[bot]`)], ""],
+  ]) {
+    const fetch = fakeFetch([
+      ...readRoutes({ treeEntries: {}, blobs: {} }),
+      {
+        match: "/pulls",
+        method: "POST",
+        status: 422,
+        statusText: "Unprocessable Entity",
+      },
+      ...writeRoutes({ openPr: [], branch: true, branchCommits: commits }),
+    ]);
+    const client = new ContentsClient({ token: "t", fetch });
+    const err = await convergeRepoFiles(client, OWNER, REPO, false, { appSlug: APP_SLUG }).then(
+      () => assert.fail(`${label}: expected a rejection`),
+      (e) => e,
+    );
+    assert.equal(
+      err.message,
+      `Failed to create PR for ${OWNER}/${REPO}: 422 Unprocessable Entity${suffix}`,
+      label,
+    );
+    assert.deepEqual(
+      refWrites(fetch).map((c) => [c.method, c.body]),
+      [["PATCH", { sha: "newcommit", force: true }]],
+      label,
+    );
+  }
+});
+
 test("a work branch with no open PR names every commit GitHub does not attribute to the App", async () => {
   for (const [label, commits, appSlug, named] of [
     ["the App's alone", [branchCommit("a1", `${APP_SLUG}[bot]`)], APP_SLUG, []],
