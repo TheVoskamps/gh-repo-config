@@ -27,11 +27,13 @@ interface Pin {
   readonly sha: string;
   /** The spacing and `#` between the SHA and the version. */
   readonly separator: string;
+  /** The version comment's major, minor and patch, as numbers so they compare numerically. */
   readonly version: readonly [number, number, number];
   /** Whitespace after the version, a CRLF file's `\r` included. */
   readonly trailing: string;
 }
 
+/** A pin line. {@link parsePin} reads its capture groups by position. */
 const PIN_LINE =
   /^(\s*(?:-\s+)?uses:\s+)([\w.-]+\/[\w.-]+)((?:\/[^\s@]+)?)@([0-9a-f]{40})(\s+#\s*)v(\d+)\.(\d+)\.(\d+)(\s*)$/;
 
@@ -42,6 +44,7 @@ const PIN_LINE =
  */
 export type TagCommitLookup = (action: string, tag: string) => Promise<string | undefined>;
 
+/** `line`'s parts, or `undefined` when it is not a pin line. */
 function parsePin(line: string): Pin | undefined {
   const m = PIN_LINE.exec(line);
   if (!m) {
@@ -63,6 +66,7 @@ function compareVersions(a: Pin["version"], b: Pin["version"]): number {
   return a[0] - b[0] || a[1] - b[1] || a[2] - b[2];
 }
 
+/** The tag `pin`'s version comment names in the action repository, `vX.Y.Z`. */
 function versionTag(pin: Pin): string {
   return `v${pin.version.join(".")}`;
 }
