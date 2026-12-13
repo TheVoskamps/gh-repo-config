@@ -217,7 +217,7 @@ test("empty target → all files changed, blobs+tree+commit+ref+PR created", asy
   });
 
   // A blob was created per changed file; a new ref was created (POST),
-  // not force-updated (PATCH), since no PR was open.
+  // not force-updated (PATCH), since no work branch existed.
   const blobPosts = fetch.calls.filter((c) => c.method === "POST" && c.url.includes("/git/blobs"));
   assert.equal(blobPosts.length, result.changed.length);
   assert.equal(
