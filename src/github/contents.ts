@@ -17,7 +17,10 @@
  *
  * REST surface used:
  * - Repo metadata (default branch): `GET /repos/{o}/{r}`.
- * - Branch head SHA: `GET /repos/{o}/{r}/git/ref/heads/{branch}`.
+ * - Branch head SHA, or whether the branch exists:
+ *   `GET /repos/{o}/{r}/git/ref/heads/{branch}`.
+ * - A branch's commits the default branch lacks, with their GitHub
+ *   authors: `GET /repos/{o}/{r}/compare/{base}...{head}`.
  * - Recursive tree read (existing path → blob or gitlink sha + mode):
  *   `GET /repos/{o}/{r}/git/trees/{sha}?recursive=1`.
  * - Blob content read (compare existing vs desired):
@@ -113,6 +116,24 @@ interface RawCommit {
 export interface CommitInfo {
   readonly treeSha: string;
   readonly parentShas: readonly string[];
+}
+
+interface RawCompare {
+  readonly total_commits: number;
+  readonly commits: readonly {
+    readonly sha: string;
+    readonly author: { readonly login: string } | null;
+  }[];
+}
+
+/** A commit on a branch, as the compare API attributes it. */
+export interface BranchCommit {
+  readonly sha: string;
+  /**
+   * The login of the GitHub account the commit's author is attributed to,
+   * or `undefined` when GitHub attributes it to none.
+   */
+  readonly authorLogin?: string;
 }
 
 interface RawContentsFile {
@@ -240,6 +261,55 @@ export class ContentsClient {
       `Failed to read ref heads/${branch} for ${owner}/${repo}`,
     );
     return body.object.sha;
+  }
+
+  /** Read a branch's head commit SHA, or `undefined` when the branch does not exist. */
+  async findBranchHeadSha(
+    owner: string,
+    repo: string,
+    branch: string,
+  ): Promise<string | undefined> {
+    const res = await this.doFetch(
+      `${this.apiBase}/repos/${owner}/${repo}/git/ref/heads/${branch}`,
+      { headers: this.headers() },
+    );
+    if (res.status === 404) {
+      return undefined;
+    }
+    const body = await this.json<RawRef>(
+      res,
+      `Failed to read ref heads/${branch} for ${owner}/${repo}`,
+    );
+    return body.object.sha;
+  }
+
+  /**
+   * List the commits `headSha` reaches that `baseSha` does not, oldest
+   * first, each with the GitHub account its author is attributed to.
+   */
+  async listCommitsBetween(
+    owner: string,
+    repo: string,
+    baseSha: string,
+    headSha: string,
+  ): Promise<BranchCommit[]> {
+    const commits: BranchCommit[] = [];
+    for (let page = 1; ; page++) {
+      const res = await this.doFetch(
+        `${this.apiBase}/repos/${owner}/${repo}/compare/${baseSha}...${headSha}?per_page=100&page=${page}`,
+        { headers: this.headers() },
+      );
+      const body = await this.json<RawCompare>(
+        res,
+        `Failed to compare ${headSha} with ${baseSha} for ${owner}/${repo}`,
+      );
+      for (const c of body.commits) {
+        commits.push(c.author ? { sha: c.sha, authorLogin: c.author.login } : { sha: c.sha });
+      }
+      if (body.commits.length === 0 || commits.length >= body.total_commits) {
+        return commits;
+      }
+    }
   }
 
   /**
@@ -414,17 +484,16 @@ export class ContentsClient {
   }
 
   /**
-   * Point the work branch at `commitSha`. Creates the ref when it does
-   * not exist; otherwise force-updates it (the converger owns the
-   * branch, and updating a stale prior-run branch is the intended
-   * "reset onto the current default head" behavior).
+   * Point the work branch at `commitSha`: create the ref, or force-update
+   * the existing one (the converger owns the branch, and updating a stale
+   * prior-run branch is the intended "reset onto the current default head"
+   * behavior).
    *
-   * @param exists `true` when the caller knows the branch exists, which
-   *   saves the create attempt. `false` claims nothing: a branch can
-   *   outlive its PR, and the create GitHub then refuses as "Reference
-   *   already exists" falls back to the force-update.
-   * @throws when GitHub refuses the create for any other reason, such as a
-   *   ruleset restricting branch creation, with GitHub's own message.
+   * @param exists whether the branch exists, which picks the create or the
+   *   update.
+   * @throws when GitHub refuses either, such as a create of a branch that
+   *   exists or one a ruleset restricts, with GitHub's own message for a
+   *   refused create.
    */
   async setBranchRef(
     owner: string,
@@ -440,16 +509,11 @@ export class ContentsClient {
         body: JSON.stringify({ ref: `refs/heads/${branch}`, sha: commitSha }),
       });
       const what = `Failed to create ref heads/${branch} for ${owner}/${repo}`;
-      if (res.status !== 422) {
-        await this.json<unknown>(res, what);
-        return;
+      if (res.status === 422) {
+        throw new Error(`${what}: 422 ${res.statusText} — ${await res.text()}`);
       }
-      // GitHub answers 422 for every refused create, and only the message
-      // tells an existing branch from the rest.
-      const text = await res.text();
-      if (!text.includes("Reference already exists")) {
-        throw new Error(`${what}: 422 ${res.statusText} — ${text}`);
-      }
+      await this.json<unknown>(res, what);
+      return;
     }
     const res = await this.doFetch(
       `${this.apiBase}/repos/${owner}/${repo}/git/refs/heads/${branch}`,

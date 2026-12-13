@@ -17,6 +17,12 @@
  *   already holds exactly that tree on exactly that parent, in which
  *   case it is left alone, since an identical re-push restarts the PR's
  *   checks and holds off the merge pass for nothing.
+ * - **Whether the branch exists decides create versus update**: an open
+ *   PR's branch exists, and with none open the branch is looked up rather
+ *   than assumed absent. A branch with no open PR is what a closed PR
+ *   leaves, and closing it rejected what it held: it is reset onto this
+ *   run's commit alone and a new PR opened, and the result names each
+ *   commit on it another author made.
  * - **Whole-file compare.** A file differs when its content differs OR
  *   (for a script) its content matches but its mode is not `100755`.
  * - **No diff → no branch, no PR.** An already-converged repo gets no
@@ -110,6 +116,24 @@ export interface ConvergeResult {
    * close. Absent when none was open, or when something differed.
    */
   readonly closedPullRequest?: { readonly number: number; readonly url: string };
+  /**
+   * Present exactly when something differed and {@link CONVERGE_BRANCH}
+   * existed with no open PR, as a closed PR leaves it: the SHAs of the
+   * commits on it the default branch lacks whose GitHub author is not
+   * `<appSlug>[bot]`, which resetting the branch discarded, or under
+   * `dryRun` would discard. Empty when every such commit is the App's.
+   */
+  readonly discardedCommits?: readonly string[];
+}
+
+/** {@link convergeRepoFiles}' per-org inputs. */
+export interface ConvergeOptions extends DesiredFilesOptions {
+  /**
+   * The converger App's slug. A commit whose GitHub author is
+   * `<appSlug>[bot]` is the converger's own, and is never named in
+   * {@link ConvergeResult.discardedCommits}. Absent, every commit is named.
+   */
+  readonly appSlug?: string;
 }
 
 /**
@@ -180,17 +204,18 @@ function hasOwnCopy(desired: DesiredFile, existingPaths: ReadonlySet<string>): b
  * @param owner the target repo's owner (org/user).
  * @param repo the target repo's name (without owner).
  * @param dryRun when `true`, decide and report diffs without writing.
- * @param options the per-org inputs {@link buildDesiredFiles} takes.
- *   When `communityFiles` is absent it is read here from the owner's
- *   `.github` repo ({@link readOrgCommunityFiles}); a sweep converging
- *   many repos of one org passes it in, read once, instead.
+ * @param options the per-org inputs {@link buildDesiredFiles} takes, and
+ *   the converger App's slug. When `communityFiles` is absent it is read
+ *   here from the owner's `.github` repo ({@link readOrgCommunityFiles});
+ *   a sweep converging many repos of one org passes it in, read once,
+ *   instead.
  */
 export async function convergeRepoFiles(
   client: ContentsClient,
   owner: string,
   repo: string,
   dryRun: boolean,
-  options: DesiredFilesOptions = {},
+  options: ConvergeOptions = {},
 ): Promise<ConvergeResult> {
   const communityFiles = options.communityFiles ?? (await readOrgCommunityFiles(client, owner));
   for (let attempt = 1; ; attempt++) {
@@ -221,7 +246,7 @@ async function attemptConverge(
   owner: string,
   repo: string,
   dryRun: boolean,
-  options: DesiredFilesOptions,
+  options: ConvergeOptions,
 ): Promise<ConvergeResult | { readonly gonePullRequest: number }> {
   const defaultBranch = await client.getDefaultBranch(owner, repo);
   const ctx: RepoContext = { org: owner, repo, defaultBranch };
@@ -316,9 +341,18 @@ async function attemptConverge(
   const releaseHold = existingPr?.draft === true && sweeperPolicyReleasesHold(owner, repo, options);
   const draft = (existingPr?.draft === true || holdForHuman) && !releaseHold;
 
+  // Whether the work branch exists decides create versus update. An open
+  // PR's branch exists. With none open, a closed PR can have left its
+  // branch, and closing it rejected what the branch held.
+  const discardedCommits =
+    existingPr === undefined
+      ? await leftoverBranchCommits(client, owner, repo, baseSha, options.appSlug)
+      : undefined;
+  const discarded = discardedCommits !== undefined ? { discardedCommits } : {};
+
   if (treeSha === undefined) {
     if (existingPr === undefined) {
-      return { changed: changedPaths, noop: false };
+      return { changed: changedPaths, noop: false, ...discarded };
     }
     const { number, url } = existingPr;
     const headSha = await branchHeadHoldingTree(client, owner, repo, baseSha, (head) =>
@@ -334,10 +368,11 @@ async function attemptConverge(
   }
 
   // Reset the fixed work branch onto a new commit (force-update when a
-  // prior-run branch is still around), then open the PR unless one is
-  // already open for that branch (in which case the branch update
-  // already carries the new files into the existing PR). An open PR's
-  // branch that already holds this tree on this base is left untouched.
+  // prior-run branch is still around, whether or not a PR is open on it),
+  // then open the PR unless one is already open for that branch (in which
+  // case the branch update already carries the new files into the existing
+  // PR). An open PR's branch that already holds this tree on this base is
+  // left untouched.
   const heldSha =
     existingPr !== undefined
       ? await branchHeadHoldingTree(
@@ -353,7 +388,13 @@ async function attemptConverge(
     heldSha ??
     (await client.createCommit(owner, repo, commitMessage(changedPaths), treeSha, baseSha));
   if (!unchanged) {
-    await client.setBranchRef(owner, repo, CONVERGE_BRANCH, headSha, existingPr !== undefined);
+    await client.setBranchRef(
+      owner,
+      repo,
+      CONVERGE_BRANCH,
+      headSha,
+      existingPr !== undefined || discardedCommits !== undefined,
+    );
   }
 
   const body = pullRequestBody(changedPaths, holdForHuman);
@@ -414,7 +455,31 @@ async function attemptConverge(
       draft,
     },
     noop: false,
+    ...discarded,
   };
+}
+
+/**
+ * When {@link CONVERGE_BRANCH} exists, the SHAs of its commits `baseSha`
+ * lacks whose GitHub author is not `<appSlug>[bot]`; `undefined` when the
+ * branch does not exist.
+ */
+async function leftoverBranchCommits(
+  client: ContentsClient,
+  owner: string,
+  repo: string,
+  baseSha: string,
+  appSlug: string | undefined,
+): Promise<string[] | undefined> {
+  const headSha = await client.findBranchHeadSha(owner, repo, CONVERGE_BRANCH);
+  if (headSha === undefined) {
+    return undefined;
+  }
+  const appLogin = appSlug === undefined ? undefined : `${appSlug}[bot]`;
+  const commits = await client.listCommitsBetween(owner, repo, baseSha, headSha);
+  return commits
+    .filter((c) => c.authorLogin === undefined || c.authorLogin !== appLogin)
+    .map((c) => c.sha);
 }
 
 /** The git file mode a desired file is written with. */

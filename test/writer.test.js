@@ -115,10 +115,24 @@ function readRoutes({ treeEntries = {}, blobs = {}, community = {} }) {
 // close and body update of `OPEN_PR_7`, and the draft-state GraphQL
 // mutations. `branchHead` is the work branch's head commit an open PR
 // reports; its default differs from the tree and parent this converge
-// writes, so the branch is reset.
-function writeRoutes({ openPr = [], branchHead = { tree: "oldtree", parents: ["oldbase"] } } = {}) {
+// writes, so the branch is reset. `branch` is whether the work branch
+// exists, as it does by default exactly when a PR is open on it, and
+// `branchCommits` are the compare API's entries for the commits on it the
+// default branch lacks.
+function writeRoutes({
+  openPr = [],
+  branchHead = { tree: "oldtree", parents: ["oldbase"] },
+  branch = openPr.length > 0,
+  branchCommits = [],
+} = {}) {
   return [
-    { match: `/git/ref/heads/${CONVERGE_BRANCH}`, body: { object: { sha: "branchhead" } } },
+    branch
+      ? { match: `/git/ref/heads/${CONVERGE_BRANCH}`, body: { object: { sha: "branchhead" } } }
+      : { match: `/git/ref/heads/${CONVERGE_BRANCH}`, status: 404, statusText: "Not Found" },
+    {
+      match: "/compare/basecommit...branchhead",
+      body: { total_commits: branchCommits.length, commits: branchCommits },
+    },
     {
       match: "/git/commits/branchhead",
       body: {
@@ -353,22 +367,129 @@ test("a work branch GitHub refuses to create throws GitHub's reason, and is not 
   );
 });
 
-test("a work branch left without an open PR is force-updated, and a new PR opened from it", async () => {
+const APP_SLUG = "converger";
+
+// A compare API entry for commit `sha`, by GitHub account `login`, or by
+// no account GitHub knows when `login` is null.
+function branchCommit(sha, login) {
+  return { sha, author: login === null ? null : { login } };
+}
+
+test("with no work branch, the branch is created and a PR opened", async () => {
   const fetch = fakeFetch([
     ...readRoutes({ treeEntries: {}, blobs: {} }),
-    refCreateRefused("Reference already exists"),
-    ...writeRoutes({ openPr: [] }),
+    ...writeRoutes({ openPr: [], branch: false }),
   ]);
   const client = new ContentsClient({ token: "t", fetch });
-  const result = await convergeRepoFiles(client, OWNER, REPO, false);
+  const result = await convergeRepoFiles(client, OWNER, REPO, false, { appSlug: APP_SLUG });
   assert.equal(result.pullRequest.number, 42);
+  assert.equal(result.discardedCommits, undefined);
   assert.deepEqual(
     refWrites(fetch).map((c) => [c.method, c.body]),
-    [
-      ["POST", { ref: `refs/heads/${CONVERGE_BRANCH}`, sha: "newcommit" }],
-      ["PATCH", { sha: "newcommit", force: true }],
-    ],
+    [["POST", { ref: `refs/heads/${CONVERGE_BRANCH}`, sha: "newcommit" }]],
   );
+});
+
+test("a work branch with no open PR is updated onto this run's commit alone, with no create, and a new PR opened", async () => {
+  const fetch = fakeFetch([
+    ...readRoutes({ treeEntries: {}, blobs: {} }),
+    ...writeRoutes({
+      openPr: [],
+      branch: true,
+      branchCommits: [branchCommit("appsha", `${APP_SLUG}[bot]`), branchCommit("humansha", "ada")],
+    }),
+  ]);
+  const client = new ContentsClient({ token: "t", fetch });
+  const result = await convergeRepoFiles(client, OWNER, REPO, false, { appSlug: APP_SLUG });
+  assert.equal(result.pullRequest.number, 42);
+  assert.equal(result.pullRequest.headSha, "newcommit");
+  assert.ok(createdPr(fetch));
+  assert.deepEqual(
+    commitPosts(fetch).map((c) => [c.body.tree, c.body.parents]),
+    [["newtree", ["basecommit"]]],
+  );
+  assert.deepEqual(
+    refWrites(fetch).map((c) => [c.method, c.body]),
+    [["PATCH", { sha: "newcommit", force: true }]],
+  );
+  assert.deepEqual(result.discardedCommits, ["humansha"]);
+});
+
+test("a work branch with no open PR names every commit GitHub does not attribute to the App", async () => {
+  for (const [label, commits, appSlug, named] of [
+    ["the App's alone", [branchCommit("a1", `${APP_SLUG}[bot]`)], APP_SLUG, []],
+    ["no commit", [], APP_SLUG, []],
+    ["an unattributed author", [branchCommit("u1", null)], APP_SLUG, ["u1"]],
+    ["another App", [branchCommit("o1", "other[bot]")], APP_SLUG, ["o1"]],
+    ["no App slug given", [branchCommit("a1", `${APP_SLUG}[bot]`)], undefined, ["a1"]],
+  ]) {
+    const fetch = fakeFetch([
+      ...readRoutes({ treeEntries: {}, blobs: {} }),
+      ...writeRoutes({ openPr: [], branch: true, branchCommits: commits }),
+    ]);
+    const client = new ContentsClient({ token: "t", fetch });
+    const result = await convergeRepoFiles(client, OWNER, REPO, false, { appSlug });
+    assert.deepEqual(result.discardedCommits, named, label);
+  }
+});
+
+test("a dry run over a work branch with no open PR writes nothing and names the commits a real run would discard", async () => {
+  const fetch = fakeFetch([
+    ...readRoutes({ treeEntries: {}, blobs: {} }),
+    ...writeRoutes({
+      openPr: [],
+      branch: true,
+      branchCommits: [branchCommit("appsha", `${APP_SLUG}[bot]`), branchCommit("humansha", "ada")],
+    }),
+  ]);
+  const client = new ContentsClient({ token: "t", fetch });
+  const result = await convergeRepoFiles(client, OWNER, REPO, true, { appSlug: APP_SLUG });
+  assert.deepEqual(writes(fetch), []);
+  assert.equal(result.pullRequest, undefined);
+  assert.equal(result.outdatedPullRequest, undefined);
+  assert.deepEqual(result.discardedCommits, ["humansha"]);
+});
+
+test("a dry run with no work branch reports no discarded commits", async () => {
+  const fetch = fakeFetch([
+    ...readRoutes({ treeEntries: {}, blobs: {} }),
+    ...writeRoutes({ openPr: [], branch: false }),
+  ]);
+  const client = new ContentsClient({ token: "t", fetch });
+  const result = await convergeRepoFiles(client, OWNER, REPO, true, { appSlug: APP_SLUG });
+  assert.deepEqual(writes(fetch), []);
+  assert.equal(result.discardedCommits, undefined);
+});
+
+test("listCommitsBetween reads every page of the compare", async () => {
+  const first = Array.from({ length: 100 }, (_, i) => branchCommit(`c${i}`, "ada"));
+  const fetch = fakeFetch([
+    {
+      match: "/compare/base...head?per_page=100&page=1",
+      body: { total_commits: 101, commits: first },
+    },
+    {
+      match: "/compare/base...head?per_page=100&page=2",
+      body: { total_commits: 101, commits: [branchCommit("c100", null)] },
+    },
+  ]);
+  const client = new ContentsClient({ token: "t", fetch });
+  const commits = await client.listCommitsBetween(OWNER, REPO, "base", "head");
+  assert.equal(commits.length, 101);
+  assert.deepEqual(commits[0], { sha: "c0", authorLogin: "ada" });
+  assert.deepEqual(commits[100], { sha: "c100" });
+});
+
+test("findBranchHeadSha reads a branch's head, and undefined for an absent branch", async () => {
+  const fetch = fakeFetch([
+    { match: "/git/ref/heads/present", body: { object: { sha: "headsha" } } },
+    { match: "/git/ref/heads/absent", status: 404, statusText: "Not Found" },
+    { match: "/git/ref/heads/broken", status: 500, statusText: "Internal Server Error" },
+  ]);
+  const client = new ContentsClient({ token: "t", fetch });
+  assert.equal(await client.findBranchHeadSha(OWNER, REPO, "present"), "headsha");
+  assert.equal(await client.findBranchHeadSha(OWNER, REPO, "absent"), undefined);
+  await assert.rejects(() => client.findBranchHeadSha(OWNER, REPO, "broken"), /: 500/);
 });
 
 test("scripts land with mode 100755 in the created tree", async () => {
@@ -431,10 +552,11 @@ test("existing open converger PR → branch is force-updated, no second PR", asy
     unchanged: false,
     draft: false,
   });
-  // The ref was PATCHed (force-updated), and no new PR was POSTed.
-  assert.equal(
-    fetch.calls.some((c) => c.method === "PATCH" && c.url.includes("/git/refs/heads/")),
-    true,
+  // The ref was PATCHed (force-updated), never created, and no new PR was
+  // POSTed.
+  assert.deepEqual(
+    refWrites(fetch).map((c) => c.method),
+    ["PATCH"],
   );
   assert.equal(
     fetch.calls.some((c) => c.method === "POST" && c.url.endsWith("/pulls")),

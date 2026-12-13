@@ -375,9 +375,12 @@ function markFailed(results: SweepRepoResult[], repo: string, reason: string): v
  * the sweep's per-repo log line and the CLI's closing summary, so the two
  * never word one outcome differently — e.g. "PR #12 opened", "PR #12
  * updated", "PR #12 unchanged", "no diff, no PR", "no diff, obsolete
- * PR #12 closed", or "3 file(s) would change (dry-run, PR #12 would be
- * updated)". A PR description that could not be updated is named after the
- * PR, with the error.
+ * PR #12 closed", or "3 file(s) would change (dry-run, branch with open
+ * PR #12: it would be updated)". A dry run's line with a diff says whether
+ * it found no work branch, one with no open PR, or one with an open PR.
+ * The commits of other authors a branch with no open PR held, which
+ * resetting it discards, are named by SHA, and a PR description that could
+ * not be updated is named after the PR, with the error.
  */
 export function describeConvergeResult(result: ConvergeResult, dryRun: boolean): string {
   if (result.noop) {
@@ -386,24 +389,30 @@ export function describeConvergeResult(result: ConvergeResult, dryRun: boolean):
       ? "no diff, no PR"
       : `no diff, obsolete PR #${closed.number} ${dryRun ? "would be closed" : "closed"} (${closed.url})`;
   }
+  const discarded =
+    result.discardedCommits === undefined || result.discardedCommits.length === 0
+      ? ""
+      : `; other authors' commits ${dryRun ? "would be discarded" : "discarded"} from the branch: ` +
+        result.discardedCommits.join(", ");
   const pr = result.pullRequest;
   if (!pr) {
     // dryRun with a diff no open PR carries: files would change but no PR
     // is opened or updated.
     const outdated = result.outdatedPullRequest;
-    return (
-      `${result.changed.length} file(s) would change (dry-run, ` +
-      (outdated === undefined
-        ? "no PR)"
-        : `PR #${outdated.number} would be updated) (${outdated.url})`)
-    );
+    const found =
+      outdated !== undefined
+        ? `branch with open PR #${outdated.number}: it would be updated) (${outdated.url})`
+        : result.discardedCommits !== undefined
+          ? "branch with no open PR: it would be reset and a PR opened)"
+          : "no branch: it would be created and a PR opened)";
+    return `${result.changed.length} file(s) would change (dry-run, ${found}${discarded}`;
   }
   const verb = pr.unchanged ? "unchanged" : pr.updated ? "updated" : "opened";
   const bodyError =
     result.bodyUpdateError === undefined
       ? ""
       : `; description not updated — ${result.bodyUpdateError}`;
-  return `PR #${pr.number} ${verb} (${pr.url})${bodyError}`;
+  return `PR #${pr.number} ${verb} (${pr.url})${discarded}${bodyError}`;
 }
 
 /**
@@ -1334,7 +1343,8 @@ export async function runSweep(
  * - `GH_REPO_CONFIG_TOKEN` — a bearer token (the App installation token).
  * - `GH_REPO_CONFIG_APP_SLUG` — the converger App's slug, used by the
  *   merge pass (issue #24) to match `user.login === "<slug>[bot]"` when
- *   listing a repo's open PRs. The sweeper workflow,
+ *   listing a repo's open PRs, and by file convergence to tell the App's
+ *   commits on a work branch from other authors'. The sweeper workflow,
  *   `assets/sweeper-sweep.yml`, already knows this — it's the App its
  *   token-mint step mints from.
  *
@@ -1490,6 +1500,7 @@ export async function runSweepFromEnv(env: NodeJS.ProcessEnv = process.env): Pro
         // named here, and only when the policy is not `off`.
         ...(sweeperRepo !== undefined ? { sweeperRepo } : {}),
         sweeperUpdatePolicy: config.sweeperUpdatePolicy,
+        appSlug,
       }),
     // The real GHAS/merge-button settings-convergence step (issue #15):
     // pure API mutations, no files, no PR. Throws on an unexpected
