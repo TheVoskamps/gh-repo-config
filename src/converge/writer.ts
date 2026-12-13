@@ -130,7 +130,12 @@ export interface ConvergeResult {
   readonly discardedCommits?: readonly string[];
 }
 
-/** {@link convergeRepoFiles}' per-org inputs. */
+/**
+ * What {@link buildDesiredFiles} takes, plus what only the writer needs.
+ * Every field holds one value for all repos of an org, so a sweep passes the
+ * same values for each repo it converges; what differs per repo, such as its
+ * default branch, the writer reads from the repo itself.
+ */
 export interface ConvergeOptions extends DesiredFilesOptions {
   /**
    * The converger App's slug. A commit whose GitHub author is

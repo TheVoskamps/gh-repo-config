@@ -270,7 +270,12 @@ export class ContentsClient {
     return body.object.sha;
   }
 
-  /** Read a branch's head commit SHA, or `undefined` when the branch does not exist. */
+  /**
+   * {@link ContentsClient.getBranchHeadSha} for a branch that may be absent: a 404 reads as
+   * `undefined` rather than throwing, since a missing branch is an expected
+   * state for a caller asking whether one exists, such as the converger
+   * checking for a branch a closed PR left behind. Any other failure throws.
+   */
   async findBranchHeadSha(
     owner: string,
     repo: string,
