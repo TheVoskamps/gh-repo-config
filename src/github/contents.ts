@@ -531,8 +531,11 @@ export class ContentsClient {
    * prior-run branch is the intended "reset onto the current default head"
    * behavior).
    *
-   * @param exists whether the branch exists, which picks the create or the
-   *   update.
+   * @param exists the caller's own reading of whether the branch exists:
+   *   `true` force-updates the ref and `false` creates it, with no fallback
+   *   between the two. A branch that appeared after that reading holds
+   *   commits the caller never examined, so a create against it fails
+   *   rather than force-updating over them.
    * @throws when GitHub refuses either, such as a create of a branch that
    *   exists or one a ruleset restricts, with GitHub's own message for a
    *   refused create.
