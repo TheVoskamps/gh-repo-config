@@ -161,8 +161,8 @@ its `converge` line, the repo logs one of these:
 - `<n> file(s) would change (dry-run, branch with no open PR: it would
   be reset and a PR opened)` — the converger branch exists with no PR
   open on it, as a closed converger PR leaves it, and the real run
-  resets it onto a new commit and opens a new PR. Where the branch holds
-  commits the converger App did not author, the line ends
+  resets it onto a new commit and opens a new PR. Where the real run
+  would name commits the reset discards, the line ends
   `; other authors' commits would be discarded from the branch: <sha>, …`.
   The real run's `PR #<N> opened (<url>)` line names the same commits,
   after `; other authors' commits discarded from the branch:`.
