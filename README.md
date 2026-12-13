@@ -111,7 +111,9 @@ The reset discards every commit the branch held, a commit someone else
 pushed onto the pull request before it was closed included. The repo's
 line in the sweep log therefore names, by SHA, each discarded commit
 whose GitHub author is not the converger App, and none the App authored.
-A dry run names the commits a real run would discard.
+A dry run names the commits a real run would discard. Where the new pull
+request cannot be opened, the reset has already discarded them, so the
+line reporting that failure names them instead.
 
 The converger decides between creating and resetting the work branch
 from whether the branch exists, never from whether a pull request is

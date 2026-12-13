@@ -169,8 +169,9 @@ too. The hash is of the file's bytes, so an edit that changes no value,
 such as whitespace, re-converges every managed repo as well.
 
 A repo whose default branch already holds everything the converger
-would write gets no PR, and a converger PR an earlier config left open there is closed,
-since merging it would put that earlier config's files back.
+would write gets no PR, and a converger PR an earlier config left open
+there is closed, since merging it would put that earlier config's files
+back.
 
 A run that writes reads `gh-repo-config.json` at the default branch's
 current head, whatever started it. A dispatch on another branch and a
