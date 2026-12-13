@@ -24,7 +24,10 @@
  *   run's commit alone and a new PR opened, and the result names each
  *   commit on it another author made.
  * - **Whole-file compare.** A file differs when its content differs OR
- *   (for a script) its content matches but its mode is not `100755`.
+ *   (for a script) its content matches but its mode is not `100755`. The
+ *   content compared and written is the desired file's with its `uses:`
+ *   pins reconciled against the existing copy (`pin-reconcile.ts`), so a
+ *   pin the repo holds newer, at its tag's commit, is kept.
  * - **No diff → no branch, no PR.** An already-converged repo gets no
  *   commit, and an open PR left on the work branch is closed: it was
  *   rendered from an earlier config or release, and merging it would undo
@@ -60,6 +63,7 @@ import {
   type DesiredFilesOptions,
 } from "./files.js";
 import { readOrgCommunityFiles } from "./community.js";
+import { reconcilePins, type TagCommitLookup } from "./pin-reconcile.js";
 import type { RepoContext } from "./render.js";
 import {
   ContentsClient,
@@ -272,17 +276,27 @@ async function attemptConverge(
 
   // Determine which desired files differ. Read the existing blob content
   // only for paths that exist (so a large tree with no matching paths
-  // costs no blob reads).
+  // costs no blob reads). A file with an existing copy is compared, and
+  // written, with its `uses:` pins reconciled against that copy's, so no
+  // pin moves backwards.
+  const tagCommit = memoizedTagCommitLookup(client);
   const changed: DesiredFile[] = [];
-  for (const file of desired) {
+  for (const desiredFile of desired) {
     // Seed-if-absent community files (issue #18): skip entirely — never
     // compared for drift, never overwritten — once the target has its
     // own copy anywhere GitHub honors that file kind.
-    if (file.honoredLocations && hasOwnCopy(file, existingPaths)) {
+    if (desiredFile.honoredLocations && hasOwnCopy(desiredFile, existingPaths)) {
       continue;
     }
-    const existing = existingBlobs.get(file.path);
+    const existing = existingBlobs.get(desiredFile.path);
     const existingContent = existing ? await client.readBlob(owner, repo, existing.sha) : undefined;
+    const file =
+      existingContent === undefined
+        ? desiredFile
+        : {
+            ...desiredFile,
+            content: await reconcilePins(desiredFile.content, existingContent, tagCommit),
+          };
     if (fileDiffers(file, existing, existingContent)) {
       changed.push(file);
     }
@@ -480,6 +494,24 @@ async function leftoverBranchCommits(
   return commits
     .filter((c) => c.authorLogin === undefined || c.authorLogin !== appLogin)
     .map((c) => c.sha);
+}
+
+/**
+ * A {@link TagCommitLookup} through `client` that reads each action's tag
+ * once, however many pin lines name it.
+ */
+function memoizedTagCommitLookup(client: ContentsClient): TagCommitLookup {
+  const lookups = new Map<string, Promise<string | undefined>>();
+  return (action, tag) => {
+    const key = `${action}@${tag}`;
+    let lookup = lookups.get(key);
+    if (lookup === undefined) {
+      const [actionOwner, actionRepo] = action.split("/");
+      lookup = client.resolveTagCommit(actionOwner, actionRepo, tag);
+      lookups.set(key, lookup);
+    }
+    return lookup;
+  };
 }
 
 /** The git file mode a desired file is written with. */

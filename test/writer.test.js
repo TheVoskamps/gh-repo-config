@@ -1335,6 +1335,93 @@ test("an unchanged converger PR still gets the draft hold and the hold release (
   }
 });
 
+// Issue #220: the sweep never writes a `uses:` pin older than the repo's own.
+const CODEQL_PATH = ".github/workflows/codeql.yml";
+const NEWER_CHECKOUT = "9".repeat(40);
+const NEWER_CHECKOUT_TAG = "/repos/actions/checkout/git/ref/tags/v99.0.0";
+
+// `content` with every actions/checkout pin moved to v99.0.0 at
+// `NEWER_CHECKOUT`.
+function withNewerCheckout(content) {
+  return content.replace(
+    /actions\/checkout@[0-9a-f]{40} # v\d+\.\d+\.\d+/g,
+    `actions/checkout@${NEWER_CHECKOUT} # v99.0.0`,
+  );
+}
+
+// Read routes for a target holding every desired file, `codeql.yml` as
+// `codeql` makes it from the desired content.
+function newerPinRoutes(codeql) {
+  const treeEntries = {};
+  const blobs = {};
+  for (const f of buildDesiredFiles(CTX, { communityFiles: ORG_COMMUNITY })) {
+    const sha = "sha-" + f.path;
+    treeEntries[f.path] = { sha, mode: f.executable ? FILE_MODE.executable : FILE_MODE.regular };
+    blobs[sha] = f.path === CODEQL_PATH ? codeql(f.content) : f.content;
+  }
+  return readRoutes({ treeEntries, blobs });
+}
+
+test("a repo differing from the payload only in pins it holds newer, at their tags' commits, is a no-op", async () => {
+  const fetch = fakeFetch([
+    ...newerPinRoutes(withNewerCheckout),
+    { match: NEWER_CHECKOUT_TAG, body: { object: { type: "commit", sha: NEWER_CHECKOUT } } },
+    ...writeRoutes(),
+  ]);
+  const client = new ContentsClient({ token: "t", fetch });
+  assert.deepEqual(await convergeRepoFiles(client, OWNER, REPO, false), {
+    changed: [],
+    noop: true,
+  });
+  assert.deepEqual(writes(fetch), []);
+  // One lookup per action and tag, however many lines pin it.
+  assert.equal(fetch.calls.filter((c) => c.url.includes(NEWER_CHECKOUT_TAG)).length, 1);
+});
+
+test("a file written for another change keeps the newer pin the repo holds at its tag's commit", async () => {
+  const fetch = fakeFetch([
+    ...newerPinRoutes((content) => withNewerCheckout(content) + "# a local edit\n"),
+    { match: NEWER_CHECKOUT_TAG, body: { object: { type: "commit", sha: NEWER_CHECKOUT } } },
+    ...writeRoutes(),
+  ]);
+  const client = new ContentsClient({ token: "t", fetch });
+  const result = await convergeRepoFiles(client, OWNER, REPO, false);
+  assert.deepEqual(result.changed, [CODEQL_PATH]);
+  const [written] = fetch.calls
+    .filter((c) => c.method === "POST" && c.url.endsWith("/git/blobs"))
+    .map((c) => Buffer.from(c.body.content, "base64").toString("utf8"));
+  const desired = buildDesiredFiles(CTX, { communityFiles: ORG_COMMUNITY }).find(
+    (f) => f.path === CODEQL_PATH,
+  );
+  assert.equal(written, withNewerCheckout(desired.content));
+});
+
+test("a tag lookup failing other than not-found throws, and writes no commit and no ref", async () => {
+  const fetch = fakeFetch([
+    ...newerPinRoutes(withNewerCheckout),
+    { match: NEWER_CHECKOUT_TAG, status: 502, statusText: "Bad Gateway" },
+    ...writeRoutes(),
+  ]);
+  const client = new ContentsClient({ token: "t", fetch });
+  await assert.rejects(
+    () => convergeRepoFiles(client, OWNER, REPO, false),
+    /Failed to read ref tags\/v99\.0\.0 for actions\/checkout: 502/,
+  );
+  assert.deepEqual(commitPosts(fetch), []);
+  assert.deepEqual(refWrites(fetch), []);
+});
+
+test("a newer pin whose tag does not exist is moved back to the payload's", async () => {
+  const fetch = fakeFetch([
+    ...newerPinRoutes(withNewerCheckout),
+    { match: NEWER_CHECKOUT_TAG, status: 404, statusText: "Not Found" },
+    ...writeRoutes(),
+  ]);
+  const client = new ContentsClient({ token: "t", fetch });
+  const result = await convergeRepoFiles(client, OWNER, REPO, false);
+  assert.deepEqual(result.changed, [CODEQL_PATH]);
+});
+
 test("readFileIfPresent: 404 → undefined, a directory listing → undefined, a file → decoded content", async () => {
   const fetch = fakeFetch([
     { match: "/contents/missing", status: 404, statusText: "Not Found", body: {} },

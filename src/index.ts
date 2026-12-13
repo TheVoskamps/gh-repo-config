@@ -149,6 +149,8 @@ export { readOrgCommunityFiles, COMMUNITY_SOURCE_REPO } from "./converge/communi
 
 export { ASSETS_DIR, readAssetText } from "./converge/assets.js";
 
+export { reconcilePins, type TagCommitLookup } from "./converge/pin-reconcile.js";
+
 export {
   convergeRepoFiles,
   CONVERGE_BRANCH,

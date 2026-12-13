@@ -19,6 +19,8 @@
  * - Repo metadata (default branch): `GET /repos/{o}/{r}`.
  * - Branch head SHA, or whether the branch exists:
  *   `GET /repos/{o}/{r}/git/ref/heads/{branch}`.
+ * - A tag's commit in an action repository, peeling an annotated tag:
+ *   `GET /repos/{o}/{r}/git/ref/tags/{tag}`, `GET /repos/{o}/{r}/git/tags/{sha}`.
  * - A branch's commits the default branch lacks, with their GitHub
  *   authors: `GET /repos/{o}/{r}/compare/{base}...{head}`.
  * - Recursive tree read (existing path → blob or gitlink sha + mode):
@@ -84,6 +86,11 @@ interface RawRepo {
 
 interface RawRef {
   readonly object: { readonly sha: string };
+}
+
+/** A tag ref, or an annotated tag object: both name the object they point at. */
+interface RawTagRef {
+  readonly object: { readonly sha: string; readonly type: string };
 }
 
 interface RawTreeEntry {
@@ -281,6 +288,36 @@ export class ContentsClient {
       `Failed to read ref heads/${branch} for ${owner}/${repo}`,
     );
     return body.object.sha;
+  }
+
+  /**
+   * Resolve a tag to the object it names, peeling annotated tags down to
+   * the commit, or `undefined` when the repo has no such tag. A repo the
+   * token cannot see reads as one without the tag. Any other failure
+   * throws.
+   */
+  async resolveTagCommit(owner: string, repo: string, tag: string): Promise<string | undefined> {
+    const res = await this.doFetch(`${this.apiBase}/repos/${owner}/${repo}/git/ref/tags/${tag}`, {
+      headers: this.headers(),
+    });
+    if (res.status === 404) {
+      return undefined;
+    }
+    let { object } = await this.json<RawTagRef>(
+      res,
+      `Failed to read ref tags/${tag} for ${owner}/${repo}`,
+    );
+    while (object.type === "tag") {
+      const tagRes = await this.doFetch(
+        `${this.apiBase}/repos/${owner}/${repo}/git/tags/${object.sha}`,
+        { headers: this.headers() },
+      );
+      ({ object } = await this.json<RawTagRef>(
+        tagRes,
+        `Failed to read tag object ${object.sha} for ${owner}/${repo}`,
+      ));
+    }
+    return object.sha;
   }
 
   /**
