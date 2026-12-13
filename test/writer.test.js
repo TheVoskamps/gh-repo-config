@@ -534,6 +534,11 @@ function compare404(message) {
 
 const NO_COMMON_ANCESTOR = "No common ancestor between basecommit and branchhead.";
 
+// A commit-list API entry: a compare entry, plus its parents' SHAs.
+function listedCommit(sha, login, parents) {
+  return { ...branchCommit(sha, login), parents: parents.map((p) => ({ sha: p })) };
+}
+
 test("a work branch sharing no history with the default branch is reset, a PR opened, and the other authors' commits above the App's named", async () => {
   const fetch = fakeFetch([
     ...readRoutes({ treeEntries: {}, blobs: {} }),
@@ -541,13 +546,13 @@ test("a work branch sharing no history with the default branch is reset, a PR op
     {
       // The commit list is newest first; `old1` and `old2` are the
       // rewritten-away default-branch history the App's commit was based on.
-      match: "/commits?sha=branchhead&per_page=100",
+      match: "/commits?sha=branchhead&per_page=100&page=1",
       body: [
-        branchCommit("u1", null),
-        branchCommit("h1", "ada"),
-        branchCommit("appsha", `${APP_SLUG}[bot]`),
-        branchCommit("old1", "ada"),
-        branchCommit("old2", null),
+        listedCommit("branchhead", null, ["h1"]),
+        listedCommit("h1", "ada", ["appsha"]),
+        listedCommit("appsha", `${APP_SLUG}[bot]`, ["old1"]),
+        listedCommit("old1", "ada", ["old2"]),
+        listedCommit("old2", null, []),
       ],
     },
     ...writeRoutes({ openPr: [], branch: true }),
@@ -560,7 +565,26 @@ test("a work branch sharing no history with the default branch is reset, a PR op
     refWrites(fetch).map((c) => [c.method, c.body]),
     [["PATCH", { sha: "newcommit", force: true }]],
   );
-  assert.deepEqual(result.discardedCommits, ["h1", "u1"]);
+  assert.deepEqual(result.discardedCommits, ["h1", "branchhead"]);
+});
+
+test("a work branch whose history listing fails is read before any blob or tree is written", async () => {
+  const fetch = fakeFetch([
+    ...readRoutes({ treeEntries: {}, blobs: {} }),
+    compare404(NO_COMMON_ANCESTOR),
+    {
+      match: "/commits?sha=branchhead",
+      status: 500,
+      statusText: "Internal Server Error",
+    },
+    ...writeRoutes({ openPr: [], branch: true }),
+  ]);
+  const client = new ContentsClient({ token: "t", fetch });
+  await assert.rejects(
+    () => convergeRepoFiles(client, OWNER, REPO, false, { appSlug: APP_SLUG }),
+    /Failed to list the commits of branchhead .*: 500/,
+  );
+  assert.deepEqual(writes(fetch), []);
 });
 
 test("a compare 404 other than no common ancestor throws, and writes no ref and no PR", async () => {
@@ -586,29 +610,89 @@ test("a compare 404 other than no common ancestor throws, and writes no ref and 
   }
 });
 
-test("listCommitsBetween lists the head's commits above the boundary, oldest first, from one page, when the two share no history", async () => {
-  const newest = Array.from({ length: 100 }, (_, i) => branchCommit(`n${i}`, "ada"));
+// The commit-list routes for `head`'s history, one per page, and a final
+// empty page after them.
+function historyPages(pages) {
+  return [...pages, []].map((body, i) => ({
+    match: `/commits?sha=head&per_page=100&page=${i + 1}`,
+    when: (u) => u.endsWith(`&page=${i + 1}`),
+    body,
+  }));
+}
+
+// `count` commits by `login`, newest first, from `head` down: each the
+// child of the next, and the last the child of `parent`.
+function commitChain(count, login, parent) {
+  const shas = ["head", ...Array.from({ length: count - 1 }, (_, i) => `n${i + 1}`)];
+  return shas.map((sha, i) => listedCommit(sha, login, [shas[i + 1] ?? parent]));
+}
+
+test("listCommitsBetween lists the commits the head reaches through no boundary commit, oldest first, when the two share no history", async () => {
   const isBoundary = (c) => c.authorLogin === "bot";
-  for (const [label, page, expected] of [
+  const longChain = commitChain(100, "ada", "n100");
+  for (const [label, pages, expected] of [
     [
       "a boundary commit",
       [
-        branchCommit("n0", "ada"),
-        branchCommit("n1", null),
-        branchCommit("b", "bot"),
-        branchCommit("old", "ada"),
+        [
+          listedCommit("head", "ada", ["n1"]),
+          listedCommit("n1", null, ["b"]),
+          listedCommit("b", "bot", ["old"]),
+          listedCommit("old", "ada", []),
+        ],
       ],
-      [{ sha: "n1" }, { sha: "n0", authorLogin: "ada" }],
+      [{ sha: "n1" }, { sha: "head", authorLogin: "ada" }],
     ],
     [
-      "no boundary on a full page",
-      newest,
-      [...newest].reverse().map((c) => ({ sha: c.sha, authorLogin: "ada" })),
+      "more than a page above the boundary",
+      [
+        longChain,
+        [
+          listedCommit("n100", null, ["b"]),
+          listedCommit("b", "bot", ["old"]),
+          listedCommit("old", "ada", []),
+        ],
+      ],
+      [
+        { sha: "n100" },
+        ...[...longChain].reverse().map((c) => ({ sha: c.sha, authorLogin: "ada" })),
+      ],
     ],
     [
-      "no boundary on a short history",
-      [branchCommit("n0", "ada"), branchCommit("root", null)],
-      [{ sha: "root" }, { sha: "n0", authorLogin: "ada" }],
+      // `side` is listed after the boundary, as an older commit merged from
+      // a side branch is, but the boundary does not reach it.
+      "a merged commit listed after the boundary",
+      [
+        [
+          listedCommit("head", "ada", ["b", "side"]),
+          listedCommit("b", "bot", ["old"]),
+          listedCommit("side", null, []),
+          listedCommit("old", "ada", []),
+        ],
+      ],
+      [{ sha: "side" }, { sha: "head", authorLogin: "ada" }],
+    ],
+    [
+      "a commit below the boundary the head also reaches around it",
+      [
+        [
+          listedCommit("head", "ada", ["b", "side"]),
+          listedCommit("b", "bot", ["old"]),
+          listedCommit("side", null, ["old"]),
+          listedCommit("old", "ada", []),
+        ],
+      ],
+      [{ sha: "old", authorLogin: "ada" }, { sha: "side" }, { sha: "head", authorLogin: "ada" }],
+    ],
+    [
+      "no boundary across pages",
+      [commitChain(100, "ada", "root"), [listedCommit("root", null, [])]],
+      [
+        { sha: "root" },
+        ...[...commitChain(100, "ada", "root")]
+          .reverse()
+          .map((c) => ({ sha: c.sha, authorLogin: "ada" })),
+      ],
     ],
   ]) {
     const fetch = fakeFetch([
@@ -618,13 +702,34 @@ test("listCommitsBetween lists the head's commits above the boundary, oldest fir
         statusText: "Not Found",
         body: { message: "No common ancestor between base and head." },
       },
-      { match: "/commits?sha=head&per_page=100", body: page },
+      ...historyPages(pages),
     ]);
     const client = new ContentsClient({ token: "t", fetch });
     const commits = await client.listCommitsBetween(OWNER, REPO, "base", "head", isBoundary);
     assert.deepEqual(commits, expected, label);
-    assert.equal(fetch.calls.filter((c) => c.url.includes("/commits?")).length, 1, label);
+    assert.equal(
+      fetch.calls.filter((c) => c.url.includes("/commits?")).length,
+      pages.length,
+      label,
+    );
   }
+});
+
+test("listCommitsBetween throws when the head's history ends before every commit it reaches is read", async () => {
+  const fetch = fakeFetch([
+    {
+      match: "/compare/base...head",
+      status: 404,
+      statusText: "Not Found",
+      body: { message: "No common ancestor between base and head." },
+    },
+    ...historyPages([[listedCommit("head", "ada", ["missing"])]]),
+  ]);
+  const client = new ContentsClient({ token: "t", fetch });
+  await assert.rejects(
+    () => client.listCommitsBetween(OWNER, REPO, "base", "head", () => false),
+    /The history of head for .* ended without missing/,
+  );
 });
 
 test("findBranchHeadSha reads a branch's head, and undefined for an absent branch", async () => {

@@ -134,6 +134,11 @@ interface RawCompare {
   }[];
 }
 
+/** A commit-list entry: a compare entry, plus the commit's parents. */
+type RawListedCommit = RawCompare["commits"][number] & {
+  readonly parents: readonly { readonly sha: string }[];
+};
+
 /** A commit on a branch, as the compare API attributes it. */
 export interface BranchCommit {
   readonly sha: string;
@@ -354,11 +359,12 @@ export class ContentsClient {
    * history, as a branch left over from before a default-branch rewrite
    * does. Every commit `headSha` reaches is then one `baseSha` lacks, most
    * of them the rewritten-away history the branch was based on, so only the
-   * newest are listed: see {@link ContentsClient.listCommitsAbove}, which
-   * `isBoundary` is passed to. A 404 with any other message throws.
+   * ones above that history are listed: see
+   * {@link ContentsClient.listCommitsAbove}, which `isBoundary` is passed
+   * to. A 404 with any other message throws.
    *
-   * @param isBoundary in that case, whether a commit is the one the listing
-   *   stops at. Absent, no commit is.
+   * @param isBoundary in that case, whether a commit is one the listing
+   *   neither lists nor walks past. Absent, no commit is.
    */
   async listCommitsBetween(
     owner: string,
@@ -390,11 +396,18 @@ export class ContentsClient {
   }
 
   /**
-   * List the commits of `headSha`'s history newer than the newest one
-   * `isBoundary` accepts, oldest first, each with the GitHub account its
-   * author is attributed to. The read is one page of that history, newest
-   * first, so when no commit on it is accepted, the listing is that page's
-   * commits: the whole history when it is shorter than a page.
+   * List the commits `headSha` reaches through no commit `isBoundary`
+   * accepts — every commit of its history that no accepted commit reaches,
+   * plus any an accepted commit reaches that `headSha` also reaches by a
+   * path around every accepted one — oldest first, each with the GitHub
+   * account its author is attributed to. The accepted commits are not
+   * listed.
+   *
+   * Membership is decided by walking parents from `headSha`, over pages of
+   * its history read until every commit the walk reaches has been read, so
+   * the read is as long as that walk needs: the whole history when no
+   * commit is accepted. A history that runs out before the walk is done
+   * throws rather than leave a reached commit unlisted.
    */
   private async listCommitsAbove(
     owner: string,
@@ -402,23 +415,53 @@ export class ContentsClient {
     headSha: string,
     isBoundary: (commit: BranchCommit) => boolean,
   ): Promise<BranchCommit[]> {
-    const res = await this.doFetch(
-      `${this.apiBase}/repos/${owner}/${repo}/commits?sha=${headSha}&per_page=100`,
-      { headers: this.headers() },
-    );
-    const body = await this.json<RawCompare["commits"]>(
-      res,
-      `Failed to list the commits of ${headSha} for ${owner}/${repo}`,
-    );
-    const newestFirst: BranchCommit[] = [];
-    for (const c of body) {
-      const commit = toBranchCommit(c);
-      if (isBoundary(commit)) {
-        break;
+    const read = new Map<string, { commit: BranchCommit; parents: string[]; index: number }>();
+    const walked = new Set<string>();
+    const unread = new Set([headSha]);
+    const above: { commit: BranchCommit; index: number }[] = [];
+    for (let page = 1; unread.size > 0; page++) {
+      const res = await this.doFetch(
+        `${this.apiBase}/repos/${owner}/${repo}/commits?sha=${headSha}&per_page=100&page=${page}`,
+        { headers: this.headers() },
+      );
+      const body = await this.json<RawListedCommit[]>(
+        res,
+        `Failed to list the commits of ${headSha} for ${owner}/${repo}`,
+      );
+      if (body.length === 0) {
+        throw new Error(
+          `The history of ${headSha} for ${owner}/${repo} ended without ${[...unread].join(", ")}`,
+        );
       }
-      newestFirst.push(commit);
+      for (const c of body) {
+        read.set(c.sha, {
+          commit: toBranchCommit(c),
+          parents: c.parents.map((p) => p.sha),
+          index: read.size,
+        });
+      }
+      const stack = [...unread].filter((sha) => read.has(sha));
+      while (stack.length > 0) {
+        const sha = stack.pop()!;
+        const entry = read.get(sha);
+        if (entry === undefined) {
+          unread.add(sha);
+          continue;
+        }
+        unread.delete(sha);
+        if (walked.has(sha)) {
+          continue;
+        }
+        walked.add(sha);
+        if (isBoundary(entry.commit)) {
+          continue;
+        }
+        above.push(entry);
+        stack.push(...entry.parents.filter((p) => !walked.has(p)));
+      }
     }
-    return newestFirst.reverse();
+    // The history is listed newest first.
+    return above.sort((a, b) => b.index - a.index).map((e) => e.commit);
   }
 
   /**

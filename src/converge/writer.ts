@@ -126,8 +126,10 @@ export interface ConvergeResult {
    * commits on it the default branch lacks whose GitHub author is not
    * `<appSlug>[bot]`, which resetting the branch discarded, or under
    * `dryRun` would discard. Empty when every such commit is the App's. On a
-   * branch sharing no history with the default branch, only the commits
-   * above its newest `<appSlug>[bot]` commit are named.
+   * branch sharing no history with the default branch, the commits named are
+   * those its head reaches through no `<appSlug>[bot]` commit, so the
+   * history the App's commits were based on is left out unless the head
+   * also reaches it around them, as through a merge.
    */
   readonly discardedCommits?: readonly string[];
 }
@@ -142,7 +144,9 @@ export interface ConvergeOptions extends DesiredFilesOptions {
   /**
    * The converger App's slug. A commit whose GitHub author is
    * `<appSlug>[bot]` is the converger's own, and is never named in
-   * {@link ConvergeResult.discardedCommits}. Absent, every commit is named.
+   * {@link ConvergeResult.discardedCommits}. Absent, every commit the
+   * default branch lacks is named: on a branch sharing no history with it,
+   * the branch's whole history.
    */
   readonly appSlug?: string;
 }
@@ -348,6 +352,17 @@ async function attemptConverge(
   // at it. The git-data flow lets each tree entry carry an explicit mode,
   // so scripts land 100755. A dry run creates none of them.
   const changedPaths = changed.map((f) => f.path);
+
+  // Whether the work branch exists decides create versus update. An open
+  // PR's branch exists. With none open, a closed PR can have left its
+  // branch, and closing it rejected what the branch held. That branch is
+  // read before anything is written, so a failed read leaves no object
+  // behind.
+  const leftoverCommits =
+    prBeforeRead === undefined
+      ? await leftoverBranchCommits(client, owner, repo, baseSha, options.appSlug)
+      : undefined;
+
   const treeSha = dryRun
     ? undefined
     : await createConvergedTree(client, owner, repo, baseSha, changed);
@@ -379,13 +394,9 @@ async function attemptConverge(
   const releaseHold = existingPr?.draft === true && sweeperPolicyReleasesHold(owner, repo, options);
   const draft = (existingPr?.draft === true || holdForHuman) && !releaseHold;
 
-  // Whether the work branch exists decides create versus update. An open
-  // PR's branch exists. With none open, a closed PR can have left its
-  // branch, and closing it rejected what the branch held.
-  const discardedCommits =
-    existingPr === undefined
-      ? await leftoverBranchCommits(client, owner, repo, baseSha, options.appSlug)
-      : undefined;
+  // A PR opened since the first read owns its branch, which the reset then
+  // treats as an open PR's.
+  const discardedCommits = existingPr === undefined ? leftoverCommits : undefined;
   const discarded = discardedCommits !== undefined ? { discardedCommits } : {};
 
   if (treeSha === undefined) {
@@ -514,9 +525,10 @@ async function attemptConverge(
  * When {@link CONVERGE_BRANCH} exists, the SHAs of its commits `baseSha`
  * lacks whose GitHub author is not `<appSlug>[bot]`; `undefined` when the
  * branch does not exist. `baseSha` lacks every commit of a branch sharing
- * no history with it, so from such a branch only the commits above its
- * newest `<appSlug>[bot]` commit are taken: the ones people added on top of
- * the converger's own.
+ * no history with it, so from such a branch only the commits its head
+ * reaches through no `<appSlug>[bot]` commit are taken: the ones people
+ * added on top of the converger's own, however many there are and wherever
+ * the history lists them.
  */
 async function leftoverBranchCommits(
   client: ContentsClient,
