@@ -22,7 +22,8 @@
  * - A tag's commit in an action repository, peeling an annotated tag:
  *   `GET /repos/{o}/{r}/git/ref/tags/{tag}`, `GET /repos/{o}/{r}/git/tags/{sha}`.
  * - A branch's commits the default branch lacks, with their GitHub
- *   authors: `GET /repos/{o}/{r}/compare/{base}...{head}`.
+ *   authors: `GET /repos/{o}/{r}/compare/{base}...{head}`, or
+ *   `GET /repos/{o}/{r}/commits?sha={head}` when the two share no history.
  * - Recursive tree read (existing path → blob or gitlink sha + mode):
  *   `GET /repos/{o}/{r}/git/trees/{sha}?recursive=1`.
  * - Blob content read (compare existing vs desired):
@@ -141,6 +142,26 @@ export interface BranchCommit {
    * or `undefined` when GitHub attributes it to none.
    */
   readonly authorLogin?: string;
+}
+
+/** A compare or commit-list entry as a {@link BranchCommit}. */
+function toBranchCommit(c: RawCompare["commits"][number]): BranchCommit {
+  return c.author ? { sha: c.sha, authorLogin: c.author.login } : { sha: c.sha };
+}
+
+/**
+ * Whether a compare's 404 is GitHub's "No common ancestor" answer, rather
+ * than a missing repo, commit, or token access.
+ */
+async function isNoCommonAncestor(res: Response): Promise<boolean> {
+  let body: unknown;
+  try {
+    body = await res.json();
+  } catch {
+    return false;
+  }
+  const message = (body as { message?: unknown } | null)?.message;
+  return typeof message === "string" && /no common ancestor/i.test(message);
 }
 
 interface RawContentsFile {
@@ -328,6 +349,12 @@ export class ContentsClient {
   /**
    * List the commits `headSha` reaches that `baseSha` does not, oldest
    * first, each with the GitHub account its author is attributed to.
+   *
+   * The compare API answers 404 "No common ancestor" when the two share no
+   * history, as a branch left over from before a default-branch rewrite
+   * does. Every commit `headSha` reaches is then one `baseSha` lacks, so
+   * they are listed from `headSha`'s history instead. A 404 with any other
+   * message throws.
    */
   async listCommitsBetween(
     owner: string,
@@ -341,15 +368,46 @@ export class ContentsClient {
         `${this.apiBase}/repos/${owner}/${repo}/compare/${baseSha}...${headSha}?per_page=100&page=${page}`,
         { headers: this.headers() },
       );
+      if (page === 1 && res.status === 404 && (await isNoCommonAncestor(res))) {
+        return this.listCommitsReachable(owner, repo, headSha);
+      }
       const body = await this.json<RawCompare>(
         res,
         `Failed to compare ${headSha} with ${baseSha} for ${owner}/${repo}`,
       );
       for (const c of body.commits) {
-        commits.push(c.author ? { sha: c.sha, authorLogin: c.author.login } : { sha: c.sha });
+        commits.push(toBranchCommit(c));
       }
       if (body.commits.length === 0 || commits.length >= body.total_commits) {
         return commits;
+      }
+    }
+  }
+
+  /**
+   * List every commit `headSha` reaches, oldest first, each with the GitHub
+   * account its author is attributed to.
+   */
+  private async listCommitsReachable(
+    owner: string,
+    repo: string,
+    headSha: string,
+  ): Promise<BranchCommit[]> {
+    const newestFirst: BranchCommit[] = [];
+    for (let page = 1; ; page++) {
+      const res = await this.doFetch(
+        `${this.apiBase}/repos/${owner}/${repo}/commits?sha=${headSha}&per_page=100&page=${page}`,
+        { headers: this.headers() },
+      );
+      const body = await this.json<RawCompare["commits"]>(
+        res,
+        `Failed to list the commits of ${headSha} for ${owner}/${repo}`,
+      );
+      for (const c of body) {
+        newestFirst.push(toBranchCommit(c));
+      }
+      if (body.length < 100) {
+        return newestFirst.reverse();
       }
     }
   }

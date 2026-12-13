@@ -521,6 +521,87 @@ test("listCommitsBetween reads every page of the compare", async () => {
   assert.deepEqual(commits[100], { sha: "c100" });
 });
 
+// A compare 404 carrying `message`, as GitHub answers for two commits that
+// share no history when `message` is its "No common ancestor" text.
+function compare404(message) {
+  return {
+    match: "/compare/basecommit...branchhead",
+    status: 404,
+    statusText: "Not Found",
+    body: { message },
+  };
+}
+
+const NO_COMMON_ANCESTOR = "No common ancestor between basecommit and branchhead.";
+
+test("a work branch sharing no history with the default branch is reset, a PR opened, and its other authors' commits named", async () => {
+  const fetch = fakeFetch([
+    ...readRoutes({ treeEntries: {}, blobs: {} }),
+    compare404(NO_COMMON_ANCESTOR),
+    {
+      // The commit list is newest first.
+      match: "/commits?sha=branchhead&per_page=100&page=1",
+      body: [
+        branchCommit("u1", null),
+        branchCommit("appsha", `${APP_SLUG}[bot]`),
+        branchCommit("h1", "ada"),
+      ],
+    },
+    ...writeRoutes({ openPr: [], branch: true }),
+  ]);
+  const client = new ContentsClient({ token: "t", fetch });
+  const result = await convergeRepoFiles(client, OWNER, REPO, false, { appSlug: APP_SLUG });
+  assert.equal(result.pullRequest.number, 42);
+  assert.equal(result.pullRequest.headSha, "newcommit");
+  assert.deepEqual(
+    refWrites(fetch).map((c) => [c.method, c.body]),
+    [["PATCH", { sha: "newcommit", force: true }]],
+  );
+  assert.deepEqual(result.discardedCommits, ["h1", "u1"]);
+});
+
+test("a compare 404 other than no common ancestor throws, and writes no ref and no PR", async () => {
+  for (const message of ["Not Found", undefined]) {
+    const fetch = fakeFetch([
+      ...readRoutes({ treeEntries: {}, blobs: {} }),
+      compare404(message),
+      ...writeRoutes({ openPr: [], branch: true }),
+    ]);
+    const client = new ContentsClient({ token: "t", fetch });
+    await assert.rejects(
+      () => convergeRepoFiles(client, OWNER, REPO, false, { appSlug: APP_SLUG }),
+      /Failed to compare branchhead with basecommit .*: 404 Not Found/,
+      String(message),
+    );
+    assert.equal(
+      fetch.calls.some((c) => c.url.includes("/commits?sha=")),
+      false,
+      String(message),
+    );
+    assert.deepEqual(refWrites(fetch), [], String(message));
+    assert.equal(createdPr(fetch), undefined, String(message));
+  }
+});
+
+test("listCommitsBetween lists every page of the head's history, oldest first, when the two share no history", async () => {
+  const newest = Array.from({ length: 100 }, (_, i) => branchCommit(`n${i}`, "ada"));
+  const fetch = fakeFetch([
+    {
+      match: "/compare/base...head",
+      status: 404,
+      statusText: "Not Found",
+      body: { message: "No common ancestor between base and head." },
+    },
+    { match: "/commits?sha=head&per_page=100&page=1", body: newest },
+    { match: "/commits?sha=head&per_page=100&page=2", body: [branchCommit("root", null)] },
+  ]);
+  const client = new ContentsClient({ token: "t", fetch });
+  const commits = await client.listCommitsBetween(OWNER, REPO, "base", "head");
+  assert.equal(commits.length, 101);
+  assert.deepEqual(commits[0], { sha: "root" });
+  assert.deepEqual(commits[100], { sha: "n0", authorLogin: "ada" });
+});
+
 test("findBranchHeadSha reads a branch's head, and undefined for an absent branch", async () => {
   const fetch = fakeFetch([
     { match: "/git/ref/heads/present", body: { object: { sha: "headsha" } } },
