@@ -1,9 +1,9 @@
 /**
- * Keeps the sweep from moving a `uses:` pin backwards (issue #220). A
- * repo's own Dependabot moves its pins forward as releases appear, and
- * `assets/` follows later, so the payload can pin an action at an older
- * release than the repo already holds. Each desired file is reconciled
- * against the repo's copy of it on the default branch before the two are
+ * Keeps the sweep from moving a `uses:` pin backwards. A repo's own
+ * Dependabot moves its pins forward as releases appear, and `assets/`
+ * follows later, so the payload can pin an action at an older release
+ * than the repo already holds. Each desired file is reconciled against
+ * the repo's copy of it on the default branch before the two are
  * compared, so such a repo is left on its newer pin.
  *
  * A pin line is `uses: <action>[/<subpath>]@<sha> # vX.Y.Z`, with a full
