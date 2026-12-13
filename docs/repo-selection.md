@@ -155,20 +155,29 @@ repeat the check.
 Then review what the real run would do to each converging repo. After
 its `converge` line, the repo logs one of these:
 
-- `<n> file(s) would change (dry-run, no PR)` — the real run opens a
-  converger PR carrying those files.
-- `<n> file(s) would change (dry-run, PR #<N> would be updated) (<url>)`
-  — a converger PR is open, and the real run moves its branch to a new
-  commit: the branch holds other files, or the default branch moved
-  since it was written.
+- `<n> file(s) would change (dry-run, no branch: it would be created and
+  a PR opened)` — the repo has no converger branch, and the real run
+  creates it and opens a converger PR carrying those files.
+- `<n> file(s) would change (dry-run, branch with no open PR: it would
+  be reset and a PR opened)` — the converger branch exists with no PR
+  open on it, as a closed converger PR leaves it, and the real run
+  resets it onto a new commit and opens a new PR. Where the branch holds
+  commits the converger App did not author, the line ends
+  `; other authors' commits would be discarded from the branch: <sha>, …`.
+  The real run's `PR #<N> opened (<url>)` line names the same commits,
+  after `; other authors' commits discarded from the branch:`.
+- `<n> file(s) would change (dry-run, branch with open PR #<N>: it would
+  be updated) (<url>)` — a converger PR is open, and the real run moves
+  its branch to a new commit: the branch holds other files, or the
+  default branch moved since it was written.
 - `PR #<N> unchanged (<url>)` — the open converger PR already holds the
   files on the default branch's current head, and the real run leaves
   its branch alone.
-- `no diff, no PR` — the default branch already holds every rendered
-  file.
+- `no diff, no PR` — the default branch already holds everything the
+  converger would write.
 - `no diff, obsolete PR #<N> would be closed (<url>)` — the default
-  branch already holds every rendered file, and the real run closes the
-  converger PR an earlier run left open.
+  branch already holds everything the converger would write, and the
+  real run closes the converger PR an earlier run left open.
 
 The dry run also logs each open PR the converger App authored on a
 managed repo, except one the repo's line above says would be closed, as
