@@ -88,7 +88,12 @@ import {
   type OpenPullRequest,
 } from "./github/merge.js";
 import { ContentsClient, type ContentsClientOptions } from "./github/contents.js";
-import { CONVERGE_BRANCH, convergeRepoFiles, type ConvergeResult } from "./converge/writer.js";
+import {
+  CONVERGE_BRANCH,
+  convergeRepoFiles,
+  describeDiscardedCommits,
+  type ConvergeResult,
+} from "./converge/writer.js";
 import { readOrgCommunityFiles } from "./converge/community.js";
 import {
   sweeperHumanApprovalPaths,
@@ -389,11 +394,7 @@ export function describeConvergeResult(result: ConvergeResult, dryRun: boolean):
       ? "no diff, no PR"
       : `no diff, obsolete PR #${closed.number} ${dryRun ? "would be closed" : "closed"} (${closed.url})`;
   }
-  const discarded =
-    result.discardedCommits === undefined || result.discardedCommits.length === 0
-      ? ""
-      : `; other authors' commits ${dryRun ? "would be discarded" : "discarded"} from the branch: ` +
-        result.discardedCommits.join(", ");
+  const discarded = describeDiscardedCommits(result.discardedCommits, dryRun);
   const pr = result.pullRequest;
   if (!pr) {
     // dryRun with a diff no open PR carries: files would change but no PR

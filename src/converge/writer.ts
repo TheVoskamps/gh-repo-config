@@ -146,6 +146,23 @@ export interface ConvergeOptions extends DesiredFilesOptions {
 }
 
 /**
+ * The clause a log line or error message appends to name
+ * {@link ConvergeResult.discardedCommits}: the other authors' commits that
+ * resetting {@link CONVERGE_BRANCH} discarded, or under `dryRun` would
+ * discard. Empty when `shas` is absent or empty.
+ */
+export function describeDiscardedCommits(
+  shas: readonly string[] | undefined,
+  dryRun: boolean,
+): string {
+  if (shas === undefined || shas.length === 0) {
+    return "";
+  }
+  const verb = dryRun ? "would be discarded" : "discarded";
+  return `; other authors' commits ${verb} from the branch: ${shas.join(", ")}`;
+}
+
+/**
  * Decide whether a desired file differs from the target's current state.
  *
  * A file differs when it is absent, its content differs, or — for an
@@ -470,14 +487,12 @@ async function attemptConverge(
       draft,
     );
   } catch (err) {
-    if (discardedCommits === undefined || discardedCommits.length === 0) {
+    const discardedClause = describeDiscardedCommits(discardedCommits, false);
+    if (discardedClause === "") {
       throw err;
     }
     const msg = err instanceof Error ? err.message : String(err);
-    throw new Error(
-      `${msg}; other authors' commits discarded from the branch: ${discardedCommits.join(", ")}`,
-      { cause: err },
-    );
+    throw new Error(`${msg}${discardedClause}`, { cause: err });
   }
   return {
     changed: changedPaths,
