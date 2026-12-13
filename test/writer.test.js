@@ -1376,7 +1376,8 @@ test("an unchanged converger PR still gets the draft hold and the hold release (
   }
 });
 
-// The sweep never writes a `uses:` pin older than the repo's own.
+// The sweep never writes a `uses:` pin older than one the repo holds at
+// its tag's commit.
 const CODEQL_PATH = ".github/workflows/codeql.yml";
 const NEWER_CHECKOUT = "9".repeat(40);
 const NEWER_CHECKOUT_TAG = "/repos/actions/checkout/git/ref/tags/v99.0.0";
