@@ -175,8 +175,8 @@ class Rejected(Exception):
 def read(rel):
     """The bytes of DIR/rel, or None when nothing exists there. Raises
     Unusable for a path that exists but is a symlink, is reached through a
-    symlinked directory, is not a regular file, or cannot be read; such a
-    path is never opened."""
+    symlinked directory, is not a regular file, or cannot be read; no
+    symlink is ever followed."""
     parts = rel.split("/")
     path = ROOT
     for part in parts[:-1]:
@@ -204,6 +204,8 @@ def read(rel):
         raise Unusable("is a symlink")
     if not stat.S_ISREG(st.st_mode):
         raise Unusable("is not a regular file")
+    # O_NONBLOCK keeps the open from hanging on a FIFO put in the file's
+    # place after the lstat.
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0))
     except OSError:
@@ -314,7 +316,8 @@ def resolve_node(pkg):
     """(version, source) from the first candidate that specifies Node, or
     None. Raises Rejected when that candidate is not accepted, or when a
     version file other than package.json reached before it is in a state
-    read never opens, or is a mise file that does not parse as TOML."""
+    read raises Unusable for, or is a mise file that does not parse as
+    TOML."""
     if pkg is not None:
         found = node_from_package(pkg)
         if found:
@@ -350,7 +353,7 @@ def find_pnpm_lock():
 def load_package():
     """The root package.json as a dict, or None. The second value is True
     when a package.json exists but is skipped, with a warning: it is in a
-    state read never opens, or does not parse as a JSON object."""
+    state read raises Unusable for, or does not parse as a JSON object."""
     try:
         data = read("package.json")
     except Unusable as e:
@@ -370,6 +373,8 @@ def load_package():
 
 
 def main():
+    """Prints a key=value line for each output key set, in OUTPUT_FORMS
+    order, and exits 1 at the first value that fails its form."""
     out = {}
     pkg, pkg_unreadable = load_package()
 
