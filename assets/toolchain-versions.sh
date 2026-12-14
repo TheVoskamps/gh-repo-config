@@ -508,9 +508,10 @@ def find_pnpm_lock():
 
 
 def load_package():
-    """The root package.json as a dict, or None. The second value is True
-    when a package.json exists but is skipped, with a warning: it is in a
-    state read raises Unusable for, or does not parse as a JSON object."""
+    """(pkg, skipped): pkg is the root package.json as a dict, or None.
+    skipped is True when a package.json exists but is skipped, with a
+    warning: it is in a state read raises Unusable for, or does not parse
+    as a JSON object."""
     try:
         data = read("package.json")
     except Unusable as e:
