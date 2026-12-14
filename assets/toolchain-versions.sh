@@ -244,9 +244,9 @@ def read(rel):
 
     Each component below DIR is opened relative to its parent directory's
     descriptor with O_NOFOLLOW, so a component swapped for a symlink after
-    its lstat fails the open rather than leading the read out of DIR. The
-    one symlink ever followed is an intermediate directory's, to tell
-    whether rel exists through it; nothing is opened through it. Where the
+    its lstat fails the open rather than leading the read out of DIR. A
+    symlinked intermediate directory is followed only to tell whether rel
+    exists through it, never to open anything through it. Where the
     platform has O_PATH or O_SEARCH a directory needs only search
     permission, so one the user can search but not list still yields
     nothing when rel is absent from it."""
