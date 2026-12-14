@@ -122,6 +122,10 @@ const VERBATIM_SCRIPTS: readonly string[] = [
   // action calls it; a repo's own CI runs it on demand.
   "install-dasel.sh",
   "test-install-dasel.sh",
+  // The repo's pinned Node and pnpm versions, for workflows, buildspecs
+  // and developers alike, + its self-test (issue #232). No payload runs it.
+  "toolchain-versions.sh",
+  "test-toolchain-versions.sh",
 ];
 
 /**

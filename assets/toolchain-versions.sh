@@ -1,0 +1,393 @@
+#!/usr/bin/env bash
+#
+# toolchain-versions.sh
+#
+# Reports the Node and pnpm versions a repo pins, read from the repo's own
+# version files, so GitHub workflows, CodeBuild buildspecs and developers
+# all set up the same toolchain.
+#
+# Installed at <repo-root>/.github/scripts/toolchain-versions.sh by the
+# converger (VERBATIM_SCRIPTS in src/converge/files.ts), alongside its
+# self-test test-toolchain-versions.sh.
+#
+# Usage: toolchain-versions.sh [DIR]
+#
+# DIR is the directory to read, `.` when omitted. The script reads files
+# under DIR only, and never executes, sources or installs anything from it
+# or touches the network, so a trusted copy can read an untrusted
+# checkout. JSON and TOML are parsed by python3 3.11 or later, run in
+# isolated mode (`-I`) so nothing under DIR or the caller's directory is
+# imported.
+#
+# Output: zero or more key=value lines on stdout, in this order, each value
+# validated against its form before it is printed and never empty, so the
+# output can be appended to $GITHUB_OUTPUT or read with `.` as it stands:
+#
+#   node           MAJOR, MAJOR.MINOR or MAJOR.MINOR.PATCH
+#   node_source    the version file `node` came from, relative to DIR
+#   node_rejected  true: the first candidate naming Node is not a pin
+#   pnpm           the pnpm release root package.json's packageManager pins
+#   pnpm_sha512    that pin's sha512 hash, 128 hex digits
+#   pnpm_rejected  true: packageManager names pnpm in a form no install uses
+#
+# Warnings go to stderr, one line each: `::warning::<message>` when
+# GITHUB_ACTIONS is `true`, `toolchain-versions: warning: <message>`
+# otherwise.
+#
+# Exit codes:
+#   0 -- the versions were reported, warnings included
+#   2 -- more than one argument, DIR is not a directory, or no python3 3.11
+#        or later
+
+set -euo pipefail
+
+die() {
+  printf 'toolchain-versions: error: %s\n' "$1" >&2
+  exit 2
+}
+
+if [ "$#" -gt 1 ]; then
+  die "takes at most one argument, got $#; usage: toolchain-versions.sh [DIR]"
+fi
+if [ "$#" -eq 0 ]; then
+  dir=.
+else
+  dir=$1
+fi
+if [ ! -d "$dir" ]; then
+  die "'$dir' is not a directory"
+fi
+if ! command -v python3 >/dev/null 2>&1; then
+  die "python3 3.11 or later is required, and no python3 is on PATH"
+fi
+if ! python3 -I -c 'import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)' >/dev/null 2>&1; then
+  die "python3 3.11 or later is required"
+fi
+
+exec python3 -I - "$dir" <<'PY'
+import json
+import os
+import re
+import stat
+import sys
+import tomllib
+
+ROOT = sys.argv[1]
+
+CODENAMES = {
+    "argon": "4",
+    "boron": "6",
+    "carbon": "8",
+    "dubnium": "10",
+    "erbium": "12",
+    "fermium": "14",
+    "gallium": "16",
+    "hydrogen": "18",
+    "iron": "20",
+    "jod": "22",
+    "krypton": "24",
+}
+
+NODE_VERSION = r"[0-9]+(?:\.[0-9]+){0,2}"
+PNPM_VERSION = r"[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?"
+
+# The form each output key's value must have before it is printed, in
+# output order.
+OUTPUT_FORMS = (
+    ("node", NODE_VERSION),
+    ("node_source", r"[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*"),
+    ("node_rejected", r"true"),
+    ("pnpm", PNPM_VERSION),
+    ("pnpm_sha512", r"[0-9a-fA-F]{128}"),
+    ("pnpm_rejected", r"true"),
+)
+
+# The mise config files, in the order mise reads them.
+MISE_FILES = (
+    ".mise.toml",
+    "mise.toml",
+    "mise/config.toml",
+    ".mise/config.toml",
+    ".config/mise.toml",
+    ".config/mise/mise.toml",
+    ".config/mise/config.toml",
+)
+
+VERSION_FORMS = (
+    "MAJOR, MAJOR.MINOR or MAJOR.MINOR.PATCH, optionally prefixed v, or lts/<codename> ("
+    + ", ".join(CODENAMES)
+    + ")"
+)
+
+
+def warn(message):
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        escaped = message.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+        sys.stderr.write("::warning::" + escaped + "\n")
+    else:
+        sys.stderr.write("toolchain-versions: warning: " + message + "\n")
+
+
+def quote(text):
+    """Text cut to 300 characters, with every character outside printable
+    ASCII escaped so the warning stays one line, in backticks."""
+    cut = text[:300]
+    return "`" + "".join(c if " " <= c <= "~" else c.encode("unicode_escape").decode("ascii") for c in cut) + "`"
+
+
+def version(value):
+    """The version a pin names, without any v, or None when value is not a
+    pin in an accepted form."""
+    if not isinstance(value, str):
+        return None
+    match = re.fullmatch("v?(" + NODE_VERSION + ")", value)
+    if match:
+        return match.group(1)
+    if value.startswith("lts/"):
+        return CODENAMES.get(value[4:])
+    return None
+
+
+class Unusable(Exception):
+    """A path that exists in a state the script never opens."""
+
+    def __init__(self, state):
+        super().__init__(state)
+        self.state = state
+
+
+class Rejected(Exception):
+    """A Node candidate that specifies Node in a form or state not accepted."""
+
+
+def read(rel):
+    """The bytes of DIR/rel, or None when nothing exists there. Raises
+    Unusable for a path that exists but is a symlink, is reached through a
+    symlinked directory, is not a regular file, or cannot be read; such a
+    path is never opened."""
+    parts = rel.split("/")
+    path = ROOT
+    for part in parts[:-1]:
+        path = os.path.join(path, part)
+        try:
+            st = os.lstat(path)
+        except (FileNotFoundError, NotADirectoryError):
+            return None
+        except OSError:
+            raise Unusable("cannot be read")
+        if stat.S_ISLNK(st.st_mode):
+            if os.path.lexists(os.path.join(ROOT, rel)):
+                raise Unusable("is reached through a symlinked directory")
+            return None
+        if not stat.S_ISDIR(st.st_mode):
+            return None
+    path = os.path.join(ROOT, rel)
+    try:
+        st = os.lstat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    except OSError:
+        raise Unusable("cannot be read")
+    if stat.S_ISLNK(st.st_mode):
+        raise Unusable("is a symlink")
+    if not stat.S_ISREG(st.st_mode):
+        raise Unusable("is not a regular file")
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0))
+    except OSError:
+        raise Unusable("cannot be read")
+    with os.fdopen(fd, "rb") as f:
+        # The path can change between the lstat and the open.
+        if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+            raise Unusable("is not a regular file")
+        try:
+            return f.read()
+        except OSError:
+            raise Unusable("cannot be read")
+
+
+def read_candidate(rel):
+    try:
+        return read(rel)
+    except Unusable as e:
+        raise Rejected(rel + " " + e.state + "; rejected without reading it")
+
+
+def rejected_form(rel, found, accepted):
+    return Rejected(rel + ": rejected " + quote(found) + "; accepted: " + accepted)
+
+
+def node_from_package(pkg):
+    dev = pkg.get("devEngines")
+    if not isinstance(dev, dict) or "runtime" not in dev:
+        return None
+    runtime = dev["runtime"]
+    entries = runtime if isinstance(runtime, list) else [runtime]
+    nodes = [e for e in entries if isinstance(e, dict) and e.get("name") == "node"]
+    if not nodes:
+        return None
+    if len(nodes) == 1:
+        found = version(nodes[0].get("version"))
+        if found:
+            return found
+    raise rejected_form(
+        "package.json devEngines.runtime",
+        json.dumps(runtime),
+        'exactly one entry named "node", whose version is ' + VERSION_FORMS,
+    )
+
+
+def node_from_line_file(rel, data):
+    text = data.decode("utf-8-sig", errors="replace")
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    if len(lines) == 1:
+        found = version(lines[0])
+        if found:
+            return found
+    raise rejected_form(rel, text.strip(), "one line holding " + VERSION_FORMS)
+
+
+def node_from_mise(rel, data):
+    """The pinned version, None when the file names no Node."""
+    accepted = "[tools] node set to " + VERSION_FORMS + ", or to a table whose version is one"
+    try:
+        config = tomllib.loads(data.decode("utf-8"))
+    except (ValueError, RecursionError):
+        raise Rejected(rel + ": does not parse as TOML; accepted: " + accepted)
+    tools = config.get("tools")
+    if not isinstance(tools, dict) or "node" not in tools:
+        return None
+    node = tools["node"]
+    found = version(node.get("version") if isinstance(node, dict) else node)
+    if found:
+        return found
+    raise rejected_form(rel, json.dumps(node), accepted)
+
+
+def node_from_tool_versions(data):
+    """The pinned version, None when the file names no Node."""
+    text = data.decode("utf-8", errors="replace")
+    lines = []
+    for line in text.splitlines():
+        words = line.split("#", 1)[0].split()
+        if words and words[0] in ("node", "nodejs"):
+            lines.append(words)
+    if not lines:
+        return None
+    if len(lines) == 1 and len(lines[0]) == 2:
+        found = version(lines[0][1])
+        if found:
+            return found
+    raise rejected_form(
+        ".tool-versions",
+        " | ".join(" ".join(words) for words in lines),
+        "exactly one node or nodejs line holding one version, " + VERSION_FORMS,
+    )
+
+
+def resolve_node(pkg):
+    """(version, source) from the first candidate that specifies Node, or
+    None. Raises Rejected when that candidate is not accepted."""
+    if pkg is not None:
+        found = node_from_package(pkg)
+        if found:
+            return found, "package.json"
+    for rel in (".nvmrc", ".node-version"):
+        data = read_candidate(rel)
+        if data is not None:
+            return node_from_line_file(rel, data), rel
+    for rel in MISE_FILES:
+        data = read_candidate(rel)
+        if data is not None:
+            found = node_from_mise(rel, data)
+            if found:
+                return found, rel
+    data = read_candidate(".tool-versions")
+    if data is not None:
+        found = node_from_tool_versions(data)
+        if found:
+            return found, ".tool-versions"
+    return None
+
+
+def find_pnpm_lock():
+    """The path of a pnpm-lock.yaml under DIR outside node_modules/ and
+    .git/, relative to DIR, or None."""
+    for top, dirs, files in os.walk(ROOT):
+        dirs[:] = sorted(d for d in dirs if d not in ("node_modules", ".git"))
+        if "pnpm-lock.yaml" in files:
+            return os.path.relpath(os.path.join(top, "pnpm-lock.yaml"), ROOT)
+    return None
+
+
+def load_package():
+    """The root package.json as a dict, or None. The second value is True
+    when a package.json exists but is unreadable."""
+    try:
+        data = read("package.json")
+    except Unusable as e:
+        warn("package.json " + e.state + "; skipped")
+        return None, True
+    if data is None:
+        return None, False
+    try:
+        pkg = json.loads(data)
+    except (ValueError, RecursionError):
+        warn("package.json does not parse as JSON; skipped")
+        return None, True
+    if not isinstance(pkg, dict):
+        warn("package.json is not a JSON object; skipped")
+        return None, True
+    return pkg, False
+
+
+def main():
+    out = {}
+    pkg, pkg_unreadable = load_package()
+
+    try:
+        node = resolve_node(pkg)
+    except Rejected as e:
+        warn(str(e))
+        out["node_rejected"] = "true"
+    else:
+        if node:
+            out["node"], out["node_source"] = node
+
+    manager = pkg.get("packageManager") if pkg is not None else None
+    if isinstance(manager, str) and manager.startswith("pnpm@"):
+        pin, plus, suffix = manager[len("pnpm@"):].partition("+")
+        if re.fullmatch(PNPM_VERSION, pin):
+            out["pnpm"] = pin
+            if plus:
+                sha = re.fullmatch(r"sha512\.([0-9a-fA-F]{128})", suffix)
+                if sha:
+                    out["pnpm_sha512"] = sha.group(1)
+                else:
+                    warn(
+                        "package.json packageManager "
+                        + quote(manager)
+                        + ": the suffix is not sha512.<128 hex digits>, so it is ignored"
+                    )
+        else:
+            out["pnpm_rejected"] = "true"
+            warn(
+                "package.json packageManager "
+                + quote(manager)
+                + ": rejected; accepted: pnpm@X.Y.Z with an optional -prerelease and +sha512.<hash>"
+            )
+    elif pkg_unreadable:
+        lock = find_pnpm_lock()
+        if lock:
+            out["pnpm_rejected"] = "true"
+            warn("package.json cannot be read for packageManager, and " + quote(lock) + " exists; pnpm rejected")
+
+    for key, form in OUTPUT_FORMS:
+        if key in out:
+            if not re.fullmatch(form, out[key]):
+                sys.exit("toolchain-versions: internal error: invalid " + key + " " + quote(out[key]))
+            print(key + "=" + out[key])
+
+
+main()
+PY
