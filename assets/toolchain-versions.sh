@@ -251,7 +251,7 @@ def node_from_package(pkg):
             return found
     raise rejected_form(
         "package.json devEngines.runtime",
-        json.dumps(runtime),
+        json.dumps(runtime, default=str),
         'exactly one entry named "node", whose version is ' + VERSION_FORMS,
     )
 
@@ -283,7 +283,8 @@ def node_from_mise(rel, data):
     found = version(node.get("version") if isinstance(node, dict) else node)
     if found:
         return found
-    raise rejected_form(rel, json.dumps(node), accepted)
+    # default=str quotes a TOML date, time or datetime, which JSON has no form for.
+    raise rejected_form(rel, json.dumps(node, default=str), accepted)
 
 
 def node_from_tool_versions(data):
