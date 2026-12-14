@@ -25,12 +25,15 @@
 #
 #   node           MAJOR, MAJOR.MINOR or MAJOR.MINOR.PATCH
 #   node_source    the version file `node` came from, relative to DIR
-#   node_rejected  true: the first candidate naming Node is not a pin, or a
-#                  candidate file before it is in a state never read
+#   node_rejected  true: the search for Node stopped at a candidate it does
+#                  not accept: the first one naming Node is not a pin, or a
+#                  mise file is not TOML, or a version file other than
+#                  package.json is in a state never read
 #   pnpm           the pnpm release root package.json's packageManager pins
 #   pnpm_sha512    that pin's sha512 hash, 128 hex digits
 #   pnpm_rejected  true: packageManager names pnpm in a form no install uses,
 #                  or package.json is skipped and a pnpm-lock.yaml exists
+#                  under DIR outside node_modules/ and .git/
 #
 # Warnings go to stderr, one line each: `::warning::<message>` when
 # GITHUB_ACTIONS is `true`, `toolchain-versions: warning: <message>`
@@ -78,6 +81,8 @@ import tomllib
 
 ROOT = sys.argv[1]
 
+# The Node LTS codename an lts/<codename> pin names, to its major version.
+# A codename missing here is rejected, so a new LTS line's is added here.
 CODENAMES = {
     "argon": "4",
     "boron": "6",
@@ -117,6 +122,7 @@ MISE_FILES = (
     ".config/mise/config.toml",
 )
 
+# The Node pin forms version() accepts, as a rejection warning names them.
 VERSION_FORMS = (
     "MAJOR, MAJOR.MINOR or MAJOR.MINOR.PATCH, optionally prefixed v, or lts/<codename> ("
     + ", ".join(CODENAMES)
@@ -305,7 +311,9 @@ def node_from_tool_versions(data):
 
 def resolve_node(pkg):
     """(version, source) from the first candidate that specifies Node, or
-    None. Raises Rejected when that candidate is not accepted."""
+    None. Raises Rejected when that candidate is not accepted, or when a
+    version file other than package.json reached before it is in a state
+    read never opens, or is a mise file that does not parse as TOML."""
     if pkg is not None:
         found = node_from_package(pkg)
         if found:
