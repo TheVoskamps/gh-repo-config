@@ -45,12 +45,14 @@ HASH="$H16$H16$H16$H16$H16$H16$H16$H16"
 
 # Reads the file named by $1 with `.` and prints back, in output order, a
 # key=value line for each output variable it set.
-# shellcheck disable=SC2016
-SOURCE_CHECK='. "$1"
+SOURCE_CHECK="$TMP/source-check.sh"
+cat > "$SOURCE_CHECK" <<'SH'
+. "$1"
 for k in node node_source node_rejected pnpm pnpm_sha512 pnpm_rejected; do
   eval "set_=\${$k+x} val_=\${$k-}"
   if [ -n "$set_" ]; then printf "%s=%s\n" "$k" "$val_"; fi
-done'
+done
+SH
 
 # fixture <name> -- creates an empty fixture directory and points F at it.
 fixture() {
@@ -105,7 +107,7 @@ expect() {
     report_fail "$name" "stdout differs; expected: $(tr '\n' ' ' < "$TMP/expected")"
     return
   fi
-  env -i /bin/sh -c "$SOURCE_CHECK" sh "$TMP/out" > "$TMP/sourced" 2>&1
+  env -i /bin/sh "$SOURCE_CHECK" "$TMP/out" > "$TMP/sourced" 2>&1
   if ! cmp -s "$TMP/expected" "$TMP/sourced"; then
     report_fail "$name" "sourcing stdout with . set: $(tr '\n' ' ' < "$TMP/sourced")"
     return
