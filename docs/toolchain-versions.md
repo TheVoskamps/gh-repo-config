@@ -116,9 +116,9 @@ consumers would resolve it to different versions.
 ### No minimum version
 
 The script applies no minimum Node version. An accepted version is
-printed as pinned whatever its `MAJOR`, with no warning, so `.nvmrc`
-holding `16` prints `node=16`. A caller that needs a minimum Node checks
-`node` itself.
+printed as pinned whatever its `MAJOR`, and the script writes no
+warning for the version's age, so `.nvmrc` holding `16` prints
+`node=16`. A caller that needs a minimum Node checks `node` itself.
 
 ### `node_rejected`
 
