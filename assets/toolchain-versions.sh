@@ -28,7 +28,7 @@
 #   node_rejected  true: the search for Node stopped at a candidate it does
 #                  not accept: the first one naming Node is not a pin, or a
 #                  mise file is not TOML, or a version file other than
-#                  package.json is in a state never read
+#                  package.json is in a state the script refuses to read
 #   pnpm           the pnpm release root package.json's packageManager pins
 #   pnpm_sha512    that pin's sha512 hash, 128 hex digits
 #   pnpm_rejected  true: packageManager names pnpm in a form no install uses,
@@ -161,7 +161,8 @@ def version(value):
 
 
 class Unusable(Exception):
-    """A path that exists in a state the script never opens."""
+    """A path in a state the script refuses to read: a symlink, reached
+    through a symlinked directory, not a regular file, or unreadable."""
 
     def __init__(self, state):
         super().__init__(state)
@@ -172,52 +173,83 @@ class Rejected(Exception):
     """A Node candidate that specifies Node in a form or state not accepted."""
 
 
-def read(rel):
-    """The bytes of DIR/rel, or None when nothing exists there. Raises
-    Unusable for a path that exists but is a symlink, is reached through a
-    symlinked directory, is not a regular file, or cannot be read; no
-    symlink is ever followed."""
-    parts = rel.split("/")
-    path = ROOT
-    for part in parts[:-1]:
-        path = os.path.join(path, part)
-        try:
-            st = os.lstat(path)
-        except (FileNotFoundError, NotADirectoryError):
-            return None
-        except OSError:
-            raise Unusable("cannot be read")
-        if stat.S_ISLNK(st.st_mode):
-            if os.path.lexists(os.path.join(ROOT, rel)):
-                raise Unusable("is reached through a symlinked directory")
-            return None
-        if not stat.S_ISDIR(st.st_mode):
-            return None
-    path = os.path.join(ROOT, rel)
+def lstat_at(name, dir_fd):
+    """The lstat of name in the directory dir_fd, or None when nothing
+    exists there. Raises Unusable when it cannot be read."""
     try:
-        st = os.lstat(path)
+        return os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
     except (FileNotFoundError, NotADirectoryError):
         return None
     except OSError:
         raise Unusable("cannot be read")
-    if stat.S_ISLNK(st.st_mode):
-        raise Unusable("is a symlink")
-    if not stat.S_ISREG(st.st_mode):
-        raise Unusable("is not a regular file")
-    # O_NONBLOCK keeps the open from hanging on a FIFO put in the file's
-    # place after the lstat.
+
+
+def open_at(name, dir_fd, flags):
+    """A descriptor for name in the directory dir_fd, opened with flags and
+    O_NOFOLLOW, or None when nothing exists there. Raises Unusable when it
+    cannot be opened, as when a symlink was put in its place."""
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0))
+        return os.open(name, os.O_RDONLY | os.O_NOFOLLOW | flags, dir_fd=dir_fd)
+    except FileNotFoundError:
+        return None
     except OSError:
         raise Unusable("cannot be read")
-    with os.fdopen(fd, "rb") as f:
-        # The path can change between the lstat and the open.
-        if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
-            raise Unusable("is not a regular file")
+
+
+def read(rel):
+    """The bytes of DIR/rel, or None when nothing exists there. Raises
+    Unusable for a path that exists but is a symlink, is reached through a
+    symlinked directory, is not a regular file, or cannot be read.
+
+    Each component below DIR is opened relative to its parent directory's
+    descriptor with O_NOFOLLOW, so a component swapped for a symlink after
+    its lstat fails the open rather than leading the read out of DIR. The
+    one symlink ever followed is an intermediate directory's, to tell
+    whether rel exists through it; nothing is opened through it."""
+    parts = rel.split("/")
+    fds = []
+    try:
         try:
-            return f.read()
+            fds.append(os.open(ROOT, os.O_RDONLY | os.O_DIRECTORY))
         except OSError:
             raise Unusable("cannot be read")
+        for part in parts[:-1]:
+            st = lstat_at(part, fds[-1])
+            if st is None:
+                return None
+            if stat.S_ISLNK(st.st_mode):
+                if os.path.lexists(os.path.join(ROOT, rel)):
+                    raise Unusable("is reached through a symlinked directory")
+                return None
+            if not stat.S_ISDIR(st.st_mode):
+                return None
+            fd = open_at(part, fds[-1], os.O_DIRECTORY)
+            if fd is None:
+                return None
+            fds.append(fd)
+        st = lstat_at(parts[-1], fds[-1])
+        if st is None:
+            return None
+        if stat.S_ISLNK(st.st_mode):
+            raise Unusable("is a symlink")
+        if not stat.S_ISREG(st.st_mode):
+            raise Unusable("is not a regular file")
+        # O_NONBLOCK keeps the open from hanging on a FIFO put in the file's
+        # place after the lstat.
+        fd = open_at(parts[-1], fds[-1], getattr(os, "O_NONBLOCK", 0))
+        if fd is None:
+            return None
+        with os.fdopen(fd, "rb") as f:
+            # The path can change between the lstat and the open.
+            if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+                raise Unusable("is not a regular file")
+            try:
+                return f.read()
+            except OSError:
+                raise Unusable("cannot be read")
+    finally:
+        for fd in fds:
+            os.close(fd)
 
 
 def read_candidate(rel):
@@ -342,12 +374,23 @@ def resolve_node(pkg):
 
 def find_pnpm_lock():
     """The path of a pnpm-lock.yaml under DIR outside node_modules/ and
-    .git/, relative to DIR, or None."""
-    for top, dirs, files in os.walk(ROOT):
-        dirs[:] = sorted(d for d in dirs if d not in ("node_modules", ".git"))
-        if "pnpm-lock.yaml" in files:
-            return os.path.relpath(os.path.join(top, "pnpm-lock.yaml"), ROOT)
-    return None
+    .git/, relative to DIR, or None. Walks DIR's descriptor with os.fwalk,
+    which opens each directory relative to its parent's and never descends
+    into a symlink, even one swapped in after the directory is listed."""
+    # os.fwalk skips a directory it cannot list, so an unlistable DIR holds
+    # no lock either.
+    try:
+        root_fd = os.open(ROOT, os.O_RDONLY | os.O_DIRECTORY)
+    except OSError:
+        return None
+    try:
+        for top, dirs, files, _ in os.fwalk(".", dir_fd=root_fd):
+            dirs[:] = sorted(d for d in dirs if d not in ("node_modules", ".git"))
+            if "pnpm-lock.yaml" in files:
+                return os.path.normpath(os.path.join(top, "pnpm-lock.yaml"))
+        return None
+    finally:
+        os.close(root_fd)
 
 
 def load_package():
