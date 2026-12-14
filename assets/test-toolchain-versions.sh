@@ -184,8 +184,13 @@ unreadable() {
 # search_only <path> -- leaves the directory <path> under the fixture, or
 # the fixture itself when <path> is `.`, searchable but not listable, and
 # reports whether it is: a root user lists it anyway, and then the case is
-# skipped.
+# skipped. It is skipped too when the script's python3 has neither O_PATH
+# nor O_SEARCH, since the script then cannot open such a directory.
 search_only() {
+  if ! python3 -I -c 'import os, sys; sys.exit(0 if getattr(os, "O_PATH", 0) or getattr(os, "O_SEARCH", 0) else 1)'; then
+    echo "SKIP [$F/$1: python3 has neither O_PATH nor O_SEARCH]"
+    return 1
+  fi
   chmod 111 "$F/$1"
   if [ -r "$F/$1" ]; then
     echo "SKIP [$F/$1 stays listable to this user]"
@@ -508,6 +513,12 @@ printf '%s\n' "lockfileVersion: '9.0'" > "$TMP/outside-lock/pnpm-lock.yaml"
 put package.json 'not json'
 ln -s "$TMP/outside-lock" "$F/linked"
 expect "unparseable package.json, pnpm-lock.yaml only through a symlinked directory" 1 "package.json"
+
+fixture package-not-json-lock-symlink-to-dir
+put package.json 'not json'
+mkdir -p "$F/lockdir"
+ln -s lockdir "$F/pnpm-lock.yaml"
+expect "unparseable package.json, pnpm-lock.yaml a symlink to a directory" 1 "package.json"
 
 # =====================================================================
 # pnpm
