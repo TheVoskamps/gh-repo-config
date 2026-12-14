@@ -457,6 +457,13 @@ def lock_and_subdirs(fd):
         st = os.stat("pnpm-lock.yaml", dir_fd=fd, follow_symlinks=False)
     except OSError:
         return False, []
+    if stat.S_ISDIR(st.st_mode):
+        return False, []
+    # Followed, as in the listing above.
+    try:
+        st = os.stat("pnpm-lock.yaml", dir_fd=fd)
+    except OSError:
+        return True, []
     return not stat.S_ISDIR(st.st_mode), []
 
 
