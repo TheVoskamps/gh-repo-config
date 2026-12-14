@@ -155,7 +155,8 @@ is not a JSON object. The search for Node continues with `.nvmrc`.
 ### No Node pinned
 
 When no candidate specifies Node, the script prints no `node` line and
-writes no warning, whatever else `DIR` holds. A caller that reads no
+writes no warning for the missing pin. A root `package.json` it skips
+still gets its skip warning. A caller that reads no
 `node` installs no Node, so the environment's own Node runs. When that
 is the wrong Node, the fix is in the repo: pin the version in one of
 the candidates.
@@ -180,9 +181,11 @@ nowhere else:
   lockfile shows the repo uses pnpm, and the pin cannot be read. An
   entry named `pnpm-lock.yaml` that is not a directory counts, a symlink
   included, whatever it points at, since the script never follows it.
-- **Not pinned.** Otherwise the script prints no pnpm line and no
-  warning, whether or not a `pnpm-lock.yaml` exists. That covers a
-  missing `packageManager` and one naming another package manager.
+- **Not pinned.** Otherwise the script prints no pnpm line and writes
+  no warning for the missing pin. That covers a missing
+  `packageManager` and one naming another package manager, whether or
+  not a `pnpm-lock.yaml` exists, and a skipped root `package.json` with
+  no `pnpm-lock.yaml` to count, which still gets its skip warning.
 
 A caller that reads no `pnpm` installs no pnpm, so a repo with a
 `pnpm-lock.yaml` and no pin gets none. The fix is in the repo: pin the
