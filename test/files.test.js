@@ -86,6 +86,8 @@ test("buildDesiredFiles emits dependabot + codeql + pr-automation workflow/confi
     ".github/scripts/test-auto-rebase-lockfile-regen.sh",
     ".github/scripts/codeartifact-auth.sh",
     ".github/scripts/test-codeartifact-auth.sh",
+    ".github/scripts/toolchain-versions.sh",
+    ".github/scripts/test-toolchain-versions.sh",
     "CONTRIBUTORS",
     "LICENSE",
     "PATENTS",
