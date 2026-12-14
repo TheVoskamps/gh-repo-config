@@ -460,6 +460,14 @@ if search_only .; then
   expect "unparseable package.json with pnpm-lock.yaml in a DIR searchable but not listable" 2 "pnpm-lock.yaml" pnpm_rejected=true
 fi
 
+fixture search-only-dir-lock-symlink-to-dir
+put package.json 'not json'
+mkdir -p "$F/lockdir"
+ln -s lockdir "$F/pnpm-lock.yaml"
+if search_only .; then
+  expect "unparseable package.json, pnpm-lock.yaml a symlink to a directory in a DIR searchable but not listable" 1 "package.json"
+fi
+
 # =====================================================================
 # package.json in each skipped state; reading continues with .nvmrc
 # =====================================================================
