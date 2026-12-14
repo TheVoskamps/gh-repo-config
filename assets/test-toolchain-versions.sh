@@ -13,6 +13,9 @@
 #     prefix for the GITHUB_ACTIONS value the case runs under, and, where
 #     the case gives one, that stderr names the expected text.
 #
+# The usage-error cases share one fixture and assert instead exit 2, no
+# stdout and an error line on stderr.
+#
 # Exit codes:
 #   0 -- all cases pass
 #   1 -- any case fails, or toolchain-versions.sh is not executable
@@ -88,7 +91,8 @@ report_fail() {
 # expect <name> <warnings> <stderr-needle> [<key=value>...] -- runs the
 # script on the fixture and asserts exit 0, stdout exactly the given lines,
 # that `.` of that stdout sets exactly those variables, and <warnings>
-# warning lines on stderr, naming <stderr-needle> when it is not empty.
+# warning lines on stderr, each with the warning prefix GH selects, naming
+# <stderr-needle> when it is not empty.
 expect() {
   local name="$1" warnings="$2" needle="$3"
   shift 3
