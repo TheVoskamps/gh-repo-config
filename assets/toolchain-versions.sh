@@ -426,10 +426,12 @@ def resolve_node(pkg):
 
 
 def lock_and_subdirs(fd):
-    """Whether the directory fd holds a pnpm-lock.yaml that is not a
-    directory, and the sorted names of its subdirectories other than
-    node_modules and .git. A directory that cannot be listed has no
-    subdirectories to walk, but is still searched for the lock by name."""
+    """Whether the directory fd holds a pnpm-lock.yaml entry that is not
+    itself a directory, and the sorted names of its subdirectories other
+    than node_modules and .git. No symlink is followed, so a symlink named
+    pnpm-lock.yaml is the lock whatever it points at. A directory that
+    cannot be listed has no subdirectories to walk, but is still searched
+    for the lock by name."""
     try:
         with os.scandir(fd) as entries:
             lock = False
@@ -443,13 +445,7 @@ def lock_and_subdirs(fd):
                     if entry.name not in ("node_modules", ".git"):
                         subdirs.append(entry.name)
                 elif entry.name == "pnpm-lock.yaml":
-                    # Followed, so a symlink to a directory is not the lock;
-                    # one whose target cannot be stat'ed is not known to be
-                    # a directory.
-                    try:
-                        lock = not entry.is_dir()
-                    except OSError:
-                        lock = True
+                    lock = True
             return lock, sorted(subdirs)
     except OSError:
         pass
@@ -457,13 +453,6 @@ def lock_and_subdirs(fd):
         st = os.stat("pnpm-lock.yaml", dir_fd=fd, follow_symlinks=False)
     except OSError:
         return False, []
-    if stat.S_ISDIR(st.st_mode):
-        return False, []
-    # Followed, as in the listing above.
-    try:
-        st = os.stat("pnpm-lock.yaml", dir_fd=fd)
-    except OSError:
-        return True, []
     return not stat.S_ISDIR(st.st_mode), []
 
 
