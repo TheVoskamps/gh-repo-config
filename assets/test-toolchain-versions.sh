@@ -177,6 +177,19 @@ unreadable() {
   return 0
 }
 
+# search_only <path> -- leaves the directory <path> under the fixture, or
+# the fixture itself when <path> is `.`, searchable but not listable, and
+# reports whether it is: a root user lists it anyway, and then the case is
+# skipped.
+search_only() {
+  chmod 111 "$F/$1"
+  if [ -r "$F/$1" ]; then
+    echo "SKIP [$F/$1 stays listable to this user]"
+    return 1
+  fi
+  return 0
+}
+
 # =====================================================================
 # each Node candidate kind accepted
 # =====================================================================
@@ -391,6 +404,53 @@ fixture no-candidate-package
 put package.json '{"name": "x", "engines": {"node": ">=22"}}'
 expect "no candidate, with a package.json" 0 ""
 
+# A directory the user can search but not list still tells that a
+# candidate is absent.
+fixture no-candidate-search-only-dir
+if search_only .; then
+  expect "no candidate, DIR searchable but not listable" 0 ""
+fi
+
+fixture no-candidate-search-only-config
+mkdir -p "$F/.config"
+if search_only .config; then
+  expect "no candidate, .config/ searchable but not listable" 0 ""
+fi
+
+fixture no-candidate-search-only-config-mise
+mkdir -p "$F/.config/mise"
+if search_only .config/mise; then
+  expect "no candidate, .config/mise/ searchable but not listable" 0 ""
+fi
+
+fixture no-candidate-search-only-mise
+mkdir -p "$F/mise"
+if search_only mise; then
+  expect "no candidate, mise/ searchable but not listable" 0 ""
+fi
+
+# =====================================================================
+# directories searchable but not listable: their candidates are read
+# =====================================================================
+fixture search-only-dir-nvmrc
+put .nvmrc '22'
+if search_only .; then
+  expect ".nvmrc in a DIR searchable but not listable" 0 "" node=22 node_source=.nvmrc
+fi
+
+fixture search-only-config-mise
+mise_node .config/mise/config.toml 22
+if search_only .config; then
+  expect ".config/mise/config.toml under a .config/ searchable but not listable" 0 "" node=22 node_source=.config/mise/config.toml
+fi
+
+fixture search-only-dir-lock
+put package.json 'not json'
+put pnpm-lock.yaml "lockfileVersion: '9.0'"
+if search_only .; then
+  expect "unparseable package.json with pnpm-lock.yaml in a DIR searchable but not listable" 2 "pnpm-lock.yaml" pnpm_rejected=true
+fi
+
 # =====================================================================
 # package.json in each skipped state; reading continues with .nvmrc
 # =====================================================================
@@ -437,6 +497,13 @@ put package.json 'not json'
 put node_modules/x/pnpm-lock.yaml "lockfileVersion: '9.0'"
 put .git/pnpm-lock.yaml "lockfileVersion: '9.0'"
 expect "unparseable package.json, pnpm-lock.yaml only under node_modules/ and .git/" 1 "package.json"
+
+fixture package-not-json-symlinked-lock
+mkdir -p "$TMP/outside-lock"
+printf '%s\n' "lockfileVersion: '9.0'" > "$TMP/outside-lock/pnpm-lock.yaml"
+put package.json 'not json'
+ln -s "$TMP/outside-lock" "$F/linked"
+expect "unparseable package.json, pnpm-lock.yaml only through a symlinked directory" 1 "package.json"
 
 # =====================================================================
 # pnpm

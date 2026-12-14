@@ -196,6 +196,47 @@ def open_at(name, dir_fd, flags):
         raise Unusable("cannot be read")
 
 
+# The open flag for a directory the script only looks names up in, so that
+# search permission on it is enough: O_PATH on Linux, O_SEARCH on macOS. 0
+# where the platform has neither.
+SEARCH = getattr(os, "O_PATH", 0) or getattr(os, "O_SEARCH", 0)
+
+
+def open_dir(name, dir_fd=None):
+    """A descriptor for the directory name, relative to dir_fd when one is
+    given and then opened with O_NOFOLLOW. It is opened for reading, so it
+    can be listed, when the directory grants read permission, and for search
+    alone otherwise. Raises FileNotFoundError when nothing exists there,
+    PermissionError when it can be opened neither way, and another OSError
+    when it is not a directory, as when a symlink was put in its place."""
+    flags = os.O_DIRECTORY | (os.O_NOFOLLOW if dir_fd is not None else 0)
+    try:
+        fd = os.open(name, os.O_RDONLY | flags, dir_fd=dir_fd)
+    except PermissionError:
+        if not SEARCH:
+            raise
+        fd = os.open(name, SEARCH | flags, dir_fd=dir_fd)
+    # Linux's O_PATH with O_NOFOLLOW can open a symlink itself rather than
+    # fail on it, so the type is checked on the descriptor.
+    if not stat.S_ISDIR(os.fstat(fd).st_mode):
+        os.close(fd)
+        raise NotADirectoryError(name)
+    return fd
+
+
+def exists_unopened(rel):
+    """None when nothing exists at DIR/rel, which lies below a directory the
+    script cannot open. Raises Unusable otherwise: what exists there cannot
+    be opened without a directory descriptor to keep the open inside DIR."""
+    try:
+        os.lstat(os.path.join(ROOT, rel))
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    except OSError:
+        pass
+    raise Unusable("cannot be read")
+
+
 def read(rel):
     """The bytes of DIR/rel, or None when nothing exists there. Raises
     Unusable for a path that exists but is a symlink, is reached through a
@@ -205,12 +246,17 @@ def read(rel):
     descriptor with O_NOFOLLOW, so a component swapped for a symlink after
     its lstat fails the open rather than leading the read out of DIR. The
     one symlink ever followed is an intermediate directory's, to tell
-    whether rel exists through it; nothing is opened through it."""
+    whether rel exists through it; nothing is opened through it. Where the
+    platform has O_PATH or O_SEARCH a directory needs only search
+    permission, so one the user can search but not list still yields
+    nothing when rel is absent from it."""
     parts = rel.split("/")
     fds = []
     try:
         try:
-            fds.append(os.open(ROOT, os.O_RDONLY | os.O_DIRECTORY))
+            fds.append(open_dir(ROOT))
+        except PermissionError:
+            return exists_unopened(rel)
         except OSError:
             raise Unusable("cannot be read")
         for part in parts[:-1]:
@@ -223,10 +269,14 @@ def read(rel):
                 return None
             if not stat.S_ISDIR(st.st_mode):
                 return None
-            fd = open_at(part, fds[-1], os.O_DIRECTORY)
-            if fd is None:
+            try:
+                fds.append(open_dir(part, fds[-1]))
+            except FileNotFoundError:
                 return None
-            fds.append(fd)
+            except PermissionError:
+                return exists_unopened(rel)
+            except OSError:
+                raise Unusable("cannot be read")
         st = lstat_at(parts[-1], fds[-1])
         if st is None:
             return None
@@ -372,25 +422,73 @@ def resolve_node(pkg):
     return None
 
 
+def lock_and_subdirs(fd):
+    """Whether the directory fd holds a pnpm-lock.yaml that is not a
+    directory, and the sorted names of its subdirectories other than
+    node_modules and .git. A directory that cannot be listed has no
+    subdirectories to walk, but is still searched for the lock by name."""
+    try:
+        with os.scandir(fd) as entries:
+            lock = False
+            subdirs = []
+            for entry in entries:
+                try:
+                    is_dir = entry.is_dir(follow_symlinks=False)
+                except OSError:
+                    continue
+                if is_dir:
+                    if entry.name not in ("node_modules", ".git"):
+                        subdirs.append(entry.name)
+                elif entry.name == "pnpm-lock.yaml":
+                    lock = True
+            return lock, sorted(subdirs)
+    except OSError:
+        pass
+    try:
+        st = os.stat("pnpm-lock.yaml", dir_fd=fd, follow_symlinks=False)
+    except OSError:
+        return False, []
+    return not stat.S_ISDIR(st.st_mode), []
+
+
 def find_pnpm_lock():
     """The path of a pnpm-lock.yaml under DIR outside node_modules/ and
-    .git/, relative to DIR, or None. Walks DIR's descriptor with os.fwalk,
-    which opens each directory relative to its parent's and never descends
-    into a symlink, even one swapped in after the directory is listed."""
-    # os.fwalk skips a directory it cannot list, so an unlistable DIR holds
-    # no lock either.
+    .git/, relative to DIR, or None. Walks DIR depth first, in name order,
+    opening each directory with open_dir relative to its parent's
+    descriptor, so it never descends into a symlink, even one swapped in
+    after the directory is listed. A directory that cannot be opened is
+    passed over, since what it holds cannot be told."""
     try:
-        root_fd = os.open(ROOT, os.O_RDONLY | os.O_DIRECTORY)
+        root_fd = open_dir(ROOT)
     except OSError:
         return None
+    # One entry per directory on the path being walked: its descriptor, its
+    # path relative to DIR, and its subdirectories not yet walked, None
+    # until it has been searched for the lock.
+    stack = [(root_fd, ".", None)]
     try:
-        for top, dirs, files, _ in os.fwalk(".", dir_fd=root_fd):
-            dirs[:] = sorted(d for d in dirs if d not in ("node_modules", ".git"))
-            if "pnpm-lock.yaml" in files:
-                return os.path.normpath(os.path.join(top, "pnpm-lock.yaml"))
+        while stack:
+            fd, rel, names = stack[-1]
+            if names is None:
+                lock, subdirs = lock_and_subdirs(fd)
+                if lock:
+                    return os.path.normpath(os.path.join(rel, "pnpm-lock.yaml"))
+                names = iter(subdirs)
+                stack[-1] = (fd, rel, names)
+            name = next(names, None)
+            if name is None:
+                stack.pop()
+                os.close(fd)
+                continue
+            try:
+                child = open_dir(name, fd)
+            except OSError:
+                continue
+            stack.append((child, os.path.join(rel, name), None))
         return None
     finally:
-        os.close(root_fd)
+        for fd, _, _ in stack:
+            os.close(fd)
 
 
 def load_package():
