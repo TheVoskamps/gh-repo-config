@@ -305,6 +305,14 @@ fixture reject-mise-list
 put mise.toml '[tools]' 'node = ["22", "20"]'
 expect "mise [tools] node list" 1 "mise.toml" node_rejected=true
 
+fixture reject-mise-date
+put mise.toml '[tools]' 'node = 2024-01-01'
+expect "mise [tools] node a TOML date" 1 "2024-01-01" node_rejected=true
+
+fixture reject-mise-table-datetime
+put mise.toml '[tools]' 'node = { version = 2024-01-01T12:00:00Z }'
+expect "mise [tools] node table whose version is a TOML datetime" 1 "2024-01-01 12:00:00+00:00" node_rejected=true
+
 fixture reject-tool-versions-list
 put .tool-versions 'nodejs 22.1.0 20.1.0'
 expect ".tool-versions node line with two versions" 1 ".tool-versions" node_rejected=true
