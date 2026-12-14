@@ -198,7 +198,10 @@ def open_at(name, dir_fd, flags):
 
 # The open flag for a directory the script only looks names up in, so that
 # search permission on it is enough: O_PATH on Linux, O_SEARCH on macOS. 0
-# where the platform has neither.
+# where the platform has neither, and there a directory that grants search
+# but not read permission cannot be opened: a version file below it that
+# exists, readable or not, is refused as one that cannot be read, and a
+# pnpm-lock.yaml below it is not found.
 SEARCH = getattr(os, "O_PATH", 0) or getattr(os, "O_SEARCH", 0)
 
 
@@ -440,7 +443,13 @@ def lock_and_subdirs(fd):
                     if entry.name not in ("node_modules", ".git"):
                         subdirs.append(entry.name)
                 elif entry.name == "pnpm-lock.yaml":
-                    lock = True
+                    # Followed, so a symlink to a directory is not the lock;
+                    # one whose target cannot be stat'ed is not known to be
+                    # a directory.
+                    try:
+                        lock = not entry.is_dir()
+                    except OSError:
+                        lock = True
             return lock, sorted(subdirs)
     except OSError:
         pass
