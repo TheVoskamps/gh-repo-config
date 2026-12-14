@@ -25,10 +25,12 @@
 #
 #   node           MAJOR, MAJOR.MINOR or MAJOR.MINOR.PATCH
 #   node_source    the version file `node` came from, relative to DIR
-#   node_rejected  true: the first candidate naming Node is not a pin
+#   node_rejected  true: the first candidate naming Node is not a pin, or a
+#                  candidate file before it is in a state never read
 #   pnpm           the pnpm release root package.json's packageManager pins
 #   pnpm_sha512    that pin's sha512 hash, 128 hex digits
-#   pnpm_rejected  true: packageManager names pnpm in a form no install uses
+#   pnpm_rejected  true: packageManager names pnpm in a form no install uses,
+#                  or package.json is skipped and a pnpm-lock.yaml exists
 #
 # Warnings go to stderr, one line each: `::warning::<message>` when
 # GITHUB_ACTIONS is `true`, `toolchain-versions: warning: <message>`
@@ -36,6 +38,8 @@
 #
 # Exit codes:
 #   0 -- the versions were reported, warnings included
+#   1 -- internal error: a value failed its output form; nothing was printed
+#        for it or any key after it
 #   2 -- more than one argument, DIR is not a directory, or no python3 3.11
 #        or later
 
@@ -121,6 +125,8 @@ VERSION_FORMS = (
 
 
 def warn(message):
+    """Writes message to stderr as one warning line. Under GitHub Actions
+    it is a workflow command, whose message must escape %, CR and LF."""
     if os.environ.get("GITHUB_ACTIONS") == "true":
         escaped = message.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
         sys.stderr.write("::warning::" + escaped + "\n")
@@ -207,6 +213,8 @@ def read(rel):
 
 
 def read_candidate(rel):
+    """read(rel) for a Node candidate, raising Rejected where read raises
+    Unusable, so a candidate in such a state ends the search."""
     try:
         return read(rel)
     except Unusable as e:
@@ -214,10 +222,15 @@ def read_candidate(rel):
 
 
 def rejected_form(rel, found, accepted):
+    """The Rejected for a candidate whose Node entry, found, is not in the
+    accepted form; the caller raises it."""
     return Rejected(rel + ": rejected " + quote(found) + "; accepted: " + accepted)
 
 
 def node_from_package(pkg):
+    """The version devEngines.runtime pins, None when it has no entry named
+    node. Raises Rejected when it has more than one, or that entry's version
+    is not a pin."""
     dev = pkg.get("devEngines")
     if not isinstance(dev, dict) or "runtime" not in dev:
         return None
@@ -238,6 +251,8 @@ def node_from_package(pkg):
 
 
 def node_from_line_file(rel, data):
+    """The version an .nvmrc or .node-version pins. Raises Rejected unless
+    the file holds exactly one non-blank line, and that line is a pin."""
     text = data.decode("utf-8-sig", errors="replace")
     lines = [line.strip() for line in text.splitlines() if line.strip()]
     if len(lines) == 1:
@@ -248,7 +263,8 @@ def node_from_line_file(rel, data):
 
 
 def node_from_mise(rel, data):
-    """The pinned version, None when the file names no Node."""
+    """The pinned version, None when the file names no Node. Raises Rejected
+    when the file is not TOML or its [tools] node is not a pin."""
     accepted = "[tools] node set to " + VERSION_FORMS + ", or to a table whose version is one"
     try:
         config = tomllib.loads(data.decode("utf-8"))
@@ -265,7 +281,9 @@ def node_from_mise(rel, data):
 
 
 def node_from_tool_versions(data):
-    """The pinned version, None when the file names no Node."""
+    """The pinned version, None when the file names no Node. Raises Rejected
+    unless exactly one line names node or nodejs, and holds one version
+    that is a pin."""
     text = data.decode("utf-8", errors="replace")
     lines = []
     for line in text.splitlines():
@@ -322,7 +340,8 @@ def find_pnpm_lock():
 
 def load_package():
     """The root package.json as a dict, or None. The second value is True
-    when a package.json exists but is unreadable."""
+    when a package.json exists but is skipped, with a warning: it is in a
+    state read never opens, or does not parse as a JSON object."""
     try:
         data = read("package.json")
     except Unusable as e:

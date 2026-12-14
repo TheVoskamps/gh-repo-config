@@ -15,7 +15,7 @@
 #
 # Exit codes:
 #   0 -- all cases pass
-#   1 -- any case fails
+#   1 -- any case fails, or toolchain-versions.sh is not executable
 #
 # bash 3.2 compatible (runs on macOS).
 
@@ -39,11 +39,12 @@ fail=0
 # The GITHUB_ACTIONS value each case runs under.
 GH=false
 
+# A sha512 hash in the form a packageManager pin carries: 128 hex digits.
 H16=0123456789abcdef
 HASH="$H16$H16$H16$H16$H16$H16$H16$H16"
 
 # Reads the file named by $1 with `.` and prints back, in output order, a
-# key=value line for each of the six variables it set.
+# key=value line for each output variable it set.
 # shellcheck disable=SC2016
 SOURCE_CHECK='. "$1"
 for k in node node_source node_rejected pnpm pnpm_sha512 pnpm_rejected; do
@@ -70,6 +71,8 @@ mise_node() {
   put "$1" '[tools]' "node = \"$2\""
 }
 
+# report_fail <name> <reason> -- counts a failure and prints the reason,
+# then the stdout and stderr of the run that failed.
 report_fail() {
   fail=$((fail + 1))
   echo "FAIL [$1] $2"

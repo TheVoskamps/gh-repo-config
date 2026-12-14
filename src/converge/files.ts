@@ -119,7 +119,7 @@ const VERBATIM_SCRIPTS: readonly string[] = [
   "codeartifact-auth.sh",
   "test-codeartifact-auth.sh",
   // The repo's pinned Node and pnpm versions, for workflows, buildspecs
-  // and developers alike, + its self-test (issue #232). No payload runs it.
+  // and developers alike, + its self-test. No payload runs it.
   "toolchain-versions.sh",
   "test-toolchain-versions.sh",
 ];
