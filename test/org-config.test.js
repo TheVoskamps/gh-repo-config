@@ -748,6 +748,10 @@ function fakeApi() {
     }
     if (url.endsWith(`/repos/${ORG}/${REPO}`)) return ok({ default_branch: "main" });
     if (url.includes("/git/ref/heads/main")) return ok({ object: { sha: "basecommit" } });
+    // No work branch yet, so the write path creates it.
+    if (url.includes("/git/ref/heads/gh-repo-config/converge")) {
+      return { ok: false, status: 404, statusText: "Not Found", json: async () => ({}) };
+    }
     if (url.includes("/git/trees/basecommit")) return ok({ tree: [], truncated: false });
     if (url.includes("/git/blobs") && method === "POST") {
       const sha = `blob-${blobContents.length}`;

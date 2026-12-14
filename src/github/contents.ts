@@ -17,7 +17,13 @@
  *
  * REST surface used:
  * - Repo metadata (default branch): `GET /repos/{o}/{r}`.
- * - Branch head SHA: `GET /repos/{o}/{r}/git/ref/heads/{branch}`.
+ * - Branch head SHA, or whether the branch exists:
+ *   `GET /repos/{o}/{r}/git/ref/heads/{branch}`.
+ * - A tag's commit in an action repository, peeling an annotated tag:
+ *   `GET /repos/{o}/{r}/git/ref/tags/{tag}`, `GET /repos/{o}/{r}/git/tags/{sha}`.
+ * - A branch's commits the default branch lacks, with their GitHub
+ *   authors: `GET /repos/{o}/{r}/compare/{base}...{head}`, or
+ *   `GET /repos/{o}/{r}/commits?sha={head}` when the two share no history.
  * - Recursive tree read (existing path → blob or gitlink sha + mode):
  *   `GET /repos/{o}/{r}/git/trees/{sha}?recursive=1`.
  * - Blob content read (compare existing vs desired):
@@ -83,6 +89,11 @@ interface RawRef {
   readonly object: { readonly sha: string };
 }
 
+/** A tag ref, or an annotated tag object: both name the object they point at. */
+interface RawTagRef {
+  readonly object: { readonly sha: string; readonly type: string };
+}
+
 interface RawTreeEntry {
   readonly path: string;
   readonly mode: string;
@@ -113,6 +124,49 @@ interface RawCommit {
 export interface CommitInfo {
   readonly treeSha: string;
   readonly parentShas: readonly string[];
+}
+
+interface RawCompare {
+  readonly total_commits: number;
+  readonly commits: readonly {
+    readonly sha: string;
+    readonly author: { readonly login: string } | null;
+  }[];
+}
+
+/** A commit-list entry: a compare entry, plus the commit's parents. */
+type RawListedCommit = RawCompare["commits"][number] & {
+  readonly parents: readonly { readonly sha: string }[];
+};
+
+/** A commit on a branch, as the compare API attributes it. */
+export interface BranchCommit {
+  readonly sha: string;
+  /**
+   * The login of the GitHub account the commit's author is attributed to,
+   * or `undefined` when GitHub attributes it to none.
+   */
+  readonly authorLogin?: string;
+}
+
+/** A compare or commit-list entry as a {@link BranchCommit}. */
+function toBranchCommit(c: RawCompare["commits"][number]): BranchCommit {
+  return c.author ? { sha: c.sha, authorLogin: c.author.login } : { sha: c.sha };
+}
+
+/**
+ * Whether a compare's 404 is GitHub's "No common ancestor" answer, rather
+ * than a missing repo, commit, or token access.
+ */
+async function isNoCommonAncestor(res: Response): Promise<boolean> {
+  let body: unknown;
+  try {
+    body = await res.json();
+  } catch {
+    return false;
+  }
+  const message = (body as { message?: unknown } | null)?.message;
+  return typeof message === "string" && /no common ancestor/i.test(message);
 }
 
 interface RawContentsFile {
@@ -240,6 +294,174 @@ export class ContentsClient {
       `Failed to read ref heads/${branch} for ${owner}/${repo}`,
     );
     return body.object.sha;
+  }
+
+  /**
+   * {@link ContentsClient.getBranchHeadSha} for a branch that may be absent: a 404 reads as
+   * `undefined` rather than throwing, since a missing branch is an expected
+   * state for a caller asking whether one exists, such as the converger
+   * checking for a branch a closed PR left behind. Any other failure throws.
+   */
+  async findBranchHeadSha(
+    owner: string,
+    repo: string,
+    branch: string,
+  ): Promise<string | undefined> {
+    const res = await this.doFetch(
+      `${this.apiBase}/repos/${owner}/${repo}/git/ref/heads/${branch}`,
+      { headers: this.headers() },
+    );
+    if (res.status === 404) {
+      return undefined;
+    }
+    const body = await this.json<RawRef>(
+      res,
+      `Failed to read ref heads/${branch} for ${owner}/${repo}`,
+    );
+    return body.object.sha;
+  }
+
+  /**
+   * Resolve a tag to the object it names, peeling annotated tags down to
+   * the commit, or `undefined` when the repo has no such tag. A repo the
+   * token cannot see reads as one without the tag. Any other failure
+   * throws.
+   */
+  async resolveTagCommit(owner: string, repo: string, tag: string): Promise<string | undefined> {
+    const res = await this.doFetch(`${this.apiBase}/repos/${owner}/${repo}/git/ref/tags/${tag}`, {
+      headers: this.headers(),
+    });
+    if (res.status === 404) {
+      return undefined;
+    }
+    let { object } = await this.json<RawTagRef>(
+      res,
+      `Failed to read ref tags/${tag} for ${owner}/${repo}`,
+    );
+    while (object.type === "tag") {
+      const tagRes = await this.doFetch(
+        `${this.apiBase}/repos/${owner}/${repo}/git/tags/${object.sha}`,
+        { headers: this.headers() },
+      );
+      ({ object } = await this.json<RawTagRef>(
+        tagRes,
+        `Failed to read tag object ${object.sha} for ${owner}/${repo}`,
+      ));
+    }
+    return object.sha;
+  }
+
+  /**
+   * List the commits `headSha` reaches that `baseSha` does not, oldest
+   * first, each with the GitHub account its author is attributed to.
+   *
+   * The compare API answers 404 "No common ancestor" when the two share no
+   * history, as a branch left over from before a default-branch rewrite
+   * does. Every commit `headSha` reaches is then one `baseSha` lacks, most
+   * of them the rewritten-away history the branch was based on, so only the
+   * ones above that history are listed: see
+   * {@link ContentsClient.listCommitsAbove}, which `isBoundary` is passed
+   * to. A 404 with any other message throws.
+   *
+   * @param isBoundary in that case, whether a commit is one the listing
+   *   neither lists nor walks past. Absent, no commit is.
+   */
+  async listCommitsBetween(
+    owner: string,
+    repo: string,
+    baseSha: string,
+    headSha: string,
+    isBoundary: (commit: BranchCommit) => boolean = () => false,
+  ): Promise<BranchCommit[]> {
+    const commits: BranchCommit[] = [];
+    for (let page = 1; ; page++) {
+      const res = await this.doFetch(
+        `${this.apiBase}/repos/${owner}/${repo}/compare/${baseSha}...${headSha}?per_page=100&page=${page}`,
+        { headers: this.headers() },
+      );
+      if (page === 1 && res.status === 404 && (await isNoCommonAncestor(res))) {
+        return this.listCommitsAbove(owner, repo, headSha, isBoundary);
+      }
+      const body = await this.json<RawCompare>(
+        res,
+        `Failed to compare ${headSha} with ${baseSha} for ${owner}/${repo}`,
+      );
+      for (const c of body.commits) {
+        commits.push(toBranchCommit(c));
+      }
+      if (body.commits.length === 0 || commits.length >= body.total_commits) {
+        return commits;
+      }
+    }
+  }
+
+  /**
+   * List the commits `headSha` reaches through no commit `isBoundary`
+   * accepts — every commit of its history that no accepted commit reaches,
+   * plus any an accepted commit reaches that `headSha` also reaches by a
+   * path around every accepted one — oldest first, each with the GitHub
+   * account its author is attributed to. The accepted commits are not
+   * listed.
+   *
+   * Membership is decided by walking parents from `headSha`, over pages of
+   * its history read until every commit the walk reaches has been read, so
+   * the read is as long as that walk needs: the whole history when no
+   * commit is accepted. A history that runs out before the walk is done
+   * throws rather than leave a reached commit unlisted.
+   */
+  private async listCommitsAbove(
+    owner: string,
+    repo: string,
+    headSha: string,
+    isBoundary: (commit: BranchCommit) => boolean,
+  ): Promise<BranchCommit[]> {
+    const read = new Map<string, { commit: BranchCommit; parents: string[]; index: number }>();
+    const walked = new Set<string>();
+    const unread = new Set([headSha]);
+    const above: { commit: BranchCommit; index: number }[] = [];
+    for (let page = 1; unread.size > 0; page++) {
+      const res = await this.doFetch(
+        `${this.apiBase}/repos/${owner}/${repo}/commits?sha=${headSha}&per_page=100&page=${page}`,
+        { headers: this.headers() },
+      );
+      const body = await this.json<RawListedCommit[]>(
+        res,
+        `Failed to list the commits of ${headSha} for ${owner}/${repo}`,
+      );
+      if (body.length === 0) {
+        throw new Error(
+          `The history of ${headSha} for ${owner}/${repo} ended without ${[...unread].join(", ")}`,
+        );
+      }
+      for (const c of body) {
+        read.set(c.sha, {
+          commit: toBranchCommit(c),
+          parents: c.parents.map((p) => p.sha),
+          index: read.size,
+        });
+      }
+      const stack = [...unread].filter((sha) => read.has(sha));
+      while (stack.length > 0) {
+        const sha = stack.pop()!;
+        const entry = read.get(sha);
+        if (entry === undefined) {
+          unread.add(sha);
+          continue;
+        }
+        unread.delete(sha);
+        if (walked.has(sha)) {
+          continue;
+        }
+        walked.add(sha);
+        if (isBoundary(entry.commit)) {
+          continue;
+        }
+        above.push(entry);
+        stack.push(...entry.parents.filter((p) => !walked.has(p)));
+      }
+    }
+    // The history is listed newest first.
+    return above.sort((a, b) => b.index - a.index).map((e) => e.commit);
   }
 
   /**
@@ -414,17 +636,19 @@ export class ContentsClient {
   }
 
   /**
-   * Point the work branch at `commitSha`. Creates the ref when it does
-   * not exist; otherwise force-updates it (the converger owns the
-   * branch, and updating a stale prior-run branch is the intended
-   * "reset onto the current default head" behavior).
+   * Point the work branch at `commitSha`: create the ref, or force-update
+   * the existing one (the converger owns the branch, and updating a stale
+   * prior-run branch is the intended "reset onto the current default head"
+   * behavior).
    *
-   * @param exists `true` when the caller knows the branch exists, which
-   *   saves the create attempt. `false` claims nothing: a branch can
-   *   outlive its PR, and the create GitHub then refuses as "Reference
-   *   already exists" falls back to the force-update.
-   * @throws when GitHub refuses the create for any other reason, such as a
-   *   ruleset restricting branch creation, with GitHub's own message.
+   * @param exists the caller's own reading of whether the branch exists:
+   *   `true` force-updates the ref and `false` creates it, with no fallback
+   *   between the two. A branch that appeared after that reading holds
+   *   commits the caller never examined, so a create against it fails
+   *   rather than force-updating over them.
+   * @throws when GitHub refuses either, such as a create of a branch that
+   *   exists or one a ruleset restricts, with GitHub's own message for a
+   *   refused create.
    */
   async setBranchRef(
     owner: string,
@@ -440,16 +664,11 @@ export class ContentsClient {
         body: JSON.stringify({ ref: `refs/heads/${branch}`, sha: commitSha }),
       });
       const what = `Failed to create ref heads/${branch} for ${owner}/${repo}`;
-      if (res.status !== 422) {
-        await this.json<unknown>(res, what);
-        return;
+      if (res.status === 422) {
+        throw new Error(`${what}: 422 ${res.statusText} — ${await res.text()}`);
       }
-      // GitHub answers 422 for every refused create, and only the message
-      // tells an existing branch from the rest.
-      const text = await res.text();
-      if (!text.includes("Reference already exists")) {
-        throw new Error(`${what}: 422 ${res.statusText} — ${text}`);
-      }
+      await this.json<unknown>(res, what);
+      return;
     }
     const res = await this.doFetch(
       `${this.apiBase}/repos/${owner}/${repo}/git/refs/heads/${branch}`,

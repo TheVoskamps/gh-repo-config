@@ -102,6 +102,7 @@ export {
   type TreeFile,
   type ExistingEntry,
   type CommitInfo,
+  type BranchCommit,
   type PullRequestResult,
   type OpenPullRequestRef,
 } from "./github/contents.js";
@@ -148,7 +149,14 @@ export { readOrgCommunityFiles, COMMUNITY_SOURCE_REPO } from "./converge/communi
 
 export { ASSETS_DIR, readAssetText } from "./converge/assets.js";
 
-export { convergeRepoFiles, CONVERGE_BRANCH, type ConvergeResult } from "./converge/writer.js";
+export { reconcilePins, type TagCommitLookup } from "./converge/pin-reconcile.js";
+
+export {
+  convergeRepoFiles,
+  CONVERGE_BRANCH,
+  type ConvergeOptions,
+  type ConvergeResult,
+} from "./converge/writer.js";
 
 export {
   RepoSettingsClient,

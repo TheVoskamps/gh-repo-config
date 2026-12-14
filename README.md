@@ -22,9 +22,10 @@ Each decision below holds today, with the reason it was taken.
 
 ### The standard is converged, never scaffolded
 
-Every sweep reads each managed repo's settings, ruleset and rendered
-files and writes only what differs, so a repo that has drifted is
-brought back and an already-converged repo gets no write at all. A
+Every sweep reads each managed repo's settings, ruleset and files,
+compares them with the state it would write, and writes only what
+differs, so a repo that has drifted is brought back and an
+already-converged repo gets no write at all. A
 GitHub template repository would copy files once at creation and never
 again, so it plays no part.
 
@@ -66,11 +67,14 @@ repo the next run picks up, so no on-create path exists beside it.
 The converger never pushes to a default branch. It commits onto one
 fixed work branch per repo and opens or updates one pull request, which
 is the same path on a repo's first convergence and on every later one,
-since a protected default branch admits nothing else. A converge that
-finds the default branch already holding every rendered file closes the
-pull request an earlier run left open: it was rendered from an earlier
-config or release, and merging it would undo the state that run found
-converged.
+since a protected default branch admits nothing else.
+
+The sweep treats a repo's files as converged on one condition: the
+default branch already holds everything the converger would write, after
+the reconcile of `uses:` pins. A converge that finds them converged
+writes no commit and opens no pull request, and closes the pull request
+an earlier run left open: it was rendered from an earlier config or
+release, and merging it would undo the state that run found converged.
 
 A converge that finds its pull request open, and still has files to
 change, replaces a description that is not the one it renders, a hand
@@ -93,6 +97,68 @@ converge starts over on the default branch as it then stands. After a
 few attempts that each end that way the sweep fails the repo, naming the
 pull request, and leaves it unstamped for the next run, so no sweep
 stays on one repo without end.
+
+### Closing a converger pull request rejects its content
+
+Closing a converger pull request rejects what it carried, and leaves its
+work branch on the repo with no pull request open on it. It does not
+take the repo out of the sweep: the next sweep run that still finds
+files to change resets that branch onto a fresh converger commit alone,
+made on the default branch's current head, and opens a new pull request
+from it. Nothing the closed pull request's branch held carries over.
+
+The reset discards every commit the branch held, a commit someone else
+pushed onto the pull request before it was closed included. The repo's
+line in the sweep log therefore names, by SHA, each discarded commit
+whose GitHub author is not the converger App, and none the App authored.
+A dry run names the commits a real run would name. Where the new pull
+request cannot be opened, the reset has already discarded them, so the
+line reporting that failure names them instead.
+
+A work branch that shares no history with the default branch, as one
+left from before the default branch's history was rewritten does, is
+named more narrowly. Every commit under such a branch is one the default
+branch lacks, most of them the history the App's commit was made on
+rather than anything pushed onto the pull request. The line therefore
+names only the commits the branch head reaches without passing through a
+commit the App authored: the ones added on top of the App's. The history
+beneath the App's commit goes unnamed, unless the head also reaches it
+through a merge that goes around that commit.
+
+The converger decides between creating and resetting the work branch
+from whether the branch exists, never from whether a pull request is
+open, since a closed pull request leaves the one without the other.
+
+### A pin the repo holds newer is kept
+
+A managed repo's own Dependabot moves its `uses:` pins forward as
+releases appear, and the payloads under `assets/` follow later, so a
+payload can pin an action at an older release than the repo already
+holds. Writing the payload's pin would be a downgrade that merges
+unattended, so the sweep reconciles each file it would write against the
+repo's copy on the default branch before comparing the two.
+
+The sweep keeps a pin the repo holds newer than the payload's when the
+pin's SHA is the commit its version's tag resolves to in the action's
+repository, an annotated tag peeled to its commit, and writes the
+payload's pin otherwise. The version comment beside a pin is only the
+repo's say-so, and the tag is what ties the SHA to that version: without
+the check, a comment claiming a newer version would hold the repo on
+whatever SHA stood beside it.
+
+A pin is a line of the form
+`uses: <action>[/<subpath>]@<sha> # vX.Y.Z`, with a full three-part
+version, and pins are matched by action and subpath together, so
+`github/codeql-action/init` and `github/codeql-action/analyze` are
+reconciled separately. Where the repo's copy pins one action and subpath
+at several versions, the highest is the one compared, against each of
+the payload's lines for that action and subpath in turn: a line it is
+newer than takes it when its SHA passes the tag check, and every other
+line is written with the payload's pin.
+
+A tag lookup that fails for any reason other than the tag not existing
+fails the repo's file convergence for that run, so a transient error
+never writes a downgrade.
 
 ### Converger pull requests merge unattended
 

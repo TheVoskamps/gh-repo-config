@@ -628,6 +628,10 @@ test("runSweepFromEnv drives runSweep against the real CURRENT_VERSION", async (
         json: async () => ({ object: { sha: "basecommit" } }),
       };
     }
+    // No work branch yet, so the write path creates it.
+    if (url.includes("/git/ref/heads/gh-repo-config/converge") && method === "GET") {
+      return { ok: false, status: 404, statusText: "Not Found", json: async () => ({}) };
+    }
     if (url.includes("/git/trees/basecommit")) {
       return {
         ok: true,

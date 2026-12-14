@@ -115,10 +115,24 @@ function readRoutes({ treeEntries = {}, blobs = {}, community = {} }) {
 // close and body update of `OPEN_PR_7`, and the draft-state GraphQL
 // mutations. `branchHead` is the work branch's head commit an open PR
 // reports; its default differs from the tree and parent this converge
-// writes, so the branch is reset.
-function writeRoutes({ openPr = [], branchHead = { tree: "oldtree", parents: ["oldbase"] } } = {}) {
+// writes, so the branch is reset. `branch` is whether the work branch
+// exists, as it does by default exactly when a PR is open on it, and
+// `branchCommits` are the compare API's entries for the commits on it the
+// default branch lacks.
+function writeRoutes({
+  openPr = [],
+  branchHead = { tree: "oldtree", parents: ["oldbase"] },
+  branch = openPr.length > 0,
+  branchCommits = [],
+} = {}) {
   return [
-    { match: `/git/ref/heads/${CONVERGE_BRANCH}`, body: { object: { sha: "branchhead" } } },
+    branch
+      ? { match: `/git/ref/heads/${CONVERGE_BRANCH}`, body: { object: { sha: "branchhead" } } }
+      : { match: `/git/ref/heads/${CONVERGE_BRANCH}`, status: 404, statusText: "Not Found" },
+    {
+      match: "/compare/basecommit...branchhead",
+      body: { total_commits: branchCommits.length, commits: branchCommits },
+    },
     {
       match: "/git/commits/branchhead",
       body: {
@@ -203,7 +217,7 @@ test("empty target → all files changed, blobs+tree+commit+ref+PR created", asy
   });
 
   // A blob was created per changed file; a new ref was created (POST),
-  // not force-updated (PATCH), since no PR was open.
+  // not force-updated (PATCH), since no work branch existed.
   const blobPosts = fetch.calls.filter((c) => c.method === "POST" && c.url.includes("/git/blobs"));
   assert.equal(blobPosts.length, result.changed.length);
   assert.equal(
@@ -353,22 +367,381 @@ test("a work branch GitHub refuses to create throws GitHub's reason, and is not 
   );
 });
 
-test("a work branch left without an open PR is force-updated, and a new PR opened from it", async () => {
+const APP_SLUG = "converger";
+
+// A compare API entry for commit `sha`, by GitHub account `login`, or by
+// no account GitHub knows when `login` is null.
+function branchCommit(sha, login) {
+  return { sha, author: login === null ? null : { login } };
+}
+
+test("with no work branch, the branch is created and a PR opened", async () => {
   const fetch = fakeFetch([
     ...readRoutes({ treeEntries: {}, blobs: {} }),
-    refCreateRefused("Reference already exists"),
-    ...writeRoutes({ openPr: [] }),
+    ...writeRoutes({ openPr: [], branch: false }),
   ]);
   const client = new ContentsClient({ token: "t", fetch });
-  const result = await convergeRepoFiles(client, OWNER, REPO, false);
+  const result = await convergeRepoFiles(client, OWNER, REPO, false, { appSlug: APP_SLUG });
   assert.equal(result.pullRequest.number, 42);
+  assert.equal(result.discardedCommits, undefined);
   assert.deepEqual(
     refWrites(fetch).map((c) => [c.method, c.body]),
-    [
-      ["POST", { ref: `refs/heads/${CONVERGE_BRANCH}`, sha: "newcommit" }],
-      ["PATCH", { sha: "newcommit", force: true }],
-    ],
+    [["POST", { ref: `refs/heads/${CONVERGE_BRANCH}`, sha: "newcommit" }]],
   );
+});
+
+test("a work branch with no open PR is updated onto this run's commit alone, with no create, and a new PR opened", async () => {
+  const fetch = fakeFetch([
+    ...readRoutes({ treeEntries: {}, blobs: {} }),
+    ...writeRoutes({
+      openPr: [],
+      branch: true,
+      branchCommits: [branchCommit("appsha", `${APP_SLUG}[bot]`), branchCommit("humansha", "ada")],
+    }),
+  ]);
+  const client = new ContentsClient({ token: "t", fetch });
+  const result = await convergeRepoFiles(client, OWNER, REPO, false, { appSlug: APP_SLUG });
+  assert.equal(result.pullRequest.number, 42);
+  assert.equal(result.pullRequest.headSha, "newcommit");
+  assert.ok(createdPr(fetch));
+  assert.deepEqual(
+    commitPosts(fetch).map((c) => [c.body.tree, c.body.parents]),
+    [["newtree", ["basecommit"]]],
+  );
+  assert.deepEqual(
+    refWrites(fetch).map((c) => [c.method, c.body]),
+    [["PATCH", { sha: "newcommit", force: true }]],
+  );
+  assert.deepEqual(result.discardedCommits, ["humansha"]);
+});
+
+test("a PR create that fails after the reset throws an error naming the discarded commits", async () => {
+  for (const [label, commits, suffix] of [
+    [
+      "other authors' commits",
+      [
+        branchCommit("appsha", `${APP_SLUG}[bot]`),
+        branchCommit("h1", "ada"),
+        branchCommit("h2", null),
+      ],
+      "; other authors' commits discarded from the branch: h1, h2",
+    ],
+    ["the App's alone", [branchCommit("appsha", `${APP_SLUG}[bot]`)], ""],
+  ]) {
+    const fetch = fakeFetch([
+      ...readRoutes({ treeEntries: {}, blobs: {} }),
+      {
+        match: "/pulls",
+        method: "POST",
+        status: 422,
+        statusText: "Unprocessable Entity",
+      },
+      ...writeRoutes({ openPr: [], branch: true, branchCommits: commits }),
+    ]);
+    const client = new ContentsClient({ token: "t", fetch });
+    const err = await convergeRepoFiles(client, OWNER, REPO, false, { appSlug: APP_SLUG }).then(
+      () => assert.fail(`${label}: expected a rejection`),
+      (e) => e,
+    );
+    assert.equal(
+      err.message,
+      `Failed to create PR for ${OWNER}/${REPO}: 422 Unprocessable Entity${suffix}`,
+      label,
+    );
+    assert.deepEqual(
+      refWrites(fetch).map((c) => [c.method, c.body]),
+      [["PATCH", { sha: "newcommit", force: true }]],
+      label,
+    );
+  }
+});
+
+test("a work branch with no open PR names every commit GitHub does not attribute to the App", async () => {
+  for (const [label, commits, appSlug, named] of [
+    ["the App's alone", [branchCommit("a1", `${APP_SLUG}[bot]`)], APP_SLUG, []],
+    ["no commit", [], APP_SLUG, []],
+    ["an unattributed author", [branchCommit("u1", null)], APP_SLUG, ["u1"]],
+    ["another App", [branchCommit("o1", "other[bot]")], APP_SLUG, ["o1"]],
+    ["no App slug given", [branchCommit("a1", `${APP_SLUG}[bot]`)], undefined, ["a1"]],
+  ]) {
+    const fetch = fakeFetch([
+      ...readRoutes({ treeEntries: {}, blobs: {} }),
+      ...writeRoutes({ openPr: [], branch: true, branchCommits: commits }),
+    ]);
+    const client = new ContentsClient({ token: "t", fetch });
+    const result = await convergeRepoFiles(client, OWNER, REPO, false, { appSlug });
+    assert.deepEqual(result.discardedCommits, named, label);
+  }
+});
+
+test("a dry run over a work branch with no open PR writes nothing and names the commits a real run would discard", async () => {
+  const fetch = fakeFetch([
+    ...readRoutes({ treeEntries: {}, blobs: {} }),
+    ...writeRoutes({
+      openPr: [],
+      branch: true,
+      branchCommits: [branchCommit("appsha", `${APP_SLUG}[bot]`), branchCommit("humansha", "ada")],
+    }),
+  ]);
+  const client = new ContentsClient({ token: "t", fetch });
+  const result = await convergeRepoFiles(client, OWNER, REPO, true, { appSlug: APP_SLUG });
+  assert.deepEqual(writes(fetch), []);
+  assert.equal(result.pullRequest, undefined);
+  assert.equal(result.outdatedPullRequest, undefined);
+  assert.deepEqual(result.discardedCommits, ["humansha"]);
+});
+
+test("a dry run with no work branch reports no discarded commits", async () => {
+  const fetch = fakeFetch([
+    ...readRoutes({ treeEntries: {}, blobs: {} }),
+    ...writeRoutes({ openPr: [], branch: false }),
+  ]);
+  const client = new ContentsClient({ token: "t", fetch });
+  const result = await convergeRepoFiles(client, OWNER, REPO, true, { appSlug: APP_SLUG });
+  assert.deepEqual(writes(fetch), []);
+  assert.equal(result.discardedCommits, undefined);
+});
+
+test("listCommitsBetween reads every page of the compare", async () => {
+  const first = Array.from({ length: 100 }, (_, i) => branchCommit(`c${i}`, "ada"));
+  const fetch = fakeFetch([
+    {
+      match: "/compare/base...head?per_page=100&page=1",
+      body: { total_commits: 101, commits: first },
+    },
+    {
+      match: "/compare/base...head?per_page=100&page=2",
+      body: { total_commits: 101, commits: [branchCommit("c100", null)] },
+    },
+  ]);
+  const client = new ContentsClient({ token: "t", fetch });
+  const commits = await client.listCommitsBetween(OWNER, REPO, "base", "head");
+  assert.equal(commits.length, 101);
+  assert.deepEqual(commits[0], { sha: "c0", authorLogin: "ada" });
+  assert.deepEqual(commits[100], { sha: "c100" });
+});
+
+// A compare 404 carrying `message`, as GitHub answers for two commits that
+// share no history when `message` is its "No common ancestor" text.
+function compare404(message) {
+  return {
+    match: "/compare/basecommit...branchhead",
+    status: 404,
+    statusText: "Not Found",
+    body: { message },
+  };
+}
+
+const NO_COMMON_ANCESTOR = "No common ancestor between basecommit and branchhead.";
+
+// A commit-list API entry: a compare entry, plus its parents' SHAs.
+function listedCommit(sha, login, parents) {
+  return { ...branchCommit(sha, login), parents: parents.map((p) => ({ sha: p })) };
+}
+
+test("a work branch sharing no history with the default branch is reset, a PR opened, and the other authors' commits above the App's named", async () => {
+  const fetch = fakeFetch([
+    ...readRoutes({ treeEntries: {}, blobs: {} }),
+    compare404(NO_COMMON_ANCESTOR),
+    {
+      // The commit list is newest first; `old1` and `old2` are the
+      // rewritten-away default-branch history the App's commit was based on.
+      match: "/commits?sha=branchhead&per_page=100&page=1",
+      body: [
+        listedCommit("branchhead", null, ["h1"]),
+        listedCommit("h1", "ada", ["appsha"]),
+        listedCommit("appsha", `${APP_SLUG}[bot]`, ["old1"]),
+        listedCommit("old1", "ada", ["old2"]),
+        listedCommit("old2", null, []),
+      ],
+    },
+    ...writeRoutes({ openPr: [], branch: true }),
+  ]);
+  const client = new ContentsClient({ token: "t", fetch });
+  const result = await convergeRepoFiles(client, OWNER, REPO, false, { appSlug: APP_SLUG });
+  assert.equal(result.pullRequest.number, 42);
+  assert.equal(result.pullRequest.headSha, "newcommit");
+  assert.deepEqual(
+    refWrites(fetch).map((c) => [c.method, c.body]),
+    [["PATCH", { sha: "newcommit", force: true }]],
+  );
+  assert.deepEqual(result.discardedCommits, ["h1", "branchhead"]);
+});
+
+test("a work branch whose history listing fails is read before any blob or tree is written", async () => {
+  const fetch = fakeFetch([
+    ...readRoutes({ treeEntries: {}, blobs: {} }),
+    compare404(NO_COMMON_ANCESTOR),
+    {
+      match: "/commits?sha=branchhead",
+      status: 500,
+      statusText: "Internal Server Error",
+    },
+    ...writeRoutes({ openPr: [], branch: true }),
+  ]);
+  const client = new ContentsClient({ token: "t", fetch });
+  await assert.rejects(
+    () => convergeRepoFiles(client, OWNER, REPO, false, { appSlug: APP_SLUG }),
+    /Failed to list the commits of branchhead .*: 500/,
+  );
+  assert.deepEqual(writes(fetch), []);
+});
+
+test("a compare 404 other than no common ancestor throws, and writes no ref and no PR", async () => {
+  for (const message of ["Not Found", undefined]) {
+    const fetch = fakeFetch([
+      ...readRoutes({ treeEntries: {}, blobs: {} }),
+      compare404(message),
+      ...writeRoutes({ openPr: [], branch: true }),
+    ]);
+    const client = new ContentsClient({ token: "t", fetch });
+    await assert.rejects(
+      () => convergeRepoFiles(client, OWNER, REPO, false, { appSlug: APP_SLUG }),
+      /Failed to compare branchhead with basecommit .*: 404 Not Found/,
+      String(message),
+    );
+    assert.equal(
+      fetch.calls.some((c) => c.url.includes("/commits?sha=")),
+      false,
+      String(message),
+    );
+    assert.deepEqual(refWrites(fetch), [], String(message));
+    assert.equal(createdPr(fetch), undefined, String(message));
+  }
+});
+
+// The commit-list routes for `head`'s history, one per page, and a final
+// empty page after them.
+function historyPages(pages) {
+  return [...pages, []].map((body, i) => ({
+    match: `/commits?sha=head&per_page=100&page=${i + 1}`,
+    when: (u) => u.endsWith(`&page=${i + 1}`),
+    body,
+  }));
+}
+
+// `count` commits by `login`, newest first, from `head` down: each the
+// child of the next, and the last the child of `parent`.
+function commitChain(count, login, parent) {
+  const shas = ["head", ...Array.from({ length: count - 1 }, (_, i) => `n${i + 1}`)];
+  return shas.map((sha, i) => listedCommit(sha, login, [shas[i + 1] ?? parent]));
+}
+
+test("listCommitsBetween lists the commits the head reaches through no boundary commit, oldest first, when the two share no history", async () => {
+  const isBoundary = (c) => c.authorLogin === "bot";
+  const longChain = commitChain(100, "ada", "n100");
+  for (const [label, pages, expected] of [
+    [
+      "a boundary commit",
+      [
+        [
+          listedCommit("head", "ada", ["n1"]),
+          listedCommit("n1", null, ["b"]),
+          listedCommit("b", "bot", ["old"]),
+          listedCommit("old", "ada", []),
+        ],
+      ],
+      [{ sha: "n1" }, { sha: "head", authorLogin: "ada" }],
+    ],
+    [
+      "more than a page above the boundary",
+      [
+        longChain,
+        [
+          listedCommit("n100", null, ["b"]),
+          listedCommit("b", "bot", ["old"]),
+          listedCommit("old", "ada", []),
+        ],
+      ],
+      [
+        { sha: "n100" },
+        ...[...longChain].reverse().map((c) => ({ sha: c.sha, authorLogin: "ada" })),
+      ],
+    ],
+    [
+      // `side` is listed after the boundary, as an older commit merged from
+      // a side branch is, but the boundary does not reach it.
+      "a merged commit listed after the boundary",
+      [
+        [
+          listedCommit("head", "ada", ["b", "side"]),
+          listedCommit("b", "bot", ["old"]),
+          listedCommit("side", null, []),
+          listedCommit("old", "ada", []),
+        ],
+      ],
+      [{ sha: "side" }, { sha: "head", authorLogin: "ada" }],
+    ],
+    [
+      "a commit below the boundary the head also reaches around it",
+      [
+        [
+          listedCommit("head", "ada", ["b", "side"]),
+          listedCommit("b", "bot", ["old"]),
+          listedCommit("side", null, ["old"]),
+          listedCommit("old", "ada", []),
+        ],
+      ],
+      [{ sha: "old", authorLogin: "ada" }, { sha: "side" }, { sha: "head", authorLogin: "ada" }],
+    ],
+    [
+      "no boundary across pages",
+      [commitChain(100, "ada", "root"), [listedCommit("root", null, [])]],
+      [
+        { sha: "root" },
+        ...[...commitChain(100, "ada", "root")]
+          .reverse()
+          .map((c) => ({ sha: c.sha, authorLogin: "ada" })),
+      ],
+    ],
+  ]) {
+    const fetch = fakeFetch([
+      {
+        match: "/compare/base...head",
+        status: 404,
+        statusText: "Not Found",
+        body: { message: "No common ancestor between base and head." },
+      },
+      ...historyPages(pages),
+    ]);
+    const client = new ContentsClient({ token: "t", fetch });
+    const commits = await client.listCommitsBetween(OWNER, REPO, "base", "head", isBoundary);
+    assert.deepEqual(commits, expected, label);
+    assert.equal(
+      fetch.calls.filter((c) => c.url.includes("/commits?")).length,
+      pages.length,
+      label,
+    );
+  }
+});
+
+test("listCommitsBetween throws when the head's history ends before every commit it reaches is read", async () => {
+  const fetch = fakeFetch([
+    {
+      match: "/compare/base...head",
+      status: 404,
+      statusText: "Not Found",
+      body: { message: "No common ancestor between base and head." },
+    },
+    ...historyPages([[listedCommit("head", "ada", ["missing"])]]),
+  ]);
+  const client = new ContentsClient({ token: "t", fetch });
+  await assert.rejects(
+    () => client.listCommitsBetween(OWNER, REPO, "base", "head", () => false),
+    /The history of head for .* ended without missing/,
+  );
+});
+
+test("findBranchHeadSha reads a branch's head, and undefined for an absent branch", async () => {
+  const fetch = fakeFetch([
+    { match: "/git/ref/heads/present", body: { object: { sha: "headsha" } } },
+    { match: "/git/ref/heads/absent", status: 404, statusText: "Not Found" },
+    { match: "/git/ref/heads/broken", status: 500, statusText: "Internal Server Error" },
+  ]);
+  const client = new ContentsClient({ token: "t", fetch });
+  assert.equal(await client.findBranchHeadSha(OWNER, REPO, "present"), "headsha");
+  assert.equal(await client.findBranchHeadSha(OWNER, REPO, "absent"), undefined);
+  await assert.rejects(() => client.findBranchHeadSha(OWNER, REPO, "broken"), /: 500/);
 });
 
 test("scripts land with mode 100755 in the created tree", async () => {
@@ -431,10 +804,11 @@ test("existing open converger PR → branch is force-updated, no second PR", asy
     unchanged: false,
     draft: false,
   });
-  // The ref was PATCHed (force-updated), and no new PR was POSTed.
-  assert.equal(
-    fetch.calls.some((c) => c.method === "PATCH" && c.url.includes("/git/refs/heads/")),
-    true,
+  // The ref was PATCHed (force-updated), never created, and no new PR was
+  // POSTed.
+  assert.deepEqual(
+    refWrites(fetch).map((c) => c.method),
+    ["PATCH"],
   );
   assert.equal(
     fetch.calls.some((c) => c.method === "POST" && c.url.endsWith("/pulls")),
@@ -1211,6 +1585,94 @@ test("an unchanged converger PR still gets the draft hold and the hold release (
     assert.match(mutations[0].body.query, mutation);
     assert.deepEqual(mutations[0].body.variables, { id: "PR_7" });
   }
+});
+
+// The sweep never writes a `uses:` pin older than one the repo holds at
+// its tag's commit.
+const CODEQL_PATH = ".github/workflows/codeql.yml";
+const NEWER_CHECKOUT = "9".repeat(40);
+const NEWER_CHECKOUT_TAG = "/repos/actions/checkout/git/ref/tags/v99.0.0";
+
+// `content` with every actions/checkout pin moved to v99.0.0 at
+// `NEWER_CHECKOUT`.
+function withNewerCheckout(content) {
+  return content.replace(
+    /actions\/checkout@[0-9a-f]{40} # v\d+\.\d+\.\d+/g,
+    `actions/checkout@${NEWER_CHECKOUT} # v99.0.0`,
+  );
+}
+
+// Read routes for a target holding every desired file, `codeql.yml` as
+// `codeql` makes it from the desired content.
+function newerPinRoutes(codeql) {
+  const treeEntries = {};
+  const blobs = {};
+  for (const f of buildDesiredFiles(CTX, { communityFiles: ORG_COMMUNITY })) {
+    const sha = "sha-" + f.path;
+    treeEntries[f.path] = { sha, mode: f.executable ? FILE_MODE.executable : FILE_MODE.regular };
+    blobs[sha] = f.path === CODEQL_PATH ? codeql(f.content) : f.content;
+  }
+  return readRoutes({ treeEntries, blobs });
+}
+
+test("a repo differing from the payload only in pins it holds newer, at their tags' commits, is a no-op", async () => {
+  const fetch = fakeFetch([
+    ...newerPinRoutes(withNewerCheckout),
+    { match: NEWER_CHECKOUT_TAG, body: { object: { type: "commit", sha: NEWER_CHECKOUT } } },
+    ...writeRoutes(),
+  ]);
+  const client = new ContentsClient({ token: "t", fetch });
+  assert.deepEqual(await convergeRepoFiles(client, OWNER, REPO, false), {
+    changed: [],
+    noop: true,
+  });
+  assert.deepEqual(writes(fetch), []);
+  // One lookup per action and tag, however many lines pin it.
+  assert.equal(fetch.calls.filter((c) => c.url.includes(NEWER_CHECKOUT_TAG)).length, 1);
+});
+
+test("a file written for another change keeps the newer pin the repo holds at its tag's commit", async () => {
+  const fetch = fakeFetch([
+    ...newerPinRoutes((content) => withNewerCheckout(content) + "# a local edit\n"),
+    { match: NEWER_CHECKOUT_TAG, body: { object: { type: "commit", sha: NEWER_CHECKOUT } } },
+    ...writeRoutes(),
+  ]);
+  const client = new ContentsClient({ token: "t", fetch });
+  const result = await convergeRepoFiles(client, OWNER, REPO, false);
+  assert.deepEqual(result.changed, [CODEQL_PATH]);
+  const [written] = fetch.calls
+    .filter((c) => c.method === "POST" && c.url.endsWith("/git/blobs"))
+    .map((c) => Buffer.from(c.body.content, "base64").toString("utf8"));
+  const desired = buildDesiredFiles(CTX, { communityFiles: ORG_COMMUNITY }).find(
+    (f) => f.path === CODEQL_PATH,
+  );
+  assert.equal(written, withNewerCheckout(desired.content));
+});
+
+test("a tag lookup failing other than not-found throws, and writes no commit and no ref", async () => {
+  const fetch = fakeFetch([
+    ...newerPinRoutes(withNewerCheckout),
+    { match: NEWER_CHECKOUT_TAG, status: 502, statusText: "Bad Gateway" },
+    ...writeRoutes(),
+  ]);
+  const client = new ContentsClient({ token: "t", fetch });
+  await assert.rejects(
+    () => convergeRepoFiles(client, OWNER, REPO, false),
+    /Failed to read ref tags\/v99\.0\.0 for actions\/checkout: 502/,
+  );
+  assert.deepEqual(commitPosts(fetch), []);
+  assert.deepEqual(refWrites(fetch), []);
+});
+
+test("a newer pin whose tag does not exist is moved back to the payload's", async () => {
+  const fetch = fakeFetch([
+    ...newerPinRoutes(withNewerCheckout),
+    { match: NEWER_CHECKOUT_TAG, status: 404, statusText: "Not Found" },
+    ...writeRoutes(),
+  ]);
+  const client = new ContentsClient({ token: "t", fetch });
+  const result = await convergeRepoFiles(client, OWNER, REPO, false);
+  assert.deepEqual(result.changed, [CODEQL_PATH]);
 });
 
 test("readFileIfPresent: 404 → undefined, a directory listing → undefined, a file → decoded content", async () => {

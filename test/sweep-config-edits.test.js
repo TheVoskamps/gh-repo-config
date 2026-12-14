@@ -86,6 +86,15 @@ function fakeRepo({ sweeper = false } = {}) {
 
   const treeSha = (tree) => JSON.stringify([...tree].sort(([a], [b]) => (a < b ? -1 : 1)));
 
+  /** Every commit `sha` reaches, itself included. */
+  const ancestors = (sha, seen = new Set()) => {
+    if (!seen.has(sha)) {
+      seen.add(sha);
+      for (const parent of commits.get(sha).parentShas) ancestors(parent, seen);
+    }
+    return seen;
+  };
+
   const differs = (a, b) => a?.sha !== b?.sha || a?.mode !== b?.mode;
   /** The entries `head` changed against its parent. */
   const changedBy = (head) => {
@@ -125,6 +134,14 @@ function fakeRepo({ sweeper = false } = {}) {
       if (sha === undefined) throw new Error(`no ref heads/${branch}`);
       return sha;
     },
+    findBranchHeadSha: async (o, r, branch) => (branch === "main" ? state.main : state.branch),
+    // A commit no one else pushed is the converger App's, `conv[bot]`.
+    listCommitsBetween: async (o, r, base, head) => {
+      const onBase = ancestors(base);
+      return [...ancestors(head)]
+        .filter((sha) => !onBase.has(sha))
+        .map((sha) => ({ sha, authorLogin: commits.get(sha).author ?? "conv[bot]" }));
+    },
     readTree: async (o, r, sha) => commits.get(sha).tree,
     readBlob: async (o, r, sha) => blobs.get(sha),
     createBlob: async (o, r, content) => blobSha(content),
@@ -146,6 +163,7 @@ function fakeRepo({ sweeper = false } = {}) {
     setBranchRef: async (o, r, branch, sha, exists) =>
       write("setBranchRef", () => {
         if (exists && state.branch === undefined) throw new Error(`no ref heads/${branch}`);
+        if (!exists && state.branch !== undefined) throw new Error("Reference already exists");
         state.branch = sha;
       }),
     findOpenPullRequest: async () => {
@@ -271,7 +289,11 @@ function fakeRepo({ sweeper = false } = {}) {
       converge: (name) =>
         name === NEXT_REPO
           ? { changed: [], noop: true }
-          : convergeRepoFiles(contents, ORG, REPO, dryRun, { ...options, ...policyOptions }),
+          : convergeRepoFiles(contents, ORG, REPO, dryRun, {
+              ...options,
+              ...policyOptions,
+              appSlug: "conv",
+            }),
       convergeRuleset: () => ({ outcome: "unchanged" }),
       mergeClient,
       appSlug: "conv",
@@ -294,7 +316,15 @@ function fakeRepo({ sweeper = false } = {}) {
     if (deleteBranch) state.branch = undefined;
   };
 
-  return { state, tick, holds, stampedWith, autoMerge, requestCount: () => requests };
+  /** A commit by `author` onto the work branch, changing no file; returns its SHA. */
+  const pushCommit = (author) => {
+    const sha = `c${commits.size}`;
+    commits.set(sha, { tree: commits.get(state.branch).tree, parentShas: [state.branch], author });
+    state.branch = sha;
+    return sha;
+  };
+
+  return { state, tick, holds, stampedWith, autoMerge, pushCommit, requestCount: () => requests };
 }
 
 test("a config reverted while its PR is open has the PR closed, and the repo re-stamped", async () => {
@@ -444,11 +474,93 @@ test("a dry run reports an open PR it would update as awaiting its checks, and o
     assert.equal(
       describeConvergeResult(result, true),
       updated
-        ? "1 file(s) would change (dry-run, PR #1 would be updated) (u)"
+        ? "1 file(s) would change (dry-run, branch with open PR #1: it would be updated) (u)"
         : "PR #1 unchanged (u)",
       config,
     );
   }
+});
+
+test("a PR a person closed is replaced from a fresh converger commit, and the log names another author's commit on its branch", async () => {
+  for (const author of ["ada", undefined]) {
+    const repo = fakeRepo();
+    await repo.tick("B");
+    const pushed = author === undefined ? undefined : repo.pushCommit(author);
+    repo.state.pr = null;
+    const named = pushed === undefined ? [] : [pushed];
+    const label = JSON.stringify({ author });
+
+    const before = { ...repo.state };
+    const dry = (await repo.tick("D", { dryRun: true })).convergeResults[0].result;
+    assert.deepEqual(repo.state, before, label);
+    assert.deepEqual(dry.discardedCommits, named, label);
+    const dryLine = describeConvergeResult(dry, true);
+    assert.match(dryLine, /\(dry-run, branch with no open PR: /, label);
+    assert.equal(dryLine.includes("discarded"), pushed !== undefined, label);
+    if (pushed !== undefined) assert.ok(dryLine.includes(pushed), label);
+
+    const real = (await repo.tick("D")).convergeResults[0].result;
+    assert.equal(real.pullRequest.number, 2, label);
+    assert.equal(real.pullRequest.updated, false, label);
+    assert.deepEqual(real.discardedCommits, named, label);
+    assert.equal(repo.state.branch, real.pullRequest.headSha, label);
+    const line = describeConvergeResult(real, false);
+    assert.equal(line.includes("discarded"), pushed !== undefined, label);
+    if (pushed !== undefined) assert.ok(line.includes(pushed), label);
+
+    await repo.tick("D", { green: true });
+    assert.deepEqual(repo.holds(), ["D"], label);
+    assert.equal(repo.stampedWith(), "D", label);
+  }
+});
+
+test("a dry run's log line says whether it found no branch, a branch with no open PR, or one with an open PR", () => {
+  const changed = ["a", "b"];
+  assert.equal(
+    describeConvergeResult({ changed, noop: false }, true),
+    "2 file(s) would change (dry-run, no branch: it would be created and a PR opened)",
+  );
+  assert.equal(
+    describeConvergeResult({ changed, noop: false, discardedCommits: [] }, true),
+    "2 file(s) would change (dry-run, branch with no open PR: it would be reset and a PR opened)",
+  );
+  assert.equal(
+    describeConvergeResult({ changed, noop: false, discardedCommits: ["s1", "s2"] }, true),
+    "2 file(s) would change (dry-run, branch with no open PR: it would be reset and a PR opened)" +
+      "; other authors' commits would be discarded from the branch: s1, s2",
+  );
+  assert.equal(
+    describeConvergeResult(
+      { changed, noop: false, outdatedPullRequest: { number: 3, url: "u", draft: false } },
+      true,
+    ),
+    "2 file(s) would change (dry-run, branch with open PR #3: it would be updated) (u)",
+  );
+});
+
+test("a real run's log line names each commit it discarded", () => {
+  const pullRequest = {
+    number: 4,
+    url: "u",
+    headSha: "h",
+    updated: false,
+    unchanged: false,
+    draft: false,
+  };
+  assert.equal(
+    describeConvergeResult(
+      { changed: ["a"], noop: false, pullRequest, discardedCommits: ["s1", "s2"] },
+      false,
+    ),
+    "PR #4 opened (u); other authors' commits discarded from the branch: s1, s2",
+  );
+  assert.equal(
+    describeConvergeResult(
+      { changed: ["a"], noop: false, pullRequest, discardedCommits: [] },
+      false,
+    ),
+    "PR #4 opened (u)",
+  );
 });
 
 test("a PR that auto-merges while its replacement is built restarts the converge on the merged files", async () => {
