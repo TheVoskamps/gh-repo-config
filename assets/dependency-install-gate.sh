@@ -27,15 +27,11 @@
 #   is actually present in the tracked tree (e.g. ["npm","pip"]), read by
 #   the workflow's detect STEP. Its output decides which PMs the single
 #   `install-gate-required` job's install LOOP runs this script for, and
-#   arms that job's conditional toolchain steps (`Set up Node`, both pnpm
-#   setups, `Set up Corepack`, `Set up Python`, CodeArtifact auth). It
-#   reuses the SAME discovery predicate the run loop uses, so what the
-#   detect step reports cannot drift from what the gate checks. Emits
-#   `[]` (valid JSON, not an empty string) when none are present.
-#
-#   PNPM_ROOT_UNREADABLE -- `true` when the workflow set up no pnpm
-#   because pnpm/action-setup cannot read the root package.json; pnpm
-#   mode then fails each pnpm manifest naming that file as the cause.
+#   arms that job's conditional toolchain steps (`Read the toolchain
+#   versions`, `Set up Corepack`, `Set up Python`, CodeArtifact auth).
+#   It reuses the SAME discovery predicate the run loop uses, so what
+#   the detect step reports cannot drift from what the gate checks.
+#   Emits `[]` (valid JSON, not an empty string) when none are present.
 #
 #   `npm`, `pnpm`, and `node` run by name from PATH, but for a pinned
 #   pnpm this script installs, which runs by its own path.
@@ -56,14 +52,15 @@
 #     (--frozen-lockfile fails on any package.json/pnpm-lock.yaml drift;
 #     a PR head's `.pnpmfile.cjs` still runs, and can read the
 #     CodeArtifact token)
-#     with the pnpm the workflow installed: the root package.json's
-#     pinned pnpm, or the latest where it pins none. A manifest whose
+#     with the pnpm the workflow installed, the pnpm the root
+#     package.json pins, or none where it pins none. A manifest whose
 #     nearest `packageManager` pins a different pnpm version, or pins one
 #     where no pnpm can be run, is installed with the pinned version,
 #     which this script installs for it with npm; where that install
 #     fails, the manifest fails its check, naming the pinned version, and
-#     runs no install. So does a manifest that pins no pnpm where no pnpm
-#     can be run.
+#     runs no install. A manifest that pins no pnpm where no pnpm can be
+#     run fails its check, saying to pin pnpm in the root package.json's
+#     `packageManager`, and runs no install.
 #   - yarn: replays yarn.lock and fails on any package.json/yarn.lock
 #     drift, blocking install/build lifecycle scripts to the same ACE
 #     standard as npm/pnpm. The flag surface is version-aware: yarn v1
@@ -202,11 +199,9 @@ if [ "$MODE" = "--present" ]; then
   done
   json="[$entries]"
   # STDOUT IS THE WHOLE INTERFACE. The workflow's detect step captures
-  # it and derives its own outputs (`pm_csv`, `node`, `pnpm`,
-  # `pnpm_latest`, `pnpm_root_unreadable`, `yarn`, `pip`) from it, the
-  # pnpm ones together with the root package.json's `packageManager`.
-  # Nothing reads a `pms` output, so this mode writes nothing to
-  # `$GITHUB_OUTPUT`.
+  # it and derives its own outputs (`pm_csv`, `node`, `yarn`, `pip`)
+  # from it. Nothing reads a `pms` output, so this mode writes nothing
+  # to `$GITHUB_OUTPUT`.
   echo "$json"
   exit 0
 fi
@@ -295,23 +290,18 @@ install_pinned_pnpm() {
 # <manifest>: the installed one when the nearest `packageManager` for
 # <dir> pins it or pins no pnpm, and otherwise the pinned version, which
 # install_pinned_pnpm installs. The workflow installs the version the
-# ROOT package.json pins, or the latest where the root pins none, so a
-# nested package that pins another version would otherwise be checked by
-# a pnpm the project does not use. When PNPM_ROOT_UNREADABLE says no pnpm
-# was set up because of the root package.json, the field cannot be read,
-# no pnpm can be run and the field pins none, or the pinned pnpm cannot
-# be installed, print an error naming <manifest> and fail, so the caller
-# runs no install. The installed version is read outside the repo, so no
+# ROOT package.json pins, and none where the root pins none, so a nested
+# package that pins another version would otherwise be checked by a pnpm
+# the project does not use. When the field cannot be read, no pnpm can be
+# run and the field pins none, or the pinned pnpm cannot be installed,
+# print an error naming <manifest> and fail, so the caller runs no
+# install. The installed version is read outside the repo, so no
 # project's `packageManager` can change which pnpm answers, and from
 # stdout alone, so a warning pnpm or Node writes to stderr is never part
 # of it.
 select_pnpm() {
   local manifest="$1" dir="$2" pm pinned installed
   PNPM_CMD=pnpm
-  if [ "${PNPM_ROOT_UNREADABLE:-}" = "true" ]; then
-    echo "::error file=$manifest::pnpm/action-setup cannot read the root package.json (it cannot be read, does not parse as JSON, is null, or its packageManager names pnpm with no version), so no pnpm was set up; running no pnpm install for $manifest."
-    return 1
-  fi
   if ! pm="$(nearest_package_manager "$dir")"; then
     echo "::error file=$manifest::Could not read the packageManager field for $manifest; running no pnpm install for it."
     return 1
@@ -321,7 +311,7 @@ select_pnpm() {
     pnpm@*) ;;
     *)
       if [ -z "$installed" ]; then
-        echo "::error file=$manifest::No pnpm could be run for $manifest, and no packageManager pins one for it; running no pnpm install for it."
+        echo "::error file=$manifest::No pnpm could be run for $manifest, and no packageManager pins one for it; pin pnpm in the root package.json's packageManager. Running no pnpm install for it."
         return 1
       fi
       return 0
