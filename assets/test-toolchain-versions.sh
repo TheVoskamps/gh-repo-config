@@ -350,6 +350,16 @@ fixture reject-two-node-entries
 put package.json '{"devEngines": {"runtime": [{"name": "node", "version": "22"}, {"name": "node", "version": "20"}]}}'
 expect "devEngines.runtime array with two node entries" 1 "devEngines.runtime" node_rejected=true
 
+fixture reject-caret-devengines-after-long-entry
+printf -v long '%400s' ''
+long=${long// /x}
+put package.json "{\"devEngines\": {\"runtime\": [{\"name\": \"bun\", \"version\": \"$long\"}, {\"name\": \"node\", \"version\": \"^22\"}]}}"
+expect "range in devEngines.runtime after a long entry" 1 "^22" node_rejected=true
+
+fixture reject-two-node-entries-after-long-entry
+put package.json "{\"devEngines\": {\"runtime\": [{\"name\": \"bun\", \"version\": \"$long\"}, {\"name\": \"node\", \"version\": \"22\"}, {\"name\": \"node\", \"version\": \"20\"}]}}"
+expect "devEngines.runtime with two node entries after a long entry" 1 '"version": "20"' node_rejected=true
+
 fixture reject-two-lines
 put .nvmrc '22' '20'
 expect ".nvmrc with two versions" 1 ".nvmrc" node_rejected=true
