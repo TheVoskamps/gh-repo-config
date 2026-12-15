@@ -29,11 +29,15 @@
 #                  not accept: the first one naming Node is not a pin, or a
 #                  mise file is not TOML, or a version file other than
 #                  package.json is in a state the script refuses to read
-#   pnpm           the pnpm release root package.json's packageManager pins
-#   pnpm_sha512    that pin's sha512 hash, 128 hex digits
-#   pnpm_rejected  true: packageManager names pnpm in a form no install uses,
-#                  or package.json is skipped and a pnpm-lock.yaml exists
-#                  under DIR outside node_modules/ and .git/
+#   pnpm           the pnpm release root package.json pins: the version of
+#                  devEngines.packageManager's one pnpm entry when it has
+#                  one, else packageManager's pnpm@ pin
+#   pnpm_sha512    that release's sha512 hash, 128 hex digits, from a
+#                  packageManager pinning the same release
+#   pnpm_rejected  true: the field that decides pnpm names it in a form no
+#                  install uses, or package.json is skipped and a
+#                  pnpm-lock.yaml exists under DIR outside node_modules/
+#                  and .git/
 #
 # Warnings go to stderr, one line each: `::warning::<message>` when
 # GITHUB_ACTIONS is `true`, `toolchain-versions: warning: <message>`
@@ -320,17 +324,24 @@ def rejected_form(rel, found, accepted):
     return Rejected(rel + ": rejected " + quote(found) + "; accepted: " + accepted)
 
 
-def node_from_package(pkg):
-    """The version devEngines.runtime pins, None when it has no entry named
-    node. Raises Rejected when it has more than one, or that entry's version
-    is not a pin."""
+def dev_engine_entries(pkg, field, name):
+    """(value, entries): devEngines.<field> as found, and its entries, an
+    object or the objects of an array, whose name is name. (None, []) when
+    devEngines has no such field."""
     dev = pkg.get("devEngines")
-    if not isinstance(dev, dict) or "runtime" not in dev:
-        return None
-    runtime = dev["runtime"]
-    entries = runtime if isinstance(runtime, list) else [runtime]
-    nodes = [e for e in entries if isinstance(e, dict) and e.get("name") == "node"]
-    if not nodes:
+    if not isinstance(dev, dict) or field not in dev:
+        return None, []
+    value = dev[field]
+    entries = value if isinstance(value, list) else [value]
+    return value, [e for e in entries if isinstance(e, dict) and e.get("name") == name]
+
+
+def node_from_package(pkg):
+    """The version devEngines.runtime pins, None when no entry named node
+    has a version. Raises Rejected when it has more than one node entry, or
+    that entry's version is not a pin."""
+    runtime, nodes = dev_engine_entries(pkg, "runtime", "node")
+    if not any("version" in e for e in nodes):
         return None
     if len(nodes) == 1:
         found = version(nodes[0].get("version"))
@@ -345,9 +356,10 @@ def node_from_package(pkg):
 
 def node_from_line_file(rel, data):
     """The version an .nvmrc or .node-version pins. Raises Rejected unless
-    the file holds exactly one non-blank line, and that line is a pin."""
+    the file holds exactly one line that is not blank once any # comment is
+    removed, and that line is a pin."""
     text = data.decode("utf-8-sig", errors="replace")
-    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    lines = [s for s in (line.split("#", 1)[0].strip() for line in text.splitlines()) if s]
     if len(lines) == 1:
         found = version(lines[0])
         if found:
@@ -360,7 +372,7 @@ def node_from_mise(rel, data):
     when the file is not TOML or its [tools] node is not a pin."""
     accepted = "[tools] node set to " + VERSION_FORMS + ", or to a table whose version is one"
     try:
-        config = tomllib.loads(data.decode("utf-8"))
+        config = tomllib.loads(data.decode("utf-8-sig"))
     except (ValueError, RecursionError):
         raise Rejected(rel + ": does not parse as TOML; accepted: " + accepted)
     tools = config.get("tools")
@@ -378,7 +390,7 @@ def node_from_tool_versions(data):
     """The pinned version, None when the file names no Node. Raises Rejected
     unless exactly one line names node or nodejs, and holds one version
     that is a pin."""
-    text = data.decode("utf-8", errors="replace")
+    text = data.decode("utf-8-sig", errors="replace")
     lines = []
     for line in text.splitlines():
         words = line.split("#", 1)[0].split()
@@ -498,32 +510,82 @@ def find_pnpm_lock():
 
 def load_package():
     """(pkg, skipped): pkg is the root package.json as a dict, or None.
-    skipped is True when a package.json exists but is skipped, with a
-    warning: it is in a state read raises Unusable for, or does not parse
-    as a JSON object."""
+    skipped is None unless a package.json exists but is skipped, with a
+    warning, and is then the reason: it is in a state read raises Unusable
+    for, or does not parse as a JSON object."""
     try:
         data = read("package.json")
     except Unusable as e:
-        warn("package.json " + e.state + "; skipped")
-        return None, True
-    if data is None:
-        return None, False
-    try:
-        pkg = json.loads(data)
-    except (ValueError, RecursionError):
-        warn("package.json does not parse as JSON; skipped")
-        return None, True
-    if not isinstance(pkg, dict):
-        warn("package.json is not a JSON object; skipped")
-        return None, True
-    return pkg, False
+        skipped = e.state
+    else:
+        if data is None:
+            return None, None
+        try:
+            pkg = json.loads(data)
+        except (ValueError, RecursionError):
+            skipped = "does not parse as JSON"
+        else:
+            if isinstance(pkg, dict):
+                return pkg, None
+            skipped = "is not a JSON object"
+    warn("package.json " + skipped + "; skipped")
+    return None, skipped
+
+
+PNPM_FORMS = "pnpm@X.Y.Z with an optional -prerelease and +sha512.<hash>"
+
+
+def pnpm_from_package_manager(manager, out):
+    """Sets out's pnpm keys from packageManager, a pnpm@ string."""
+    pin, plus, suffix = manager[len("pnpm@"):].partition("+")
+    if not re.fullmatch(PNPM_VERSION, pin):
+        out["pnpm_rejected"] = "true"
+        warn("package.json packageManager " + quote(manager) + ": rejected; accepted: " + PNPM_FORMS)
+        return
+    out["pnpm"] = pin
+    if plus:
+        sha = re.fullmatch(r"sha512\.([0-9a-fA-F]{128})", suffix)
+        if sha:
+            out["pnpm_sha512"] = sha.group(1)
+        else:
+            warn(
+                "package.json packageManager "
+                + quote(manager)
+                + ": the suffix is not sha512.<128 hex digits>, so it is ignored"
+            )
+
+
+def pnpm_from_dev_engines(pkg, manager, out):
+    """Sets out's pnpm keys from devEngines.packageManager and returns True
+    when it decides the pnpm result: it has more than one pnpm entry, or
+    exactly one, with a version. Returns False otherwise, leaving the result
+    to packageManager. The hash is taken from manager, packageManager, only
+    when it pins the same version with a sha512 hash."""
+    field, entries = dev_engine_entries(pkg, "packageManager", "pnpm")
+    if not entries or (len(entries) == 1 and "version" not in entries[0]):
+        return False
+    pin = entries[0].get("version") if len(entries) == 1 else None
+    if not isinstance(pin, str) or not re.fullmatch(PNPM_VERSION, pin):
+        out["pnpm_rejected"] = "true"
+        warn(
+            "package.json devEngines.packageManager "
+            + quote(json.dumps(field, default=str))
+            + ': rejected; accepted: exactly one entry named "pnpm", whose version is X.Y.Z with an optional -prerelease'
+        )
+        return True
+    out["pnpm"] = pin
+    if isinstance(manager, str):
+        sha = re.fullmatch(r"pnpm@" + re.escape(pin) + r"\+sha512\.([0-9a-fA-F]{128})", manager)
+        if sha:
+            out["pnpm_sha512"] = sha.group(1)
+    return True
 
 
 def main():
     """Prints a key=value line for each output key set, in OUTPUT_FORMS
     order, and exits 1 at the first value that fails its form."""
     out = {}
-    pkg, pkg_unreadable = load_package()
+    pkg, pkg_skipped = load_package()
 
     try:
         node = resolve_node(pkg)
@@ -534,33 +596,16 @@ def main():
         if node:
             out["node"], out["node_source"] = node
 
-    manager = pkg.get("packageManager") if pkg is not None else None
-    if isinstance(manager, str) and manager.startswith("pnpm@"):
-        pin, plus, suffix = manager[len("pnpm@"):].partition("+")
-        if re.fullmatch(PNPM_VERSION, pin):
-            out["pnpm"] = pin
-            if plus:
-                sha = re.fullmatch(r"sha512\.([0-9a-fA-F]{128})", suffix)
-                if sha:
-                    out["pnpm_sha512"] = sha.group(1)
-                else:
-                    warn(
-                        "package.json packageManager "
-                        + quote(manager)
-                        + ": the suffix is not sha512.<128 hex digits>, so it is ignored"
-                    )
-        else:
-            out["pnpm_rejected"] = "true"
-            warn(
-                "package.json packageManager "
-                + quote(manager)
-                + ": rejected; accepted: pnpm@X.Y.Z with an optional -prerelease and +sha512.<hash>"
-            )
-    elif pkg_unreadable:
+    if pkg is not None:
+        manager = pkg.get("packageManager")
+        decided = pnpm_from_dev_engines(pkg, manager, out)
+        if not decided and isinstance(manager, str) and manager.startswith("pnpm@"):
+            pnpm_from_package_manager(manager, out)
+    elif pkg_skipped:
         lock = find_pnpm_lock()
         if lock:
             out["pnpm_rejected"] = "true"
-            warn("package.json cannot be read for packageManager, and " + quote(lock) + " exists; pnpm rejected")
+            warn("package.json " + pkg_skipped + ", so no pnpm pin was read, and " + quote(lock) + " exists; pnpm rejected")
 
     for key, form in OUTPUT_FORMS:
         if key in out:
