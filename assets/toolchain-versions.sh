@@ -542,11 +542,14 @@ def load_package():
     return None, skipped
 
 
+# The packageManager forms pnpm_from_package_manager accepts, as a rejection
+# warning names them.
 PNPM_FORMS = "pnpm@X.Y.Z with an optional -prerelease and +sha512.<hash>"
 
 
 def pnpm_from_package_manager(manager, out):
-    """Sets out's pnpm keys from packageManager, a pnpm@ string."""
+    """Sets out's pnpm keys from packageManager, a pnpm@ string, warning
+    when it rejects the pin or ignores a suffix that is not a sha512 hash."""
     pin, plus, suffix = manager[len("pnpm@"):].partition("+")
     if not re.fullmatch(PNPM_VERSION, pin):
         out["pnpm_rejected"] = "true"
