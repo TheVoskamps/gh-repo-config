@@ -567,9 +567,17 @@ def pnpm_from_dev_engines(pkg, manager, out):
     pin = entries[0].get("version") if len(entries) == 1 else None
     if not isinstance(pin, str) or not re.fullmatch(PNPM_VERSION, pin):
         out["pnpm_rejected"] = "true"
+        # A lone entry's version is quoted alone, so the cut in quote never
+        # drops it behind entries that come before it in the field.
+        if len(entries) > 1:
+            found = json.dumps(field, default=str)
+        elif isinstance(pin, str):
+            found = pin
+        else:
+            found = json.dumps(pin, default=str)
         warn(
             "package.json devEngines.packageManager "
-            + quote(json.dumps(field, default=str))
+            + quote(found)
             + ': rejected; accepted: exactly one entry named "pnpm", whose version is X.Y.Z with an optional -prerelease'
         )
         return True

@@ -625,6 +625,12 @@ fixture pnpm-devengines-range
 put package.json '{"devEngines": {"packageManager": {"name": "pnpm", "version": ">=10"}}, "packageManager": "pnpm@10.1.0"}'
 expect "range in devEngines.packageManager" 1 ">=10" pnpm_rejected=true
 
+fixture pnpm-devengines-range-after-long-entry
+printf -v long '%400s' ''
+long=${long// /x}
+put package.json "{\"devEngines\": {\"packageManager\": [{\"name\": \"npm\", \"version\": \"$long\"}, {\"name\": \"pnpm\", \"version\": \"^10.0.0\"}]}}"
+expect "range in devEngines.packageManager after a long entry" 1 "^10.0.0" pnpm_rejected=true
+
 fixture pnpm-devengines-two-entries
 put package.json '{"devEngines": {"packageManager": [{"name": "pnpm", "version": "10.1.0"}, {"name": "pnpm", "version": "9.15.0"}]}}'
 expect "devEngines.packageManager with two pnpm entries" 1 "devEngines.packageManager" pnpm_rejected=true
