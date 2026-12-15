@@ -218,8 +218,8 @@ on:
 #   the desync is lockfile-only: it regenerates each desynced lockfile
 #   (`npm install --package-lock-only --ignore-scripts`, or
 #   `pnpm install --lockfile-only --ignore-scripts`
-#   with the pnpm the lockfile's nearest `packageManager` pins, else the
-#   one this job installed)
+#   with the pnpm the lockfile's nearest `packageManager` below the repo
+#   root pins, else the root's, which this job installed)
 #   and verifies the result replays under
 #   `npm ci --ignore-scripts` or
 #   `pnpm install --frozen-lockfile --ignore-scripts`.
@@ -501,11 +501,13 @@ jobs:
 
       # The pnpm the lockfile-regen pass replays and regenerates with, at
       # the version the default branch's root package.json pins; where it
-      # pins none, no pnpm is set up. The regen script installs, with npm,
-      # the pnpm a lockfile's nearest `packageManager` pins where that
-      # differs from this one or no pnpm can be run, and leaves for a human
-      # a lockfile that pins none where no pnpm can be run. Like
-      # `Set up Node`, a failure here skips only the lockfile-regen pass.
+      # pins none, no pnpm is set up. The regen step passes this version to
+      # the regen script as the root's pnpm. The script installs, with npm,
+      # the pnpm a lockfile's nearest `packageManager` below the repo root
+      # pins where that differs from this one or no pnpm can be run, and
+      # leaves for a human a lockfile that nothing pins where no pnpm can
+      # be run. Like `Set up Node`, a failure here skips only the
+      # lockfile-regen pass.
       - name: Set up pnpm
         id: setup-pnpm
         if: ${{ steps.toolchain.outputs.pnpm != '' }}
@@ -775,6 +777,11 @@ jobs:
           INSTALL_GATE_CHECK: __INSTALL_GATE_CHECK__
           # The default branch's copy of the regen script.
           REGEN: ${{ steps.regen-script.outputs.path }}
+          # The root's pnpm, as the default branch's toolchain-versions.sh
+          # reports it and `Set up pnpm` installed it; empty where the root
+          # pins none. The regen script takes the root's pin from here and
+          # never from a package.json.
+          ROOT_PNPM_VERSION: ${{ steps.toolchain.outputs.pnpm }}
         run: |
           set -euo pipefail
 
@@ -910,11 +917,12 @@ jobs:
             #        commit + force-push.
             #   1 -- a lockfile is unfixable: its replay failed without
             #        the desync signature, its regen failed or left the
-            #        replay red, no pnpm can be run and its nearest
-            #        `packageManager` pins none, that field cannot be read
-            #        or pins a pnpm version the script cannot install, or
-            #        its directory tracks both package-lock.json and
-            #        pnpm-lock.yaml; leave for a human.
+            #        replay red, no pnpm can be run and nothing pins one
+            #        for it, a nested `packageManager` field cannot be
+            #        read, its pin names a pnpm version the script cannot
+            #        install, or its directory tracks both
+            #        package-lock.json and pnpm-lock.yaml; leave for a
+            #        human.
             #   3 -- nothing to do (no desync); leave alone.
             #
             # The script runs npm and pnpm over the PR head's manifests,
