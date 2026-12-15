@@ -340,16 +340,26 @@ def node_from_package(pkg):
     """The version devEngines.runtime pins, None when no entry named node
     has a version. Raises Rejected when it has more than one node entry, or
     that entry's version is not a pin."""
-    runtime, nodes = dev_engine_entries(pkg, "runtime", "node")
+    _, nodes = dev_engine_entries(pkg, "runtime", "node")
     if not any("version" in e for e in nodes):
         return None
     if len(nodes) == 1:
-        found = version(nodes[0].get("version"))
+        pin = nodes[0].get("version")
+        found = version(pin)
         if found:
             return found
+    # A lone entry's version is quoted alone, and several node entries
+    # without the field's other entries, so the cut in quote never drops
+    # what was rejected behind entries that come before it in the field.
+    if len(nodes) > 1:
+        rejected = json.dumps(nodes, default=str)
+    elif isinstance(pin, str):
+        rejected = pin
+    else:
+        rejected = json.dumps(pin, default=str)
     raise rejected_form(
         "package.json devEngines.runtime",
-        json.dumps(runtime, default=str),
+        rejected,
         'exactly one entry named "node", whose version is ' + VERSION_FORMS,
     )
 
