@@ -571,8 +571,9 @@ def pnpm_from_package_manager(manager, out):
 def pnpm_from_dev_engines(pkg, manager, out):
     """Sets out's pnpm keys from devEngines.packageManager and returns True
     when it decides the pnpm result: it has more than one pnpm entry, or
-    exactly one, with a version. Returns False otherwise, leaving the result
-    to packageManager. The hash is taken from manager, packageManager, only
+    exactly one, with a version. A version that is not a pin, or more than
+    one pnpm entry, sets pnpm_rejected with a warning. Returns False
+    otherwise, leaving the result to packageManager. The hash is taken from manager, packageManager, only
     when it pins the same version with a sha512 hash."""
     _, entries = dev_engine_entries(pkg, "packageManager", "pnpm")
     if not entries or (len(entries) == 1 and "version" not in entries[0]):
