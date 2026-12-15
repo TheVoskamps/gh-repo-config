@@ -1,5 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync, spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import {
   buildDesiredFiles,
   assertNoUnresolvedTokens,
@@ -513,6 +517,987 @@ test("the install gate grants id-token: write on its single job only", () => {
   // find the explanation in the file itself.
   assert.match(gate.content, /LATENT/);
   assert.match(gate.content, /no IAM role's trust policy/);
+});
+
+test("the install gate and the lockfile regen take Node from toolchain-versions.sh and from no version file of their own", () => {
+  const files = buildDesiredFiles(CTX);
+  const content = (path) => files.find((f) => f.path === path).content;
+  const gate = content(".github/workflows/dependency-install-gate.yml");
+  const rebase = content(".github/workflows/auto-rebase-prs.yml");
+
+  for (const [wf, guard, continues] of [
+    [gate, "steps\\.detect\\.outputs\\.node == 'true'", ""],
+    [
+      rebase,
+      "steps\\.node-lockfile\\.outputs\\.present == 'true'",
+      " {8}continue-on-error: true\\n",
+    ],
+  ]) {
+    // One step reads the versions, appending the script's stdout to
+    // $GITHUB_OUTPUT, so each key it prints is a step output.
+    assert.match(
+      stepBlock(wf, "Read the toolchain versions"),
+      new RegExp(
+        `^ {6}- name: Read the toolchain versions\\n {8}id: toolchain\\n {8}if: \\$\\{\\{ ${guard} \\}\\}\\n` +
+          continues +
+          ' {8}run: bash \\.github/scripts/toolchain-versions\\.sh >> "\\$GITHUB_OUTPUT"\\n',
+      ),
+    );
+    // `Set up Node` runs only where the script reports a version, and
+    // installs that version as written.
+    assert.match(
+      stepBlock(wf, "Set up Node"),
+      new RegExp(
+        "^ {6}- name: Set up Node\\n(?: {8}id: setup-node\\n)?" +
+          " {8}if: \\$\\{\\{ steps\\.toolchain\\.outputs\\.node != '' \\}\\}\\n" +
+          "(?: {8}continue-on-error: true\\n)?" +
+          " {8}uses: actions/setup-node@[0-9a-f]{40} # v\\S+\\n {8}with:\\n" +
+          " {10}node-version: \\$\\{\\{ steps\\.toolchain\\.outputs\\.node \\}\\}\\n",
+      ),
+    );
+    // Neither workflow parses a version file, has setup-node read one, or
+    // sets up a Node of its own choosing.
+    assert.equal((wf.match(/uses: actions\/setup-node@/g) ?? []).length, 1);
+    assert.doesNotMatch(wf, /node-version-file/);
+    assert.doesNotMatch(wf, /^\s+node-version: 22$/m);
+    assert.doesNotMatch(wf, /\.nvmrc|\.node-version|\.tool-versions|\bmise\b|devEngines/);
+    assert.doesNotMatch(wf, /node -e|python3 -c/);
+    const at = (name) => wf.indexOf(`      - name: ${name}\n`);
+    assert.ok(at("Read the toolchain versions") < at("Set up Node"));
+  }
+
+  // Run in a checkout, the step's command publishes the version the repo
+  // pins, whatever its MAJOR, and nothing where the repo pins none.
+  const command = /\n {8}run: (bash .+)\n/.exec(stepBlock(gate, "Read the toolchain versions"))[1];
+  assert.equal(
+    command,
+    /\n {8}run: (bash .+)\n/.exec(stepBlock(rebase, "Read the toolchain versions"))[1],
+  );
+  const read = (tree) => {
+    const run = runStep(command, {
+      ...tree,
+      ".github/scripts/toolchain-versions.sh": readAssetText("toolchain-versions.sh"),
+    });
+    assert.equal(run.status, 0, run.stdout + run.stderr);
+    return run.outputs;
+  };
+  assert.deepEqual(read({ ".nvmrc": "20\n" }), { node: "20", node_source: ".nvmrc" });
+  assert.deepEqual(read({ ".nvmrc": "24.11.0\n" }), { node: "24.11.0", node_source: ".nvmrc" });
+  assert.deepEqual(read({}), {});
+  assert.deepEqual(read({ ".nvmrc": ">=22\n" }), { node_rejected: "true" });
+
+  // The regen job reads the default-branch checkout: after Checkout and
+  // the lockfile detection, and before any pass checks out a PR head.
+  const at = (name) => rebase.indexOf(`      - name: ${name}\n`);
+  assert.ok(at("Checkout") < at("Detect a tracked Node lockfile"));
+  assert.ok(at("Detect a tracked Node lockfile") < at("Read the toolchain versions"));
+  assert.ok(at("Set up Node") < at("Rebase eligible PRs"));
+  assert.deepEqual(workflowJobIds(rebase), ["rebase"]);
+  assert.deepEqual(workflowJobIds(gate), ["install-gate-required"]);
+});
+
+test("the install gate fails on a rejected version pin before any install, and reads no version unless a Node package manager is present", () => {
+  const files = buildDesiredFiles(CTX);
+  const gate = files.find(
+    (f) => f.path === ".github/workflows/dependency-install-gate.yml",
+  ).content;
+  const at = (name) => gate.indexOf(`      - name: ${name}\n`);
+  const fail = "Fail on a rejected version pin";
+
+  assert.match(
+    stepBlock(gate, fail),
+    new RegExp(
+      `^ {6}- name: ${fail}\\n` +
+        " {8}if: \\$\\{\\{ steps\\.toolchain\\.outputs\\.node_rejected == 'true' \\|\\| steps\\.toolchain\\.outputs\\.pnpm_rejected == 'true' \\}\\}\\n" +
+        " {8}run: \\|\\n",
+    ),
+  );
+  const run = runStep(stepScript(gate, fail));
+  assert.equal(run.status, 1, run.stdout + run.stderr);
+  assert.equal(
+    run.stdout,
+    "::error::toolchain-versions.sh rejected a version pin; its warning names the file\n",
+  );
+  assert.ok(at("Read the toolchain versions") < at(fail));
+  for (const later of [
+    "Set up Node",
+    "Set up pnpm",
+    "Set up Corepack",
+    "Set up Python",
+    "Authenticate against CodeArtifact",
+    "Strict install over every present package manager",
+  ]) {
+    assert.ok(at(fail) < at(later), later);
+  }
+  // No step's failure is set aside, so a Node that cannot be set up fails
+  // the job rather than falling back to another.
+  assert.doesNotMatch(gate, /continue-on-error/);
+
+  // The detect step's script, run in a checkout whose `--present` reports
+  // `present`: it sets `node`, which arms the read, exactly when a Node
+  // package manager is present.
+  const detect = (present) => {
+    const outputs = runStep(stepScript(gate, "Detect present package managers"), {
+      ".github/scripts/dependency-install-gate.sh": `printf '%s\\n' '${JSON.stringify(present)}'\n`,
+    });
+    assert.equal(outputs.status, 0, outputs.stdout + outputs.stderr);
+    return outputs.outputs;
+  };
+  assert.equal(detect([]).node, "false");
+  assert.equal(detect(["pip"]).node, "false");
+  for (const pm of ["npm", "pnpm", "yarn"]) {
+    assert.equal(detect([pm, "pip"]).node, "true", pm);
+  }
+  assert.deepEqual(Object.keys(detect(["pnpm"])).sort(), ["node", "pip", "pm_csv", "yarn"]);
+});
+
+test("the regen job reads the toolchain only where the default branch tracks a Node lockfile, and a rejected pin or failed setup skips only the regen", () => {
+  const files = buildDesiredFiles(CTX);
+  const rebase = files.find((f) => f.path === ".github/workflows/auto-rebase-prs.yml").content;
+  const at = (name) => rebase.indexOf(`      - name: ${name}\n`);
+  const report = "Report a rejected version pin";
+
+  // A rejected pin writes the error and fails no step.
+  assert.match(
+    stepBlock(rebase, report),
+    new RegExp(
+      `^ {6}- name: ${report}\\n` +
+        " {8}if: \\$\\{\\{ steps\\.toolchain\\.outputs\\.node_rejected == 'true' \\|\\| steps\\.toolchain\\.outputs\\.pnpm_rejected == 'true' \\}\\}\\n" +
+        ' {8}run: echo "::error::toolchain-versions\\.sh rejected a version pin; its warning names the file"\\n',
+    ),
+  );
+  const reported = runStep(/\n {8}run: (.+)\n/.exec(stepBlock(rebase, report))[1]);
+  assert.equal(reported.status, 0, reported.stdout + reported.stderr);
+  assert.equal(
+    reported.stdout,
+    "::error::toolchain-versions.sh rejected a version pin; its warning names the file\n",
+  );
+  assert.ok(at("Read the toolchain versions") < at(report));
+  assert.ok(at(report) < at("Set up Node"));
+
+  // The regen pass is skipped on a rejected pin or a failed read, setup or
+  // auth step, and runs where they were skipped.
+  assert.match(
+    stepBlock(rebase, "Regenerate desynced lockfiles on gate-red PRs"),
+    new RegExp(
+      "^ {6}- name: Regenerate desynced lockfiles on gate-red PRs\\n {8}if: >-\\n" +
+        " {10}steps\\.regen-script\\.outputs\\.path != '' &&\\n" +
+        " {10}steps\\.toolchain\\.outcome != 'failure' &&\\n" +
+        " {10}steps\\.toolchain\\.outputs\\.node_rejected != 'true' &&\\n" +
+        " {10}steps\\.toolchain\\.outputs\\.pnpm_rejected != 'true' &&\\n" +
+        " {10}steps\\.setup-node\\.outcome != 'failure' &&\\n" +
+        " {10}steps\\.setup-pnpm\\.outcome != 'failure' &&\\n" +
+        " {10}steps\\.codeartifact-auth\\.outcome != 'failure'\\n {8}env:\\n",
+    ),
+  );
+  // No other step reads a read, setup or auth step's outcome, or a
+  // rejection, so neither ever stops the rebase and REST-merge passes.
+  assert.equal(
+    (rebase.match(/steps\.(?:toolchain|setup-[\w-]+|codeartifact-auth)\.outcome/g) ?? []).length,
+    4,
+  );
+  assert.equal((rebase.match(/outputs\.(?:node|pnpm)_rejected/g) ?? []).length, 4);
+  assert.ok(at("Set up Node") < at("Regenerate desynced lockfiles on gate-red PRs"));
+
+  // The lockfile detection, run in a checkout, reports a lockfile exactly
+  // when one is tracked.
+  const present = (tree) => {
+    const run = runStep(stepScript(rebase, "Detect a tracked Node lockfile"), tree, {
+      setup: gitTrack,
+    });
+    assert.equal(run.status, 0, run.stdout + run.stderr);
+    return run.outputs.present;
+  };
+  assert.equal(present({ ".nvmrc": "20\n" }), "false");
+  assert.equal(
+    present({ "requirements.txt": "requests==2.32.3\n", "package.json": "{}" }),
+    "false",
+  );
+  for (const lockfile of ["package-lock.json", "apps/web/pnpm-lock.yaml", "yarn.lock"]) {
+    assert.equal(present({ [lockfile]: "" }), "true", lockfile);
+  }
+  // A lockfile under node_modules, cdk.out or .build, the trees the
+  // install gate's own discovery skips, is not counted.
+  for (const lockfile of [
+    "node_modules/left-pad/package-lock.json",
+    "apps/web/node_modules/x/yarn.lock",
+    "cdk.out/pnpm-lock.yaml",
+    "infra/cdk.out/asset/package-lock.json",
+    ".build/yarn.lock",
+    "apps/.build/web/pnpm-lock.yaml",
+  ]) {
+    assert.equal(present({ [lockfile]: "" }), "false", lockfile);
+  }
+  // Nor is one whose path git would quote: a non-ASCII byte, a `"` or a
+  // tab in it.
+  for (const lockfile of [
+    "node_modules/é/package-lock.json",
+    'cdk.out/a"b/yarn.lock',
+    "apps/.build/a\tb/pnpm-lock.yaml",
+  ]) {
+    assert.equal(present({ [lockfile]: "" }), "false", JSON.stringify(lockfile));
+  }
+  assert.equal(present({ "apps/é/package-lock.json": "" }), "true");
+  assert.equal(
+    present({ ".build/package-lock.json": "", "apps/api/package-lock.json": "" }),
+    "true",
+  );
+  // A file whose name only ends in a lockfile's name is no lockfile.
+  for (const file of ["old-package-lock.json", "apps/web/old-pnpm-lock.yaml", "my.yarn.lock"]) {
+    assert.equal(present({ [file]: "" }), "false", file);
+  }
+});
+
+// The step `- name: <name>` in a rendered workflow, from its `- name:`
+// line to the next step's.
+const stepBlock = (wf, name) => {
+  const steps = wf.split(/\n(?= {6}- name: )/).slice(1);
+  const found = steps.filter((s) => s.startsWith(`      - name: ${name}\n`));
+  assert.equal(found.length, 1, name);
+  return found[0];
+};
+
+// The `run:` script of the step `- name: <name>` in a rendered workflow,
+// unindented.
+const stepScript = (wf, name) => {
+  return stepBlock(wf, name)
+    .split(/\n {8}run: \|\n/)[1]
+    .split("\n")
+    .map((line) => line.replace(/^ {10}/, ""))
+    .join("\n");
+};
+
+// Runs `script` with bash in a fresh directory holding `tree`, after
+// `setup(dir)`, with `env` over the test's environment, and returns its
+// exit status, stdout, stderr, and its $GITHUB_OUTPUT as an object of
+// outputs.
+const runStep = (script, tree = {}, { setup = () => {}, env = {} } = {}) => {
+  const dir = mkdtempSync(join(tmpdir(), "gh-repo-config-test-"));
+  try {
+    for (const [path, body] of Object.entries(tree)) {
+      mkdirSync(dirname(join(dir, path)), { recursive: true });
+      writeFileSync(join(dir, path), body);
+    }
+    setup(dir);
+    const output = join(dir, "github-output");
+    writeFileSync(output, "");
+    const run = spawnSync("bash", ["-c", script], {
+      cwd: dir,
+      encoding: "utf8",
+      env: { ...process.env, ...env, GITHUB_OUTPUT: output },
+    });
+    const outputs = Object.fromEntries(
+      readFileSync(output, "utf8")
+        .split("\n")
+        .filter((line) => line.includes("="))
+        .map((line) => [line.slice(0, line.indexOf("=")), line.slice(line.indexOf("=") + 1)]),
+    );
+    return { status: run.status, stdout: run.stdout, stderr: run.stderr, outputs };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+};
+
+// Tracks every file of the tree in a fresh git index.
+const gitTrack = (dir) => {
+  execFileSync("git", ["init", "-q"], { cwd: dir });
+  execFileSync("git", ["add", "-A"], { cwd: dir });
+};
+
+test("the install gate and the lockfile regen set up the pnpm toolchain-versions.sh reports, with a SHA-pinned pnpm/action-setup", () => {
+  const files = buildDesiredFiles(CTX);
+  const content = (path) => files.find((f) => f.path === path).content;
+  const gate = content(".github/workflows/dependency-install-gate.yml");
+  const rebase = content(".github/workflows/auto-rebase-prs.yml");
+
+  // In the regen job the step carries an id and continues on error, so a
+  // failure skips only the regen pass.
+  for (const [wf, id] of [
+    [gate, ""],
+    [rebase, "setup-pnpm"],
+  ]) {
+    assert.match(
+      stepBlock(wf, "Set up pnpm"),
+      new RegExp(
+        `^ {6}- name: Set up pnpm\\n${id ? ` {8}id: ${id}\\n` : ""}` +
+          " {8}if: \\$\\{\\{ steps\\.toolchain\\.outputs\\.pnpm != '' \\}\\}\\n" +
+          (id ? " {8}continue-on-error: true\\n" : "") +
+          " {8}uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6\\.1\\.1\\n" +
+          " {8}with:\\n {10}version: \\$\\{\\{ steps\\.toolchain\\.outputs\\.pnpm \\}\\}\\n",
+      ),
+    );
+    // It is the one pnpm setup, and no workflow installs the latest pnpm.
+    assert.equal((wf.match(/uses: pnpm\/action-setup@/g) ?? []).length, 1);
+    assert.doesNotMatch(wf, /pnpm_latest|Set up the latest pnpm|PNPM_ROOT_UNREADABLE/);
+    // pnpm/action-setup's bootstrap needs the Node `Set up Node` installs,
+    // and resolves from the public registry, before the CodeArtifact step.
+    const at = (name) => wf.indexOf(`      - name: ${name}\n`);
+    assert.ok(at("Read the toolchain versions") < at("Set up pnpm"));
+    assert.ok(at("Set up Node") < at("Set up pnpm"));
+    assert.ok(at("Set up pnpm") < at("Authenticate against CodeArtifact"));
+  }
+
+  // The step that runs each script passes it the root's pnpm, the version
+  // `Set up pnpm` installed.
+  for (const [wf, step] of [
+    [gate, "Strict install over every present package manager"],
+    [rebase, "Regenerate desynced lockfiles on gate-red PRs"],
+  ]) {
+    assert.match(
+      stepBlock(wf, step),
+      /^ {10}ROOT_PNPM_VERSION: \$\{\{ steps\.toolchain\.outputs\.pnpm \}\}$/m,
+    );
+  }
+
+  // Neither script installs an unpinned pnpm or takes the root
+  // package.json's state from the workflow.
+  for (const name of ["dependency-install-gate.sh", "auto-rebase-lockfile-regen.sh"]) {
+    assert.doesNotMatch(readAssetText(name), /pnpm@latest|PNPM_ROOT_UNREADABLE/, name);
+  }
+
+  // The regen job never provisions pnpm through Corepack.
+  assert.doesNotMatch(rebase, /corepack/i);
+});
+
+test("the install gate installs each pnpm manifest with the pnpm its nearest packageManager pins, installing that pnpm with npm where it differs or none can be run", () => {
+  // A fake pnpm that logs each call with its version and fails every call,
+  // as a missing pnpm would, when FAKE_PNPM_VERSION is empty, and a fake
+  // npm whose `install --global --prefix <dir> pnpm@<version>` writes a
+  // pnpm into <dir>/bin that runs the fake as <version>, or fails when
+  // FAKE_NPM_INSTALL_FAILS is set.
+  const fakePnpm =
+    "#!/usr/bin/env bash\n" +
+    'echo "$PWD pnpm $* (version $FAKE_PNPM_VERSION)" >> "$FAKE_CALL_LOG"\n' +
+    '[ -n "$FAKE_PNPM_VERSION" ] || exit 127\n' +
+    'if [ "$1" = "--version" ]; then echo "$FAKE_PNPM_VERSION"; fi\n';
+  const fakeNpm =
+    "#!/usr/bin/env bash\n" +
+    'echo "$PWD npm $*" >> "$FAKE_CALL_LOG"\n' +
+    '[ -z "${FAKE_NPM_INSTALL_FAILS:-}" ] || exit 1\n' +
+    'mkdir -p "$4/bin"\n' +
+    'printf "#!/usr/bin/env bash\\nFAKE_PNPM_VERSION=%s exec %s \\"\\$@\\"\\n" ' +
+    '"${5#pnpm@}" "$(dirname "$0")/pnpm" > "$4/bin/pnpm"\n' +
+    'chmod +x "$4/bin/pnpm"\n';
+
+  // Runs the gate's pnpm mode over `tree` with `installed` as the pnpm the
+  // workflow set up ("" for none) and `rootPnpm` as the root's pnpm the
+  // workflow passes, and returns its status, stdout and the calls the
+  // fakes logged.
+  const gatePnpm = (tree, { installed = "10.4.1", rootPnpm, npmFails = false } = {}) => {
+    const dir = mkdtempSync(join(tmpdir(), "gh-repo-config-test-"));
+    try {
+      const repo = join(dir, "repo");
+      for (const [path, body] of Object.entries(tree)) {
+        mkdirSync(dirname(join(repo, path)), { recursive: true });
+        writeFileSync(join(repo, path), body);
+      }
+      gitTrack(repo);
+      const bin = join(dir, "bin");
+      mkdirSync(bin);
+      writeFileSync(join(bin, "pnpm"), fakePnpm, { mode: 0o755 });
+      writeFileSync(join(bin, "npm"), fakeNpm, { mode: 0o755 });
+      const log = join(dir, "calls");
+      writeFileSync(log, "");
+      writeFileSync(join(dir, "gate.sh"), readAssetText("dependency-install-gate.sh"));
+      const run = spawnSync("bash", [join(dir, "gate.sh"), "pnpm"], {
+        cwd: repo,
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          PWD: repo,
+          PATH: `${bin}:${process.env.PATH}`,
+          FAKE_CALL_LOG: log,
+          FAKE_PNPM_VERSION: installed,
+          ROOT_PNPM_VERSION: rootPnpm ?? "",
+          ...(npmFails ? { FAKE_NPM_INSTALL_FAILS: "1" } : {}),
+        },
+      });
+      const calls = readFileSync(log, "utf8").replaceAll(`${repo}/`, "").replaceAll(repo, ".");
+      return { status: run.status, stdout: run.stdout + run.stderr, calls };
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+  const lock = "lockfileVersion: '9.0'\n";
+  const nested = (packageManager) => ({
+    "package.json": "{}",
+    "apps/web/package.json": JSON.stringify(packageManager ? { packageManager } : {}),
+    "apps/web/pnpm-lock.yaml": lock,
+  });
+  const installedPinned =
+    /^\/ npm install --global --prefix \S+\/9\.15\.0 pnpm@9\.15\.0 --ignore-scripts$/m;
+  const ranPinned =
+    /^apps\/web pnpm install --frozen-lockfile --ignore-scripts \(version 9\.15\.0\)$/m;
+
+  // The root pins no pnpm, and a nested package.json pins another: the
+  // manifest is installed with the pinned pnpm, which npm installs.
+  const mismatch = gatePnpm(nested("pnpm@9.15.0+sha512.0123abcd"));
+  assert.equal(mismatch.status, 0, mismatch.stdout);
+  assert.match(mismatch.calls, installedPinned);
+  assert.match(mismatch.calls, ranPinned);
+  assert.doesNotMatch(mismatch.calls, / pnpm install .*\(version 10\.4\.1\)/);
+
+  // The pin matches the installed pnpm: nothing is installed.
+  const match = gatePnpm(nested("pnpm@10.4.1"));
+  assert.equal(match.status, 0, match.stdout);
+  assert.doesNotMatch(match.calls, / npm install/);
+  assert.match(
+    match.calls,
+    /^apps\/web pnpm install --frozen-lockfile --ignore-scripts \(version 10\.4\.1\)$/m,
+  );
+
+  // The pinned pnpm cannot be installed: the manifest fails naming itself
+  // and the pinned version, and no pnpm install runs.
+  const failed = gatePnpm(nested("pnpm@9.15.0"), { npmFails: true });
+  assert.equal(failed.status, 1, failed.stdout);
+  assert.match(
+    failed.stdout,
+    /^::error file=apps\/web\/pnpm-lock\.yaml::Could not install pnpm 9\.15\.0, which packageManager pins for apps\/web\/pnpm-lock\.yaml\b/m,
+  );
+  assert.doesNotMatch(failed.calls, / pnpm install/);
+
+  // No pnpm can be run, and the manifest pins one: it is installed with the
+  // pinned pnpm.
+  const nonePinned = gatePnpm(nested("pnpm@9.15.0"), { installed: "" });
+  assert.equal(nonePinned.status, 0, nonePinned.stdout);
+  assert.match(nonePinned.calls, installedPinned);
+  assert.match(nonePinned.calls, ranPinned);
+
+  // No pnpm can be run, and nothing pins one: the manifest fails naming
+  // itself and saying to pin pnpm, and no pnpm is installed or run.
+  const noneUnpinned = gatePnpm(nested(undefined), { installed: "" });
+  assert.equal(noneUnpinned.status, 1, noneUnpinned.stdout);
+  assert.match(
+    noneUnpinned.stdout,
+    /^::error file=apps\/web\/pnpm-lock\.yaml::No pnpm could be run for apps\/web\/pnpm-lock\.yaml, and no packageManager pins one for it; pin pnpm in the root package\.json's packageManager\./m,
+  );
+  assert.doesNotMatch(noneUnpinned.calls, / pnpm install/);
+  assert.doesNotMatch(noneUnpinned.calls, / npm install/);
+
+  // The root pins pnpm in devEngines.packageManager, the version
+  // toolchain-versions.sh reports and the workflow passes, and its
+  // packageManager is a value that script passes over: the root manifest
+  // and a nested one that pins nothing are installed with the root's pnpm,
+  // and nothing is installed.
+  const passedOver = {
+    "package.json": JSON.stringify({
+      packageManager: "pnpm@latest",
+      devEngines: { packageManager: { name: "pnpm", version: "10.4.1" } },
+    }),
+    "pnpm-lock.yaml": lock,
+    "apps/web/package.json": "{}",
+    "apps/web/pnpm-lock.yaml": lock,
+  };
+  const rootPin = gatePnpm(passedOver, { rootPnpm: "10.4.1" });
+  assert.equal(rootPin.status, 0, rootPin.stdout);
+  assert.doesNotMatch(rootPin.calls, / npm install/);
+  assert.match(
+    rootPin.calls,
+    /^\. pnpm install --frozen-lockfile --ignore-scripts \(version 10\.4\.1\)$/m,
+  );
+  assert.match(
+    rootPin.calls,
+    /^apps\/web pnpm install --frozen-lockfile --ignore-scripts \(version 10\.4\.1\)$/m,
+  );
+
+  // The root's pnpm is not the installed one: it is installed with npm and
+  // used, and the root package.json's packageManager is never installed.
+  const rootOther = gatePnpm(
+    { ...passedOver, "package.json": JSON.stringify({ packageManager: "pnpm@8.0.0" }) },
+    { rootPnpm: "9.15.0" },
+  );
+  assert.equal(rootOther.status, 0, rootOther.stdout);
+  assert.match(rootOther.calls, installedPinned);
+  assert.match(rootOther.calls, ranPinned);
+  assert.doesNotMatch(rootOther.calls, /pnpm@8\.0\.0/);
+});
+
+test("the install gate discovers a lockfile by its exact name at any depth, never by a name that only ends in one", () => {
+  // Runs the gate's --present mode over `tree` and returns the package
+  // managers it reports.
+  const present = (tree) => {
+    const dir = mkdtempSync(join(tmpdir(), "gh-repo-config-test-"));
+    try {
+      const repo = join(dir, "repo");
+      for (const [path, body] of Object.entries(tree)) {
+        mkdirSync(dirname(join(repo, path)), { recursive: true });
+        writeFileSync(join(repo, path), body);
+      }
+      gitTrack(repo);
+      writeFileSync(join(dir, "gate.sh"), readAssetText("dependency-install-gate.sh"));
+      const run = spawnSync("bash", [join(dir, "gate.sh"), "--present"], {
+        cwd: repo,
+        encoding: "utf8",
+      });
+      assert.equal(run.status, 0, run.stdout + run.stderr);
+      return JSON.parse(run.stdout);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+
+  assert.deepEqual(
+    present({
+      "old-package-lock.json": "{}",
+      "apps/web/old-pnpm-lock.yaml": "",
+      "apps/api/old-yarn.lock": "",
+    }),
+    [],
+  );
+  assert.deepEqual(
+    present({
+      "package-lock.json": "{}",
+      "apps/web/pnpm-lock.yaml": "",
+      "apps/api/yarn.lock": "",
+    }),
+    ["npm", "pnpm", "yarn"],
+  );
+  // A manifest under node_modules, cdk.out or .build stays excluded where
+  // git would quote its path, and one elsewhere is found by its real path.
+  assert.deepEqual(
+    present({
+      "node_modules/é/package-lock.json": "{}",
+      'cdk.out/a"b/pnpm-lock.yaml': "",
+      "apps/.build/a\tb/yarn.lock": "",
+      ".build/é/requirements.txt": "requests==2.32.3\n",
+    }),
+    [],
+  );
+  assert.deepEqual(present({ "apps/é/package-lock.json": "{}", 'apps/a"b/yarn.lock': "" }), [
+    "npm",
+    "yarn",
+  ]);
+});
+
+test("the CodeQL language detection and the pin gate exclude a vendored path git would quote, and find one elsewhere by its real path", () => {
+  // Runs the asset `name` with `args` in a git repo tracking `tree`.
+  const run = (name, args, tree) => {
+    const dir = mkdtempSync(join(tmpdir(), "gh-repo-config-test-"));
+    try {
+      const repo = join(dir, "repo");
+      for (const [path, body] of Object.entries(tree)) {
+        mkdirSync(dirname(join(repo, path)), { recursive: true });
+        writeFileSync(join(repo, path), body);
+      }
+      gitTrack(repo);
+      writeFileSync(join(dir, "script.sh"), readAssetText(name));
+      return spawnSync("bash", [join(dir, "script.sh"), ...args], { cwd: repo, encoding: "utf8" });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+  const languages = (tree) => {
+    const r = run("codeql-language-present.sh", ["--list"], tree);
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    return r.stdout.split("\n").filter(Boolean);
+  };
+  const ecosystems = (tree) => {
+    const r = run("dependency-pinned-gate.sh", ["--present"], tree);
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    return JSON.parse(r.stdout);
+  };
+
+  // A non-ASCII byte, a `"` and a tab each make git quote the path.
+  assert.deepEqual(
+    languages({
+      "node_modules/é/a.py": "",
+      'vendor/a"b/main.go': "",
+      "apps/.build/a\tb/x.rb": "",
+      "cdk.out/é/a.ts": "",
+    }),
+    ["actions"],
+  );
+  assert.deepEqual(languages({ "apps/é/a.py": "", 'svc/a"b/main.go': "" }), [
+    "python",
+    "go",
+    "actions",
+  ]);
+
+  assert.deepEqual(
+    ecosystems({
+      "node_modules/é/package.json": "{}",
+      'cdk.out/a"b/requirements.txt': "requests==2.32.3\n",
+      "apps/.build/a\tb/go.mod": "module x\n",
+      ".build/é/Dockerfile": "FROM node:22\n",
+    }),
+    [],
+  );
+  assert.deepEqual(ecosystems({ "apps/é/package.json": "{}", 'svc/a"b/go.mod': "module x\n" }), [
+    "npm",
+    "go",
+  ]);
+
+  // A run classifies a manifest at its real path, and a vendored
+  // pnpm-workspace.yaml git would quote never nests under the root's.
+  const npm = run("dependency-pinned-gate.sh", ["npm"], {
+    "pnpm-workspace.yaml": "packages:\n  - 'apps/*'\n",
+    "node_modules/é/pnpm-workspace.yaml": "packages: []\n",
+    "apps/é/package.json": '{"dependencies":{"left-pad":"^1.3.0"}}',
+  });
+  assert.equal(npm.status, 1, npm.stdout + npm.stderr);
+  assert.match(npm.stdout, /^OK: no nested pnpm workspace roots$/m);
+  assert.match(
+    npm.stdout,
+    /^::error file=apps\/é\/package\.json::Pin check failed for apps\/é\/package\.json: non-exact\b/m,
+  );
+});
+
+test("the gate and the regen run every pnpm install with --ignore-scripts and without --ignore-pnpmfile, and read pnpm's version from stdout alone", () => {
+  for (const name of ["dependency-install-gate.sh", "auto-rebase-lockfile-regen.sh"]) {
+    const script = readAssetText(name);
+    // Every line that runs, or builds the arguments of, a pnpm install:
+    // no comment, no message, no yarn install.
+    const installs = script
+      .split("\n")
+      .filter((line) => /^[^#]*\binstall --(frozen-lockfile|lockfile-only)\b/.test(line))
+      .filter((line) => !/^\s*echo /.test(line) && !/\byarn\b/.test(line));
+    assert.ok(
+      installs.some((line) => line.includes("--frozen-lockfile")),
+      name,
+    );
+    for (const line of installs) {
+      assert.match(line, /--ignore-scripts/, `${name}: ${line}`);
+    }
+    // Skipping the pnpmfile leaves pnpm 9 and 10 unable to compute the
+    // lockfile's pnpmfileChecksum, so a frozen replay of an in-sync
+    // lockfile fails wherever the repo has a pnpmfile.
+    assert.doesNotMatch(script, /--ignore-pnpmfile/, name);
+    const versions = script.split("\n").filter((line) => /pnpm["']? --version/.test(line));
+    assert.ok(versions.length > 0, name);
+    for (const line of versions) assert.doesNotMatch(line, /2>&1/, `${name}: ${line}`);
+  }
+  for (const name of ["auto-rebase-prs.yml", "dependency-install-gate.yml"]) {
+    assert.doesNotMatch(readAssetText(name), /--ignore-pnpmfile/, name);
+  }
+});
+
+test("the install gate installs Corepack for yarn where the Node it set up ships none", () => {
+  const files = buildDesiredFiles(CTX);
+  const gate = files.find(
+    (f) => f.path === ".github/workflows/dependency-install-gate.yml",
+  ).content;
+  const at = (name) => gate.indexOf(`      - name: ${name}\n`);
+
+  assert.match(
+    gate,
+    /\n {6}- name: Set up Corepack\n {8}if: \$\{\{ steps\.detect\.outputs\.yarn == 'true' \}\}\n {8}run: \|\n/,
+  );
+  assert.ok(at("Set up Node") < at("Set up Corepack"));
+  assert.ok(at("Set up Corepack") < at("Authenticate against CodeArtifact"));
+  assert.ok(at("Set up Corepack") < at("Strict install over every present package manager"));
+
+  // The detect step arms it exactly where yarn is present.
+  const detect = stepScript(gate, "Detect present package managers");
+  for (const [present, yarn] of [
+    [["yarn"], "true"],
+    [["npm", "yarn", "pip"], "true"],
+    [["npm", "pnpm"], "false"],
+    [[], "false"],
+  ]) {
+    const run = runStep(detect, {
+      ".github/scripts/dependency-install-gate.sh": `printf '%s\\n' '${JSON.stringify(present)}'\n`,
+    });
+    assert.equal(run.status, 0, run.stdout + run.stderr);
+    assert.equal(run.outputs.yarn, yarn, JSON.stringify(present));
+  }
+
+  // Run with a fake `node` and `npm` and, unless the Node lacks it, a fake
+  // `corepack`, on a PATH holding nothing else that could answer. The
+  // fake npm prints its arguments, and installs the fake `corepack` unless
+  // told to fail.
+  const script = stepScript(gate, "Set up Corepack");
+  const corepack = "#!/bin/bash\necho 0.34.0\n";
+  const runCorepack = ({ ships, npmFails = false }) =>
+    runStep(
+      script,
+      {},
+      {
+        setup: (dir) => {
+          const bin = join(dir, "bin");
+          mkdirSync(bin);
+          const write = (name, body) => writeFileSync(join(bin, name), body, { mode: 0o755 });
+          write("node", "#!/bin/bash\necho v25.0.0\n");
+          write(
+            "npm",
+            '#!/bin/bash\necho "npm $*"\n' +
+              (npmFails
+                ? "exit 1\n"
+                : `printf '%s' '${corepack}' > "$(dirname "$0")/corepack"\nchmod +x "$(dirname "$0")/corepack"\n`),
+          );
+          if (ships) write("corepack", corepack);
+        },
+        env: { PATH: "bin:/usr/bin:/bin" },
+      },
+    );
+
+  const missing = runCorepack({ ships: false });
+  assert.equal(missing.status, 0, missing.stdout + missing.stderr);
+  assert.match(missing.stdout, /^Node v25\.0\.0 ships no Corepack; installing it\.$/m);
+  assert.match(missing.stdout, /^npm install --global corepack --ignore-scripts$/m);
+  assert.match(missing.stdout, /^Corepack 0\.34\.0$/m);
+
+  const shipped = runCorepack({ ships: true });
+  assert.equal(shipped.status, 0, shipped.stdout + shipped.stderr);
+  assert.doesNotMatch(shipped.stdout, /^npm /m);
+  assert.match(shipped.stdout, /^Corepack 0\.34\.0$/m);
+
+  const failed = runCorepack({ ships: false, npmFails: true });
+  assert.notEqual(failed.status, 0);
+  assert.doesNotMatch(failed.stdout, /^Corepack /m);
+});
+
+test("the lockfile-regen pass authenticates against CodeArtifact and starts the regen without the AWS session, OIDC variables or App token", () => {
+  const files = buildDesiredFiles(CTX);
+  const rebase = files.find((f) => f.path === ".github/workflows/auto-rebase-prs.yml").content;
+  const at = (needle) => rebase.indexOf(needle);
+
+  // The workflow-level block stays empty; the job's own block replaces
+  // it with exactly one grant.
+  assert.match(rebase, /^permissions: \{\}$/m);
+  assert.match(rebase, /\n {4}permissions:\n {6}id-token: write\n {4}steps:\n/);
+  assert.equal((rebase.match(/^\s*id-token: write$/gm) ?? []).length, 1);
+  assert.deepEqual(workflowJobIds(rebase), ["rebase"]);
+
+  // The step runs the default-branch copy of the action: after the
+  // checkout and before any pass checks out a PR head. It is armed only
+  // when the default branch tracks a Node lockfile, and a failed role
+  // assumption skips only the regen pass.
+  assert.match(
+    rebase,
+    /- name: Authenticate against CodeArtifact\n\s+id: codeartifact-auth\n\s+if: \$\{\{ steps\.node-lockfile\.outputs\.present == 'true' \}\}\n\s+continue-on-error: true\n\s+uses: \.\/\.github\/actions\/codeartifact-auth\n\s+with:\n\s+role: \$\{\{ vars\.CODEARTIFACT_ROLE \}\}\n\n/,
+  );
+  // Only the toolchain read and the Node, pnpm and CodeArtifact steps
+  // continue on error, each skipping just the regen pass.
+  assert.deepEqual(
+    rebase
+      .split(/\n(?= {6}- name: )/)
+      .slice(1)
+      .filter((s) => /^\s*continue-on-error:/m.test(s))
+      .map((s) => /^ {6}- name: (.+)$/m.exec(s)[1]),
+    [
+      "Read the toolchain versions",
+      "Set up Node",
+      "Set up pnpm",
+      "Authenticate against CodeArtifact",
+    ],
+  );
+  assert.ok(at("- name: Checkout") < at("- name: Detect a tracked Node lockfile"));
+  assert.ok(at("- name: Set up Node") < at("- name: Authenticate against CodeArtifact"));
+  assert.ok(
+    at("- name: Detect a tracked Node lockfile") < at("- name: Authenticate against CodeArtifact"),
+  );
+  assert.ok(at("- name: Authenticate against CodeArtifact") < at("- name: Rebase eligible PRs"));
+
+  // The regen script is the one process that runs package managers on a
+  // PR head's manifests, so it starts with every credential in its
+  // environment but the package-manager configuration removed.
+  const launch =
+    /set \+e\n\s+env \\\n((?:\s+-u \w+ \\\n)+)\s+bash <\(printf '%s\\n' "\$REGEN_SCRIPT"\)\n/.exec(
+      rebase,
+    );
+  assert.ok(launch, "the regen script is started through env -u");
+  const scrubbed = [...launch[1].matchAll(/-u (\w+)/g)].map((m) => m[1]).sort();
+  assert.deepEqual(scrubbed, [
+    "ACTIONS_ID_TOKEN_REQUEST_TOKEN",
+    "ACTIONS_ID_TOKEN_REQUEST_URL",
+    "AWS_ACCESS_KEY_ID",
+    "AWS_DEFAULT_REGION",
+    "AWS_REGION",
+    "AWS_SECRET_ACCESS_KEY",
+    "AWS_SESSION_TOKEN",
+    "GH_TOKEN",
+  ]);
+  assert.equal((rebase.match(/\bbash\b[^\n]*REGEN/g) ?? []).length, 1);
+});
+
+test("the lockfile-regen pass runs the default branch's copy of its script, taken before any PR head is checked out", () => {
+  const files = buildDesiredFiles(CTX);
+  const rebase = files.find((f) => f.path === ".github/workflows/auto-rebase-prs.yml").content;
+  const at = (name) => rebase.indexOf(`      - name: ${name}\n`);
+  const take = "Take the default branch's lockfile-regen script";
+
+  // The copy is taken after the checkout and before the first pass that
+  // checks out a PR head.
+  assert.ok(at("Checkout") < at(take));
+  assert.ok(at(take) < at("Rebase eligible PRs"));
+  assert.ok(at("Rebase eligible PRs") < at("Regenerate desynced lockfiles on gate-red PRs"));
+
+  // The regen runs that copy and never the working tree's.
+  const regen = stepBlock(rebase, "Regenerate desynced lockfiles on gate-red PRs");
+  assert.match(regen, /\n {10}REGEN: \$\{\{ steps\.regen-script\.outputs\.path \}\}\n/);
+  assert.doesNotMatch(regen, /REGEN=/);
+  assert.doesNotMatch(rebase, /GITHUB_WORKSPACE/);
+
+  // Run in a checkout, the step copies the script out of the working tree
+  // and reports the copy's path; a later change to the working tree's
+  // script leaves the copy as it was.
+  const runnerTemp = mkdtempSync(join(tmpdir(), "gh-repo-config-test-"));
+  try {
+    const script = ".github/scripts/auto-rebase-lockfile-regen.sh";
+    const run = runStep(
+      stepScript(rebase, take),
+      { [script]: "echo default-branch\n" },
+      {
+        env: { RUNNER_TEMP: runnerTemp },
+      },
+    );
+    assert.equal(run.status, 0, run.stdout + run.stderr);
+    assert.equal(run.outputs.path, join(runnerTemp, "auto-rebase-lockfile-regen.sh"));
+    assert.equal(readFileSync(run.outputs.path, "utf8"), "echo default-branch\n");
+
+    // Where the default branch has no such script, the step succeeds,
+    // warns naming it, and reports no path, which skips the regen alone.
+    const missing = runStep(stepScript(rebase, take), {}, { env: { RUNNER_TEMP: runnerTemp } });
+    assert.equal(missing.status, 0, missing.stdout + missing.stderr);
+    assert.match(
+      missing.stdout,
+      /^::warning::The default branch has no \.github\/scripts\/auto-rebase-lockfile-regen\.sh; skipping the lockfile-regen pass\.$/m,
+    );
+    assert.equal(missing.outputs.path, undefined);
+  } finally {
+    rmSync(runnerTemp, { recursive: true, force: true });
+  }
+
+  // Over two gate-red PRs, with a fake `gh` listing them and a fake `git`
+  // that does nothing, the regen step runs the copy's text as it stood
+  // when the step began for every PR, though the first PR's regen
+  // rewrites the copy.
+  const regenScript = [
+    "echo regen: default-branch",
+    `printf 'echo regen: rewritten\\nexit 3\\n' > "$REGEN"`,
+    "exit 3",
+    "",
+  ].join("\n");
+  const pr = (number) => ({
+    number,
+    isDraft: false,
+    headRefName: `head-${number}`,
+    headRepositoryOwner: { login: "owner" },
+    labels: { nodes: [] },
+    commits: {
+      nodes: [
+        {
+          commit: {
+            statusCheckRollup: {
+              contexts: {
+                nodes: [
+                  {
+                    __typename: "CheckRun",
+                    name: "check",
+                    conclusion: "FAILURE",
+                    checkSuite: { workflowRun: { workflow: { name: "gate" } } },
+                  },
+                ],
+              },
+            },
+          },
+        },
+      ],
+    },
+  });
+  const graphql = JSON.stringify({
+    data: { repository: { pullRequests: { nodes: [pr(1), pr(2)] } } },
+  });
+  // bash 3.2, macOS's, has no `mapfile`; this stands in for the step's
+  // `mapfile -t`, which reads lines into a named array. The regen here
+  // exits 3, so the step's NUL-delimited `mapfile -d ''` never runs.
+  const hasMapfile = spawnSync("bash", ["-c", "type mapfile"]).status === 0;
+  const mapfileShim = hasMapfile
+    ? ""
+    : 'mapfile() { local name="$2" line; eval "$name=()"; while IFS= read -r line; do eval "$name+=(\\"\\$line\\")"; done; }\n';
+  const run = runStep(
+    mapfileShim + stepScript(rebase, "Regenerate desynced lockfiles on gate-red PRs"),
+    { "runner-temp/auto-rebase-lockfile-regen.sh": regenScript },
+    {
+      setup: (dir) => {
+        const bin = join(dir, "bin");
+        mkdirSync(bin);
+        writeFileSync(join(bin, "gh"), `#!/bin/bash\nprintf '%s\\n' '${graphql}'\n`, {
+          mode: 0o755,
+        });
+        writeFileSync(
+          join(bin, "git"),
+          '#!/bin/bash\nif [ "$1" = rev-parse ]; then echo 0000000; fi\n',
+          { mode: 0o755 },
+        );
+      },
+      env: {
+        PATH: `bin:${process.env.PATH}`,
+        GH_TOKEN: "token",
+        REPO: "owner/name",
+        EVENT_NAME: "schedule",
+        BASE_BRANCH: "main",
+        INSTALL_GATE_WORKFLOW: "gate",
+        INSTALL_GATE_CHECK: "check",
+        REGEN: "runner-temp/auto-rebase-lockfile-regen.sh",
+      },
+    },
+  );
+  assert.equal(run.status, 0, run.stdout + run.stderr);
+  assert.equal((run.stdout.match(/^regen: default-branch$/gm) ?? []).length, 2, run.stdout);
+  assert.doesNotMatch(run.stdout, /rewritten/);
+  assert.equal((run.stdout.match(/: no lockfile desync to fix; leaving alone$/gm) ?? []).length, 2);
+});
+
+test("the install gate starts its script without the AWS session or the OIDC request variables", () => {
+  const files = buildDesiredFiles(CTX);
+  const gate = files.find(
+    (f) => f.path === ".github/workflows/dependency-install-gate.yml",
+  ).content;
+  const script = stepScript(gate, "Strict install over every present package manager");
+  assert.equal((gate.match(/dependency-install-gate\.sh "\$\{pm\}"/g) ?? []).length, 1);
+
+  // A gate script that reports the credential variables it was started
+  // with, and the package-manager configuration it keeps.
+  const stripped = [
+    "AWS_ACCESS_KEY_ID",
+    "AWS_SECRET_ACCESS_KEY",
+    "AWS_SESSION_TOKEN",
+    "AWS_REGION",
+    "AWS_DEFAULT_REGION",
+    "ACTIONS_ID_TOKEN_REQUEST_TOKEN",
+    "ACTIONS_ID_TOKEN_REQUEST_URL",
+  ];
+  const kept = ["NPM_CONFIG_USERCONFIG", "YARN_NPM_AUTH_TOKEN"];
+  // It reports on stderr, since the `--present` start's stdout is the
+  // present set.
+  const fake = `{\nprintf '%s' "$1"\n${[...stripped, ...kept]
+    .map((name) => `printf ' ${name}=%s' "\${${name}-unset}"\n`)
+    .join("")}echo\n} >&2\n`;
+  const run = runStep(
+    script,
+    { ".github/scripts/dependency-install-gate.sh": fake },
+    {
+      env: {
+        PM_CSV: "npm,pnpm",
+        ...Object.fromEntries([...stripped, ...kept].map((name) => [name, "secret"])),
+        GITHUB_STEP_SUMMARY: "/dev/null",
+      },
+    },
+  );
+  assert.equal(run.status, 0, run.stdout + run.stderr);
+  const expected = `${stripped.map((name) => ` ${name}=unset`).join("")}${kept
+    .map((name) => ` ${name}=secret`)
+    .join("")}`;
+  assert.match(run.stderr, new RegExp(`^npm${expected}$`, "m"));
+  assert.match(run.stderr, new RegExp(`^pnpm${expected}$`, "m"));
+
+  // The detect step's `--present` start is scrubbed the same way.
+  const detect = runStep(
+    stepScript(gate, "Detect present package managers"),
+    { ".github/scripts/dependency-install-gate.sh": `${fake}echo '[]'\n` },
+    {
+      env: Object.fromEntries([...stripped, ...kept].map((name) => [name, "secret"])),
+    },
+  );
+  assert.equal(detect.status, 0, detect.stdout + detect.stderr);
+  assert.match(detect.stderr, new RegExp(`^--present${expected}$`, "m"));
+
+  // Those two steps hold every start of the gate script.
+  assert.equal(
+    (gate.match(/\bbash \.github\/scripts\/dependency-install-gate\.sh\b/g) ?? []).length,
+    2,
+  );
 });
 
 test("the sweeper workflow is a payload under manual and auto, and under neither off nor a non-sweeper repo (issue #92)", () => {
