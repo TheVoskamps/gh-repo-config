@@ -238,6 +238,42 @@ fixture tool-versions-node
 put .tool-versions '# node 18' 'node 22'
 expect ".tool-versions node line" 0 "" node=22 node_source=.tool-versions
 
+fixture nvmrc-comment
+put .nvmrc '# pinned for CI' '22 # LTS'
+expect ".nvmrc with # comments" 0 "" node=22 node_source=.nvmrc
+
+fixture node-version-comment
+put .node-version 'v20.1 # build'
+expect ".node-version with a # comment" 0 "" node=20.1 node_source=.node-version
+
+# A UTF-8 byte-order mark opening the file is not part of its content.
+BOM=$(printf '\357\273\277')
+
+fixture tool-versions-bom
+put .tool-versions "${BOM}node 22"
+expect ".tool-versions starting with a byte-order mark" 0 "" node=22 node_source=.tool-versions
+
+fixture mise-bom
+put mise.toml "${BOM}[tools]" 'node = "22"'
+expect "mise.toml starting with a byte-order mark" 0 "" node=22 node_source=mise.toml
+
+fixture nvmrc-bom
+put .nvmrc "${BOM}22"
+expect ".nvmrc starting with a byte-order mark" 0 "" node=22 node_source=.nvmrc
+
+fixture package-bom
+put package.json "${BOM}{\"devEngines\": {\"runtime\": {\"name\": \"node\", \"version\": \"22\"}}}"
+expect "package.json starting with a byte-order mark" 0 "" node=22 node_source=package.json
+
+fixture devengines-no-version-nvmrc
+put package.json '{"devEngines": {"runtime": {"name": "node"}}}'
+put .nvmrc '20'
+expect "devEngines.runtime node entry with no version, beside .nvmrc" 0 "" node=20 node_source=.nvmrc
+
+fixture devengines-no-version-alone
+put package.json '{"devEngines": {"runtime": [{"name": "node"}]}}'
+expect "devEngines.runtime node entry with no version, no other candidate" 0 ""
+
 # =====================================================================
 # precedence between every adjacent pair of candidates
 # =====================================================================
@@ -502,7 +538,13 @@ expect "package.json is not a JSON object" 1 "package.json is not a JSON object"
 fixture package-not-json-lock
 put package.json 'not json'
 put pnpm-lock.yaml "lockfileVersion: '9.0'"
-expect "unparseable package.json with pnpm-lock.yaml" 2 "pnpm-lock.yaml" pnpm_rejected=true
+expect "unparseable package.json with pnpm-lock.yaml" 2 "package.json does not parse as JSON, so no pnpm pin was read, and \`pnpm-lock.yaml\` exists" pnpm_rejected=true
+
+fixture package-symlink-lock
+put real.json '{"packageManager": "pnpm@9.15.0"}'
+ln -s real.json "$F/package.json"
+put pnpm-lock.yaml "lockfileVersion: '9.0'"
+expect "package.json a symlink, with pnpm-lock.yaml" 2 "package.json is a symlink, so no pnpm pin was read" pnpm_rejected=true
 
 fixture package-not-json-nested-lock
 put package.json 'not json'
@@ -558,6 +600,38 @@ for pin in 'pnpm@' 'pnpm@9' 'pnpm@latest' 'pnpm@file:../x' 'pnpm@9.15.0;touch x'
   put package.json "{\"packageManager\": \"$pin\"}"
   expect "pnpm rejected: $pin" 1 "$pin" pnpm_rejected=true
 done
+
+fixture pnpm-devengines
+put package.json '{"devEngines": {"packageManager": {"name": "pnpm", "version": "10.1.0"}}}'
+expect "pnpm pinned in devEngines.packageManager" 0 "" pnpm=10.1.0
+
+fixture pnpm-devengines-array
+put package.json '{"devEngines": {"packageManager": [{"name": "npm", "version": "10.9.0"}, {"name": "pnpm", "version": "10.1.0"}]}}'
+expect "pnpm pinned in a devEngines.packageManager array" 0 "" pnpm=10.1.0
+
+fixture pnpm-devengines-beside-other
+put package.json "{\"devEngines\": {\"packageManager\": {\"name\": \"pnpm\", \"version\": \"10.1.0\"}}, \"packageManager\": \"pnpm@9.15.0+sha512.$HASH\"}"
+expect "devEngines.packageManager before a different packageManager, no hash" 0 "" pnpm=10.1.0
+
+fixture pnpm-devengines-beside-rejected
+put package.json '{"devEngines": {"packageManager": {"name": "pnpm", "version": "10.1.0"}}, "packageManager": "pnpm@latest"}'
+expect "devEngines.packageManager decides over a packageManager no install uses" 0 "" pnpm=10.1.0
+
+fixture pnpm-devengines-same-hash
+put package.json "{\"devEngines\": {\"packageManager\": {\"name\": \"pnpm\", \"version\": \"10.1.0\"}}, \"packageManager\": \"pnpm@10.1.0+sha512.$HASH\"}"
+expect "devEngines.packageManager pin takes the hash of the same packageManager pin" 0 "" pnpm=10.1.0 "pnpm_sha512=$HASH"
+
+fixture pnpm-devengines-range
+put package.json '{"devEngines": {"packageManager": {"name": "pnpm", "version": ">=10"}}, "packageManager": "pnpm@10.1.0"}'
+expect "range in devEngines.packageManager" 1 ">=10" pnpm_rejected=true
+
+fixture pnpm-devengines-two-entries
+put package.json '{"devEngines": {"packageManager": [{"name": "pnpm", "version": "10.1.0"}, {"name": "pnpm", "version": "9.15.0"}]}}'
+expect "devEngines.packageManager with two pnpm entries" 1 "devEngines.packageManager" pnpm_rejected=true
+
+fixture pnpm-devengines-no-version
+put package.json '{"devEngines": {"packageManager": {"name": "pnpm"}}, "packageManager": "pnpm@9.15.0"}'
+expect "devEngines.packageManager pnpm entry with no version leaves packageManager" 0 "" pnpm=9.15.0
 
 fixture both-rejected
 put package.json '{"packageManager": "pnpm@latest"}'
