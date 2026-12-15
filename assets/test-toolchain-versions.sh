@@ -645,6 +645,10 @@ fixture pnpm-devengines-two-entries
 put package.json '{"devEngines": {"packageManager": [{"name": "pnpm", "version": "10.1.0"}, {"name": "pnpm", "version": "9.15.0"}]}}'
 expect "devEngines.packageManager with two pnpm entries" 1 "devEngines.packageManager" pnpm_rejected=true
 
+fixture pnpm-devengines-two-entries-after-long-entry
+put package.json "{\"devEngines\": {\"packageManager\": [{\"name\": \"npm\", \"version\": \"$long\"}, {\"name\": \"pnpm\", \"version\": \"10.1.0\"}, {\"name\": \"pnpm\", \"version\": \"9.15.0\"}]}}"
+expect "devEngines.packageManager with two pnpm entries after a long entry" 1 '"version": "9.15.0"' pnpm_rejected=true
+
 fixture pnpm-devengines-no-version
 put package.json '{"devEngines": {"packageManager": {"name": "pnpm"}}, "packageManager": "pnpm@9.15.0"}'
 expect "devEngines.packageManager pnpm entry with no version leaves packageManager" 0 "" pnpm=9.15.0
