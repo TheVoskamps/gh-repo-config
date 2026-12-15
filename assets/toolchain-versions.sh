@@ -574,16 +574,17 @@ def pnpm_from_dev_engines(pkg, manager, out):
     exactly one, with a version. Returns False otherwise, leaving the result
     to packageManager. The hash is taken from manager, packageManager, only
     when it pins the same version with a sha512 hash."""
-    field, entries = dev_engine_entries(pkg, "packageManager", "pnpm")
+    _, entries = dev_engine_entries(pkg, "packageManager", "pnpm")
     if not entries or (len(entries) == 1 and "version" not in entries[0]):
         return False
     pin = entries[0].get("version") if len(entries) == 1 else None
     if not isinstance(pin, str) or not re.fullmatch(PNPM_VERSION, pin):
         out["pnpm_rejected"] = "true"
-        # A lone entry's version is quoted alone, so the cut in quote never
-        # drops it behind entries that come before it in the field.
+        # A lone entry's version is quoted alone, and several pnpm entries
+        # without the field's other entries, so the cut in quote never drops
+        # what was rejected behind entries that come before it in the field.
         if len(entries) > 1:
-            found = json.dumps(field, default=str)
+            found = json.dumps(entries, default=str)
         elif isinstance(pin, str):
             found = pin
         else:
