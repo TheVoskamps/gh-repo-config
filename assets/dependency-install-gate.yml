@@ -290,12 +290,13 @@ jobs:
           package-manager-cache: false
 
       # The pnpm the root package.json pins; where it pins none, no pnpm is
-      # set up. The gate script installs, with npm, the pnpm a manifest's
-      # nearest `packageManager` pins where that differs from this one or
-      # no pnpm can be run, and fails a manifest that pins none where no
-      # pnpm can be run. Runs BEFORE the CodeArtifact auth step, so the
-      # action's own bootstrap install resolves pnpm from the public
-      # registry rather than the repo's.
+      # set up. The install step passes this version to the gate script as
+      # the root's pnpm. The script installs, with npm, the pnpm a
+      # manifest's nearest `packageManager` below the repo root pins where
+      # that differs from this one or no pnpm can be run, and fails a
+      # manifest that nothing pins where no pnpm can be run. Runs BEFORE the
+      # CodeArtifact auth step, so the action's own bootstrap install
+      # resolves pnpm from the public registry rather than the repo's.
       - name: Set up pnpm
         if: ${{ steps.toolchain.outputs.pnpm != '' }}
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
@@ -342,6 +343,11 @@ jobs:
           # the script body, so the detect step's output is data to the
           # shell and never shell syntax.
           PM_CSV: ${{ steps.detect.outputs.pm_csv }}
+          # The root's pnpm, as toolchain-versions.sh reports it and
+          # `Set up pnpm` installed it; empty where the root pins none. The
+          # gate script takes the root's pin from here and never from a
+          # package.json.
+          ROOT_PNPM_VERSION: ${{ steps.toolchain.outputs.pnpm }}
         run: |
           set -euo pipefail
 

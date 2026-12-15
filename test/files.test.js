@@ -837,6 +837,18 @@ test("the install gate and the lockfile regen set up the pnpm toolchain-versions
     assert.ok(at("Set up pnpm") < at("Authenticate against CodeArtifact"));
   }
 
+  // The step that runs each script passes it the root's pnpm, the version
+  // `Set up pnpm` installed.
+  for (const [wf, step] of [
+    [gate, "Strict install over every present package manager"],
+    [rebase, "Regenerate desynced lockfiles on gate-red PRs"],
+  ]) {
+    assert.match(
+      stepBlock(wf, step),
+      /^ {10}ROOT_PNPM_VERSION: \$\{\{ steps\.toolchain\.outputs\.pnpm \}\}$/m,
+    );
+  }
+
   // Neither script installs an unpinned pnpm or takes the root
   // package.json's state from the workflow.
   for (const name of ["dependency-install-gate.sh", "auto-rebase-lockfile-regen.sh"]) {
@@ -868,9 +880,10 @@ test("the install gate installs each pnpm manifest with the pnpm its nearest pac
     'chmod +x "$4/bin/pnpm"\n';
 
   // Runs the gate's pnpm mode over `tree` with `installed` as the pnpm the
-  // workflow set up ("" for none), and returns its status, stdout and the
-  // calls the fakes logged.
-  const gatePnpm = (tree, { installed = "10.4.1", npmFails = false } = {}) => {
+  // workflow set up ("" for none) and `rootPnpm` as the root's pnpm the
+  // workflow passes, and returns its status, stdout and the calls the
+  // fakes logged.
+  const gatePnpm = (tree, { installed = "10.4.1", rootPnpm, npmFails = false } = {}) => {
     const dir = mkdtempSync(join(tmpdir(), "gh-repo-config-test-"));
     try {
       const repo = join(dir, "repo");
@@ -895,6 +908,7 @@ test("the install gate installs each pnpm manifest with the pnpm its nearest pac
           PATH: `${bin}:${process.env.PATH}`,
           FAKE_CALL_LOG: log,
           FAKE_PNPM_VERSION: installed,
+          ROOT_PNPM_VERSION: rootPnpm ?? "",
           ...(npmFails ? { FAKE_NPM_INSTALL_FAILS: "1" } : {}),
         },
       });
@@ -959,6 +973,43 @@ test("the install gate installs each pnpm manifest with the pnpm its nearest pac
   );
   assert.doesNotMatch(noneUnpinned.calls, / pnpm install/);
   assert.doesNotMatch(noneUnpinned.calls, / npm install/);
+
+  // The root pins pnpm in devEngines.packageManager, the version
+  // toolchain-versions.sh reports and the workflow passes, and its
+  // packageManager is a value that script passes over: the root manifest
+  // and a nested one that pins nothing are installed with the root's pnpm,
+  // and nothing is installed.
+  const passedOver = {
+    "package.json": JSON.stringify({
+      packageManager: "pnpm@latest",
+      devEngines: { packageManager: { name: "pnpm", version: "10.4.1" } },
+    }),
+    "pnpm-lock.yaml": lock,
+    "apps/web/package.json": "{}",
+    "apps/web/pnpm-lock.yaml": lock,
+  };
+  const rootPin = gatePnpm(passedOver, { rootPnpm: "10.4.1" });
+  assert.equal(rootPin.status, 0, rootPin.stdout);
+  assert.doesNotMatch(rootPin.calls, / npm install/);
+  assert.match(
+    rootPin.calls,
+    /^\. pnpm install --frozen-lockfile --ignore-scripts \(version 10\.4\.1\)$/m,
+  );
+  assert.match(
+    rootPin.calls,
+    /^apps\/web pnpm install --frozen-lockfile --ignore-scripts \(version 10\.4\.1\)$/m,
+  );
+
+  // The root's pnpm is not the installed one: it is installed with npm and
+  // used, and the root package.json's packageManager is never installed.
+  const rootOther = gatePnpm(
+    { ...passedOver, "package.json": JSON.stringify({ packageManager: "pnpm@8.0.0" }) },
+    { rootPnpm: "9.15.0" },
+  );
+  assert.equal(rootOther.status, 0, rootOther.stdout);
+  assert.match(rootOther.calls, installedPinned);
+  assert.match(rootOther.calls, ranPinned);
+  assert.doesNotMatch(rootOther.calls, /pnpm@8\.0\.0/);
 });
 
 test("the install gate discovers a lockfile by its exact name at any depth, never by a name that only ends in one", () => {
