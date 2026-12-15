@@ -40,7 +40,7 @@ order of this table, and nothing else:
 | `node_source` | `node` is printed | the version file `node` came from, relative to `DIR` |
 | `node_rejected` | the search for Node stopped at a candidate the script does not accept | `true` |
 | `pnpm` | the root `package.json` pins a pnpm release | the release version, `X.Y.Z` with an optional `-prerelease` |
-| `pnpm_sha512` | that pin carries a `+sha512.` hash | the hash's 128 hex digits |
+| `pnpm_sha512` | `packageManager` pins that release with a `+sha512.` hash | the hash's 128 hex digits |
 | `pnpm_rejected` | pnpm is named in a form no install can use, or cannot be read while a lockfile shows the repo uses it | `true` |
 
 A key whose condition does not hold is not printed, so no value is ever
@@ -70,10 +70,20 @@ at the first that specifies Node:
 
 | Candidate | Specifies Node when | Accepted when |
 | --- | --- | --- |
-| `package.json`'s `devEngines.runtime`, an object or an array of objects | an entry's `name` is `node` | exactly one entry is named `node`, and its `version` is a version |
-| `.nvmrc`, then `.node-version` | the file exists | the file holds one non-blank line that is a version, with nothing else but surrounding whitespace |
+| `package.json`'s `devEngines.runtime`, an object or an array of objects | an entry whose `name` is `node` has a `version` | exactly one entry is named `node`, and its `version` is a version |
+| `.nvmrc`, then `.node-version` | the file exists | once any `#` comment is removed from each line, the file holds one non-blank line that is a version, with nothing else but surrounding whitespace |
 | the mise config files, in the order mise reads them: `.mise.toml`, `mise.toml`, `mise/config.toml`, `.mise/config.toml`, `.config/mise.toml`, `.config/mise/mise.toml`, `.config/mise/config.toml` | the file does not parse as TOML, or its `[tools]` table has a `node` key | the file parses as TOML and `[tools] node` is a version, or a table whose `version` is one |
 | `.tool-versions` | a line, after any `#` comment is removed, has `node` or `nodejs` as its first word | exactly one line names `node` or `nodejs`, and it holds that word and one version |
+
+A `devEngines.runtime` whose `node` entries carry no `version` pins
+nothing, so the search goes on to `.nvmrc`.
+
+A comment runs from a `#` to the end of its line, so `.nvmrc` holding
+`22 # LTS` prints `node=22`.
+
+A UTF-8 byte-order mark at the start of a candidate file or of
+`package.json` is ignored: the file yields what it would without the
+mark.
 
 These are not candidates:
 
@@ -109,7 +119,8 @@ A version is one of:
   codename is rejected until the script's table gains it.
 
 Anything else is rejected: a range such as `>=22` or `^22`, `lts/*`,
-`lts`, `latest`, `node`, an empty file, more than one version. A range,
+`lts`, `latest`, `node`, an empty file, a file holding only comments,
+more than one version. A range,
 an alias or a list of versions is not a pin, because different
 consumers would resolve it to different versions.
 
@@ -163,8 +174,35 @@ the candidates.
 
 ## pnpm
 
-pnpm is read from the root `package.json`'s `packageManager` and
-nowhere else:
+pnpm is read from the root `package.json` and nowhere else, from
+`devEngines.packageManager` first and `packageManager` second.
+
+### `devEngines.packageManager`
+
+The field is an object or an array of objects, and its pnpm entries are
+those whose `name` is `pnpm`. It decides the pnpm result in these
+cases, and `packageManager` is then not read for the version:
+
+- **One pnpm entry whose `version` is a pnpm release version** prints
+  `pnpm=<version>`.
+- **One pnpm entry with any other `version`**, such as the range `>=10`
+  or `^10.0.0`, prints `pnpm_rejected=true` and no `pnpm`, with a
+  warning quoting the version. A range is not a pin.
+- **More than one pnpm entry** is rejected the same way, whatever
+  versions the entries carry, with a warning quoting them.
+
+A pin taken from this field prints `pnpm_sha512` only when
+`packageManager` pins the same version with a suffix of `sha512.`
+followed by 128 hex digits. A `packageManager` that names another
+version, or is in a form the script would otherwise reject, changes
+nothing here and gets no warning.
+
+With no pnpm entry, or one pnpm entry that has no `version`, the field
+decides nothing and the script reads `packageManager`.
+
+### `packageManager`
+
+When `devEngines.packageManager` does not decide the result:
 
 - **Pinned.** `pnpm@<version>` or `pnpm@<version>+<suffix>`, where
   `<version>` is a pnpm release version, prints `pnpm=<version>`. A
@@ -175,21 +213,34 @@ nowhere else:
   a release version, such as `pnpm@`, `pnpm@9`, `pnpm@latest` or
   `pnpm@file:../x`, prints `pnpm_rejected=true` and no `pnpm`, with a
   warning quoting the field.
-- **Rejected for an unreadable `package.json`.** A skipped root
-  `package.json` prints `pnpm_rejected=true` when a `pnpm-lock.yaml`
-  exists anywhere under `DIR` outside `node_modules/` and `.git/`: the
-  lockfile shows the repo uses pnpm, and the pin cannot be read. An
-  entry named `pnpm-lock.yaml` that is not a directory counts, a symlink
-  included, whatever it points at, since the script never follows it.
-- **Not pinned.** Otherwise the script prints no pnpm line and writes
-  no warning for the missing pin. That covers a missing
-  `packageManager` and one naming another package manager, whether or
-  not a `pnpm-lock.yaml` exists, and a skipped root `package.json` with
-  no `pnpm-lock.yaml` to count, which still gets its skip warning.
+
+### An unreadable `package.json`
+
+A skipped root `package.json` prints `pnpm_rejected=true` when a
+`pnpm-lock.yaml` exists anywhere under `DIR` outside `node_modules/`
+and `.git/`: the lockfile shows the repo uses pnpm, and no pin was
+read. Its warning gives the reason the file was skipped and the
+lockfile's path:
+
+```text
+toolchain-versions: warning: package.json is not a JSON object, so no pnpm pin was read, and `pnpm-lock.yaml` exists; pnpm rejected
+```
+
+An entry named `pnpm-lock.yaml` that is not a directory counts, a
+symlink included, whatever it points at, since the script never follows
+it.
+
+### No pnpm pinned
+
+In every other case the script prints no pnpm line and writes no
+warning for the missing pin. That covers a `package.json` in which
+neither field names pnpm, whether or not a `pnpm-lock.yaml` exists, and
+a skipped root `package.json` with no `pnpm-lock.yaml` to count, which
+still gets its skip warning.
 
 A caller that reads no `pnpm` installs no pnpm, so a repo with a
 `pnpm-lock.yaml` and no pin gets none. The fix is in the repo: pin the
-version in `packageManager`.
+version in `devEngines.packageManager` or `packageManager`.
 
 ### `pnpm_sha512` is reported, not checked
 
