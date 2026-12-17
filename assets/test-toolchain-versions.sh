@@ -13,8 +13,8 @@
 #     prefix for the GITHUB_ACTIONS value the case runs under, and, where
 #     the case gives one, that stderr names the expected text.
 #
-# The usage-error cases share one fixture and assert instead exit 2, no
-# stdout and an error line on stderr.
+# The usage-error cases assert instead exit 2, no stdout and an error line
+# on stderr.
 #
 # Exit codes:
 #   0 -- all cases pass
@@ -42,16 +42,12 @@ fail=0
 # The GITHUB_ACTIONS value each case runs under.
 GH=false
 
-# A sha512 hash in the form a packageManager pin carries: 128 hex digits.
-H16=0123456789abcdef
-HASH="$H16$H16$H16$H16$H16$H16$H16$H16"
-
 # Reads the file named by $1 with `.` and prints back, in output order, a
 # key=value line for each output variable it set.
 SOURCE_CHECK="$TMP/source-check.sh"
 cat > "$SOURCE_CHECK" <<'SH'
 . "$1"
-for k in node node_source node_rejected pnpm pnpm_sha512 pnpm_rejected; do
+for k in node node_source node_rejected pnpm pnpm_rejected; do
   eval "set_=\${$k+x} val_=\${$k-}"
   if [ -n "$set_" ]; then printf "%s=%s\n" "$k" "$val_"; fi
 done
@@ -92,7 +88,8 @@ report_fail() {
 # script on the fixture and asserts exit 0, stdout exactly the given lines,
 # that `.` of that stdout sets exactly those variables, and <warnings>
 # warning lines on stderr, each with the warning prefix GH selects, naming
-# <stderr-needle> when it is not empty.
+# <stderr-needle> when it is not empty, or not naming the rest of it when
+# it starts with `!`.
 expect() {
   local name="$1" warnings="$2" needle="$3"
   shift 3
@@ -137,10 +134,21 @@ expect() {
         ;;
     esac
   done < "$TMP/err"
-  if [ -n "$needle" ] && ! grep -q -F -- "$needle" "$TMP/err"; then
-    report_fail "$name" "stderr does not name '$needle'"
-    return
-  fi
+  case "$needle" in
+    '') ;;
+    '!'*)
+      if grep -q -F -- "${needle#!}" "$TMP/err"; then
+        report_fail "$name" "stderr names '${needle#!}'"
+        return
+      fi
+      ;;
+    *)
+      if ! grep -q -F -- "$needle" "$TMP/err"; then
+        report_fail "$name" "stderr does not name '$needle'"
+        return
+      fi
+      ;;
+  esac
   pass=$((pass + 1))
   echo "PASS [$name]"
 }
@@ -169,36 +177,6 @@ expect_usage() {
   fi
 }
 
-# unreadable <path> -- makes <path> under the fixture unreadable, and
-# reports whether it is: a root user reads it anyway, and then the case is
-# skipped.
-unreadable() {
-  chmod 000 "$F/$1"
-  if [ -r "$F/$1" ]; then
-    echo "SKIP [$F/$1 stays readable to this user]"
-    return 1
-  fi
-  return 0
-}
-
-# search_only <path> -- leaves the directory <path> under the fixture, or
-# the fixture itself when <path> is `.`, searchable but not listable, and
-# reports whether it is: a root user lists it anyway, and then the case is
-# skipped. It is skipped too when the script's python3 has neither O_PATH
-# nor O_SEARCH, since the script then cannot open such a directory.
-search_only() {
-  if ! python3 -I -c 'import os, sys; sys.exit(0 if getattr(os, "O_PATH", 0) or getattr(os, "O_SEARCH", 0) else 1)'; then
-    echo "SKIP [$F/$1: python3 has neither O_PATH nor O_SEARCH]"
-    return 1
-  fi
-  chmod 111 "$F/$1"
-  if [ -r "$F/$1" ]; then
-    echo "SKIP [$F/$1 stays listable to this user]"
-    return 1
-  fi
-  return 0
-}
-
 # =====================================================================
 # each Node candidate kind accepted
 # =====================================================================
@@ -210,65 +188,44 @@ fixture devengines-array
 put package.json '{"devEngines": {"runtime": [{"name": "bun", "version": "1"}, {"name": "node", "version": "v20"}]}}'
 expect "devEngines.runtime array" 0 "" node=20 node_source=package.json
 
-fixture nvmrc
-put .nvmrc 'v22.11.0'
-expect ".nvmrc" 0 "" node=22.11.0 node_source=.nvmrc
+fixture mise-toml
+mise_node mise.toml 22.1
+expect "mise.toml" 0 "" node=22.1 node_source=mise.toml
 
-fixture node-version
-put .node-version '' '  22.4 ' ''
-expect ".node-version with surrounding whitespace" 0 "" node=22.4 node_source=.node-version
+fixture dot-mise-toml
+mise_node .mise.toml v22.2.0
+expect ".mise.toml" 0 "" node=22.2.0 node_source=.mise.toml
 
-i=0
-for m in .mise.toml mise.toml mise/config.toml .mise/config.toml .config/mise.toml .config/mise/mise.toml .config/mise/config.toml; do
-  i=$((i + 1))
-  fixture "mise-$i"
-  mise_node "$m" "22.$i"
-  expect "$m" 0 "" "node=22.$i" "node_source=$m"
-done
+fixture mise-keys
+put mise.toml '[tools]' 'ruby = "3.3"' "'nodejs' = '22' # pinned"
+expect "mise [tools] quoted nodejs key, single-quoted value and a comment" 0 "" node=22 node_source=mise.toml
 
-fixture mise-table
-put mise.toml '[tools]' 'node = { version = "v24.1.0", postinstall = "x" }'
-expect "mise [tools] node table" 0 "" node=24.1.0 node_source=mise.toml
+fixture mise-core-node
+put mise.toml '[tools]' '"core:node" = "24.1.0"'
+expect "mise [tools] core:node key" 0 "" node=24.1.0 node_source=mise.toml
 
 fixture tool-versions-nodejs
-put .tool-versions 'python 3.12.1' 'nodejs 22.3.0 # pinned'
+put .tool-versions 'ruby 3.3.0' 'nodejs 22.3.0 # pinned'
 expect ".tool-versions nodejs line with comment" 0 "" node=22.3.0 node_source=.tool-versions
 
 fixture tool-versions-node
 put .tool-versions '# node 18' 'node 22'
 expect ".tool-versions node line" 0 "" node=22 node_source=.tool-versions
 
-fixture nvmrc-comment
-put .nvmrc '# pinned for CI' '22 # LTS'
-expect ".nvmrc with # comments" 0 "" node=22 node_source=.nvmrc
+fixture symlinked-candidate
+put real.toml '[tools]' 'node = "22"'
+ln -s real.toml "$F/mise.toml"
+expect "a candidate reached through a symlink is read" 0 "" node=22 node_source=mise.toml
 
-fixture node-version-comment
-put .node-version 'v20.1 # build'
-expect ".node-version with a # comment" 0 "" node=20.1 node_source=.node-version
+fixture mise-other-table
+put mise.toml '[env]' 'node = "20"' '[tools]' 'ruby = "3.3"'
+put .tool-versions 'node 22'
+expect "a node key under another mise table is not read" 0 "" node=22 node_source=.tool-versions
 
-# A UTF-8 byte-order mark opening the file is not part of its content.
-BOM=$(printf '\357\273\277')
-
-fixture tool-versions-bom
-put .tool-versions "${BOM}node 22"
-expect ".tool-versions starting with a byte-order mark" 0 "" node=22 node_source=.tool-versions
-
-fixture mise-bom
-put mise.toml "${BOM}[tools]" 'node = "22"'
-expect "mise.toml starting with a byte-order mark" 0 "" node=22 node_source=mise.toml
-
-fixture nvmrc-bom
-put .nvmrc "${BOM}22"
-expect ".nvmrc starting with a byte-order mark" 0 "" node=22 node_source=.nvmrc
-
-fixture package-bom
-put package.json "${BOM}{\"devEngines\": {\"runtime\": {\"name\": \"node\", \"version\": \"22\"}}}"
-expect "package.json starting with a byte-order mark" 0 "" node=22 node_source=package.json
-
-fixture devengines-no-version-nvmrc
+fixture devengines-no-version-mise
 put package.json '{"devEngines": {"runtime": {"name": "node"}}}'
-put .nvmrc '20'
-expect "devEngines.runtime node entry with no version, beside .nvmrc" 0 "" node=20 node_source=.nvmrc
+mise_node mise.toml 20
+expect "devEngines.runtime node entry with no version, beside mise.toml" 0 "" node=20 node_source=mise.toml
 
 fixture devengines-no-version-alone
 put package.json '{"devEngines": {"runtime": [{"name": "node"}]}}'
@@ -277,109 +234,79 @@ expect "devEngines.runtime node entry with no version, no other candidate" 0 ""
 # =====================================================================
 # precedence between every adjacent pair of candidates
 # =====================================================================
-fixture precedence-devengines-nvmrc
+fixture precedence-devengines-mise
 put package.json '{"devEngines": {"runtime": {"name": "node", "version": "22.1.0"}}}'
-put .nvmrc '20'
-expect "devEngines.runtime before .nvmrc" 0 "" node=22.1.0 node_source=package.json
+mise_node mise.toml 20
+expect "devEngines.runtime before mise.toml" 0 "" node=22.1.0 node_source=package.json
 
-fixture precedence-nvmrc-node-version
-put .nvmrc '22'
-put .node-version '20'
-expect ".nvmrc before .node-version" 0 "" node=22 node_source=.nvmrc
-
-fixture precedence-node-version-mise
-put .node-version '22'
+fixture precedence-mise-dot-mise
+mise_node mise.toml 22
 mise_node .mise.toml 20
-expect ".node-version before .mise.toml" 0 "" node=22 node_source=.node-version
+expect "mise.toml before .mise.toml" 0 "" node=22 node_source=mise.toml
 
-set -- .mise.toml mise.toml mise/config.toml .mise/config.toml .config/mise.toml .config/mise/mise.toml .config/mise/config.toml
-i=0
-while [ "$#" -gt 1 ]; do
-  i=$((i + 1))
-  fixture "precedence-mise-$i"
-  mise_node "$1" 22
-  mise_node "$2" 20
-  expect "$1 before $2" 0 "" node=22 "node_source=$1"
-  shift
-done
-
-fixture precedence-mise-tool-versions
-mise_node .config/mise/config.toml 22
+fixture precedence-dot-mise-tool-versions
+mise_node .mise.toml 22
 put .tool-versions 'node 20'
-expect ".config/mise/config.toml before .tool-versions" 0 "" node=22 node_source=.config/mise/config.toml
+expect ".mise.toml before .tool-versions" 0 "" node=22 node_source=.mise.toml
 
 fixture precedence-mise-without-node
-put mise.toml '[tools]' 'python = "3.12"'
+put mise.toml '[tools]' 'ruby = "3.3"'
 put .tool-versions 'node 20'
-expect "a mise file naming no node does not stop the search" 0 "" node=20 node_source=.tool-versions
+expect "a mise file naming no Node does not stop the search" 0 "" node=20 node_source=.tool-versions
 
 # =====================================================================
-# rejected forms
+# rejected forms; no later candidate is read
 # =====================================================================
-fixture reject-range-nvmrc
-put .nvmrc '>=22'
-put .node-version '22'
-expect "range >=22 in .nvmrc, later candidate not read" 1 ".nvmrc" node_rejected=true
+fixture reject-range-mise
+mise_node mise.toml '>=22'
+put .tool-versions 'node 22'
+expect "range >=22 in mise.toml, later candidate not read" 1 "mise.toml" node_rejected=true
 
 fixture reject-caret-devengines
 put package.json '{"devEngines": {"runtime": {"name": "node", "version": "^22"}}}'
-put .nvmrc '22'
-expect "range ^22 in devEngines.runtime" 1 "devEngines.runtime" node_rejected=true
+mise_node mise.toml 22
+expect "range ^22 in devEngines.runtime" 1 "package.json" node_rejected=true
 
 fixture reject-lts-star
-put .nvmrc 'lts/*'
-expect "lts/* in .nvmrc" 1 "lts/*" node_rejected=true
+put .tool-versions 'node lts/*'
+expect "lts/* in .tool-versions" 1 ".tool-versions" node_rejected=true
+
+fixture reject-lts-codename
+put package.json '{"devEngines": {"runtime": {"name": "node", "version": "lts/iron"}}}'
+expect "lts/iron in devEngines.runtime" 1 "package.json" node_rejected=true
 
 fixture reject-lts-mise
-mise_node mise.toml lts
-expect "lts in mise.toml" 1 "mise.toml" node_rejected=true
+mise_node .mise.toml lts
+expect "lts in .mise.toml" 1 ".mise.toml" node_rejected=true
 
 fixture reject-latest
-put .node-version 'latest'
-expect "latest in .node-version" 1 ".node-version" node_rejected=true
+mise_node mise.toml latest
+expect "latest in mise.toml" 1 "mise.toml" node_rejected=true
 
 fixture reject-node-alias
-put .nvmrc 'node'
-expect "node alias in .nvmrc" 1 ".nvmrc" node_rejected=true
-
-fixture reject-unknown-codename
-put .nvmrc 'lts/notacodename'
-expect "unknown lts/ codename" 1 "lts/notacodename" node_rejected=true
+put .tool-versions 'nodejs node'
+expect "node alias in .tool-versions" 1 ".tool-versions" node_rejected=true
 
 fixture reject-two-node-entries
 put package.json '{"devEngines": {"runtime": [{"name": "node", "version": "22"}, {"name": "node", "version": "20"}]}}'
-expect "devEngines.runtime array with two node entries" 1 "devEngines.runtime" node_rejected=true
+expect "devEngines.runtime array with two node entries" 1 "package.json" node_rejected=true
 
-fixture reject-caret-devengines-after-long-entry
-printf -v long '%400s' ''
-long=${long// /x}
-put package.json "{\"devEngines\": {\"runtime\": [{\"name\": \"bun\", \"version\": \"$long\"}, {\"name\": \"node\", \"version\": \"^22\"}]}}"
-expect "range in devEngines.runtime after a long entry" 1 "^22" node_rejected=true
-
-fixture reject-two-node-entries-after-long-entry
-put package.json "{\"devEngines\": {\"runtime\": [{\"name\": \"bun\", \"version\": \"$long\"}, {\"name\": \"node\", \"version\": \"22\"}, {\"name\": \"node\", \"version\": \"20\"}]}}"
-expect "devEngines.runtime with two node entries after a long entry" 1 '"version": "20"' node_rejected=true
-
-fixture reject-two-lines
-put .nvmrc '22' '20'
-expect ".nvmrc with two versions" 1 ".nvmrc" node_rejected=true
-
-fixture reject-mise-not-toml
-put mise.toml '[tools' 'node = "22"'
-put .tool-versions 'node 22'
-expect "mise.toml that is not TOML" 1 "does not parse as TOML" node_rejected=true
-
-fixture reject-mise-list
+fixture reject-mise-array
 put mise.toml '[tools]' 'node = ["22", "20"]'
-expect "mise [tools] node list" 1 "mise.toml" node_rejected=true
+expect "mise [tools] node array" 1 "mise.toml" node_rejected=true
 
-fixture reject-mise-date
-put mise.toml '[tools]' 'node = 2024-01-01'
-expect "mise [tools] node a TOML date" 1 "2024-01-01" node_rejected=true
+fixture reject-mise-inline-table
+put mise.toml '[tools]' 'node = { version = "22" }'
+expect "mise [tools] node inline table" 1 "mise.toml" node_rejected=true
 
-fixture reject-mise-table-datetime
-put mise.toml '[tools]' 'node = { version = 2024-01-01T12:00:00Z }'
-expect "mise [tools] node table whose version is a TOML datetime" 1 "2024-01-01 12:00:00+00:00" node_rejected=true
+fixture reject-mise-tools-node-table
+put mise.toml '[tools.node]' 'version = "22"'
+put .tool-versions 'node 22'
+expect "mise [tools.node] table" 1 "mise.toml" node_rejected=true
+
+fixture reject-mise-unquoted
+put mise.toml '[tools]' 'node = 22'
+expect "mise [tools] node unquoted" 1 "mise.toml" node_rejected=true
 
 fixture reject-tool-versions-list
 put .tool-versions 'nodejs 22.1.0 20.1.0'
@@ -389,65 +316,16 @@ fixture reject-tool-versions-two-lines
 put .tool-versions 'node 22' 'nodejs 20'
 expect ".tool-versions with two node lines" 1 ".tool-versions" node_rejected=true
 
-# =====================================================================
-# rejected file states
-# =====================================================================
-fixture state-symlink-nvmrc
-put target '22'
-ln -s target "$F/.nvmrc"
-put .node-version '22'
-expect ".nvmrc is a symlink" 1 ".nvmrc is a symlink" node_rejected=true
-
-fixture state-symlink-tool-versions
-put target 'node 22'
-ln -s target "$F/.tool-versions"
-expect ".tool-versions is a symlink" 1 ".tool-versions is a symlink" node_rejected=true
-
-fixture state-symlinked-dir
-mise_node real/config.toml 22
-ln -s real "$F/mise"
-expect "mise/config.toml reached through a symlinked directory" 1 "mise/config.toml is reached through a symlinked directory" node_rejected=true
-
-fixture state-symlinked-dir-empty
-mkdir -p "$F/real"
-ln -s real "$F/.config"
-put .tool-versions 'node 22'
-expect "a symlinked directory holding no candidate is passed over" 0 "" node=22 node_source=.tool-versions
-
-fixture state-not-regular-dir
-mkdir -p "$F/.node-version"
-expect ".node-version is a directory" 1 ".node-version is not a regular file" node_rejected=true
-
-fixture state-not-regular-fifo
-mkfifo "$F/.tool-versions"
-expect ".tool-versions is a FIFO" 1 ".tool-versions is not a regular file" node_rejected=true
-
-fixture state-unreadable
-put .nvmrc '22'
-if unreadable .nvmrc; then
-  expect ".nvmrc cannot be read" 1 ".nvmrc cannot be read" node_rejected=true
-fi
-
-fixture state-unreadable-mise
-mise_node .mise.toml 22
-if unreadable .mise.toml; then
-  expect ".mise.toml cannot be read" 1 ".mise.toml cannot be read" node_rejected=true
-fi
+fixture reject-quotes-no-content
+put .tool-versions 'node lts/secret-content'
+expect "a rejection warning quotes nothing the file holds" 1 "!secret-content" node_rejected=true
 
 # =====================================================================
-# accepted versions: below 22, and lts/ codenames
+# accepted version below 22
 # =====================================================================
 fixture below-22
-put .nvmrc '18'
-expect "a version below 22 is printed as pinned" 0 "" node=18 node_source=.nvmrc
-
-fixture codename-nvmrc
-put .nvmrc 'lts/iron'
-expect "lts/iron in .nvmrc" 0 "" node=20 node_source=.nvmrc
-
-fixture codename-devengines
-put package.json '{"devEngines": {"runtime": {"name": "node", "version": "lts/krypton"}}}'
-expect "lts/krypton in devEngines.runtime" 0 "" node=24 node_source=package.json
+put .tool-versions 'node 18'
+expect "a version below 22 is printed as pinned" 0 "" node=18 node_source=.tool-versions
 
 # =====================================================================
 # no candidate
@@ -459,156 +337,59 @@ fixture no-candidate-package
 put package.json '{"name": "x", "engines": {"node": ">=22"}}'
 expect "no candidate, with a package.json" 0 ""
 
-# A directory the user can search but not list still tells that a
-# candidate is absent.
-fixture no-candidate-search-only-dir
-if search_only .; then
-  expect "no candidate, DIR searchable but not listable" 0 ""
-fi
+fixture candidate-directory
+mkdir -p "$F/mise.toml"
+put .tool-versions 'node 22'
+expect "a candidate that is not a file is absent" 0 "" node=22 node_source=.tool-versions
 
-fixture no-candidate-search-only-config
-mkdir -p "$F/.config"
-if search_only .config; then
-  expect "no candidate, .config/ searchable but not listable" 0 ""
-fi
-
-fixture no-candidate-search-only-config-mise
-mkdir -p "$F/.config/mise"
-if search_only .config/mise; then
-  expect "no candidate, .config/mise/ searchable but not listable" 0 ""
-fi
-
-fixture no-candidate-search-only-mise
-mkdir -p "$F/mise"
-if search_only mise; then
-  expect "no candidate, mise/ searchable but not listable" 0 ""
+fixture candidate-unreadable
+mise_node mise.toml 20
+put .tool-versions 'node 22'
+chmod 000 "$F/mise.toml"
+if [ -r "$F/mise.toml" ]; then
+  echo "SKIP [$F/mise.toml stays readable to this user]"
+else
+  expect "a candidate that cannot be read is absent" 0 "" node=22 node_source=.tool-versions
 fi
 
 # =====================================================================
-# directories searchable but not listable: their candidates are read
+# package.json that is not a JSON object; reading continues with mise
 # =====================================================================
-fixture search-only-dir-nvmrc
-put .nvmrc '22'
-if search_only .; then
-  expect ".nvmrc in a DIR searchable but not listable" 0 "" node=22 node_source=.nvmrc
-fi
-
-fixture search-only-config-mise
-mise_node .config/mise/config.toml 22
-if search_only .config; then
-  expect ".config/mise/config.toml under a .config/ searchable but not listable" 0 "" node=22 node_source=.config/mise/config.toml
-fi
-
-fixture search-only-dir-lock
-put package.json 'not json'
-put pnpm-lock.yaml "lockfileVersion: '9.0'"
-if search_only .; then
-  expect "unparseable package.json with pnpm-lock.yaml in a DIR searchable but not listable" 2 "pnpm-lock.yaml" pnpm_rejected=true
-fi
-
-fixture search-only-dir-lock-symlink-to-dir
-put package.json 'not json'
-mkdir -p "$F/lockdir"
-ln -s lockdir "$F/pnpm-lock.yaml"
-if search_only .; then
-  expect "unparseable package.json, pnpm-lock.yaml a symlink to a directory in a DIR searchable but not listable" 2 "pnpm-lock.yaml" pnpm_rejected=true
-fi
-
-# =====================================================================
-# package.json in each skipped state; reading continues with .nvmrc
-# =====================================================================
-fixture package-symlink
-put real.json '{"devEngines": {"runtime": {"name": "node", "version": "20"}}}'
-ln -s real.json "$F/package.json"
-put .nvmrc '22'
-expect "package.json is a symlink" 1 "package.json is a symlink" node=22 node_source=.nvmrc
-
-fixture package-not-regular
-mkdir -p "$F/package.json"
-put .nvmrc '22'
-expect "package.json is a directory" 1 "package.json is not a regular file" node=22 node_source=.nvmrc
-
-fixture package-unreadable
-put package.json '{"devEngines": {"runtime": {"name": "node", "version": "20"}}}'
-put .nvmrc '22'
-if unreadable package.json; then
-  expect "package.json cannot be read" 1 "package.json cannot be read" node=22 node_source=.nvmrc
-fi
-
 fixture package-not-json
-put package.json '{"devEngines":'
-put .nvmrc '22'
-expect "package.json is not JSON" 1 "package.json does not parse as JSON" node=22 node_source=.nvmrc
+put package.json '{"packageManager": "pnpm@9.15.0",'
+mise_node mise.toml 22
+expect "package.json is not JSON" 1 "package.json does not parse as a JSON object" node=22 node_source=mise.toml
 
 fixture package-not-object
 put package.json '["pnpm@9.15.0"]'
-put .nvmrc '22'
-expect "package.json is not a JSON object" 1 "package.json is not a JSON object" node=22 node_source=.nvmrc
-
-fixture package-not-json-lock
-put package.json 'not json'
-put pnpm-lock.yaml "lockfileVersion: '9.0'"
-expect "unparseable package.json with pnpm-lock.yaml" 2 "package.json does not parse as JSON, so no pnpm pin was read, and \`pnpm-lock.yaml\` exists" pnpm_rejected=true
-
-fixture package-symlink-lock
-put real.json '{"packageManager": "pnpm@9.15.0"}'
-ln -s real.json "$F/package.json"
-put pnpm-lock.yaml "lockfileVersion: '9.0'"
-expect "package.json a symlink, with pnpm-lock.yaml" 2 "package.json is a symlink, so no pnpm pin was read" pnpm_rejected=true
-
-fixture package-not-json-nested-lock
-put package.json 'not json'
-put packages/app/pnpm-lock.yaml "lockfileVersion: '9.0'"
-expect "unparseable package.json with a nested pnpm-lock.yaml" 2 "packages/app/pnpm-lock.yaml" pnpm_rejected=true
-
-fixture package-not-json-ignored-lock
-put package.json 'not json'
-put node_modules/x/pnpm-lock.yaml "lockfileVersion: '9.0'"
-put .git/pnpm-lock.yaml "lockfileVersion: '9.0'"
-expect "unparseable package.json, pnpm-lock.yaml only under node_modules/ and .git/" 1 "package.json"
-
-fixture package-not-json-symlinked-lock
-mkdir -p "$TMP/outside-lock"
-printf '%s\n' "lockfileVersion: '9.0'" > "$TMP/outside-lock/pnpm-lock.yaml"
-put package.json 'not json'
-ln -s "$TMP/outside-lock" "$F/linked"
-expect "unparseable package.json, pnpm-lock.yaml only through a symlinked directory" 1 "package.json"
-
-fixture package-not-json-lock-symlink-to-dir
-put package.json 'not json'
-mkdir -p "$F/lockdir"
-ln -s lockdir "$F/pnpm-lock.yaml"
-expect "unparseable package.json, pnpm-lock.yaml a symlink to a directory" 2 "pnpm-lock.yaml" pnpm_rejected=true
+mise_node mise.toml 22
+expect "package.json is not a JSON object" 1 "package.json does not parse as a JSON object" node=22 node_source=mise.toml
 
 # =====================================================================
 # pnpm
 # =====================================================================
 fixture pnpm-pinned
 put package.json '{"packageManager": "pnpm@9.15.0"}'
-expect "pnpm pinned without a hash" 0 "" pnpm=9.15.0
+expect "pnpm pinned without a suffix" 0 "" pnpm=9.15.0
 
 fixture pnpm-prerelease
 put package.json '{"packageManager": "pnpm@10.0.0-rc.1"}'
 expect "pnpm pinned to a prerelease" 0 "" pnpm=10.0.0-rc.1
 
-fixture pnpm-sha512
-put package.json "{\"packageManager\": \"pnpm@9.15.0+sha512.$HASH\"}"
-expect "pnpm pinned with a sha512 hash" 0 "" pnpm=9.15.0 "pnpm_sha512=$HASH"
-
-fixture pnpm-other-suffix
-put package.json '{"packageManager": "pnpm@9.15.0+sha256.abc"}'
-expect "pnpm pinned with another suffix" 1 "pnpm@9.15.0+sha256.abc" pnpm=9.15.0
+fixture pnpm-suffix
+put package.json '{"packageManager": "pnpm@9.15.0+sha512.0123abcd"}'
+expect "pnpm pinned with a suffix" 0 "" pnpm=9.15.0
 
 fixture node-and-pnpm
-put package.json "{\"devEngines\": {\"runtime\": {\"name\": \"node\", \"version\": \"22.11.0\"}}, \"packageManager\": \"pnpm@9.15.0+sha512.$HASH\"}"
-expect "Node and pnpm together, in output order" 0 "" node=22.11.0 node_source=package.json pnpm=9.15.0 "pnpm_sha512=$HASH"
+put package.json '{"devEngines": {"runtime": {"name": "node", "version": "22.11.0"}}, "packageManager": "pnpm@9.15.0"}'
+expect "Node and pnpm together, in output order" 0 "" node=22.11.0 node_source=package.json pnpm=9.15.0
 
 i=0
 for pin in 'pnpm@' 'pnpm@9' 'pnpm@latest' 'pnpm@file:../x' 'pnpm@9.15.0;touch x'; do
   i=$((i + 1))
   fixture "pnpm-rejected-$i"
   put package.json "{\"packageManager\": \"$pin\"}"
-  expect "pnpm rejected: $pin" 1 "$pin" pnpm_rejected=true
+  expect "pnpm rejected: $pin" 1 "package.json packageManager" pnpm_rejected=true
 done
 
 fixture pnpm-devengines
@@ -620,34 +401,16 @@ put package.json '{"devEngines": {"packageManager": [{"name": "npm", "version": 
 expect "pnpm pinned in a devEngines.packageManager array" 0 "" pnpm=10.1.0
 
 fixture pnpm-devengines-beside-other
-put package.json "{\"devEngines\": {\"packageManager\": {\"name\": \"pnpm\", \"version\": \"10.1.0\"}}, \"packageManager\": \"pnpm@9.15.0+sha512.$HASH\"}"
-expect "devEngines.packageManager before a different packageManager, no hash" 0 "" pnpm=10.1.0
-
-fixture pnpm-devengines-beside-rejected
-put package.json '{"devEngines": {"packageManager": {"name": "pnpm", "version": "10.1.0"}}, "packageManager": "pnpm@latest"}'
-expect "devEngines.packageManager decides over a packageManager no install uses" 0 "" pnpm=10.1.0
-
-fixture pnpm-devengines-same-hash
-put package.json "{\"devEngines\": {\"packageManager\": {\"name\": \"pnpm\", \"version\": \"10.1.0\"}}, \"packageManager\": \"pnpm@10.1.0+sha512.$HASH\"}"
-expect "devEngines.packageManager pin takes the hash of the same packageManager pin" 0 "" pnpm=10.1.0 "pnpm_sha512=$HASH"
+put package.json '{"devEngines": {"packageManager": {"name": "pnpm", "version": "10.1.0"}}, "packageManager": "pnpm@9.15.0"}'
+expect "devEngines.packageManager before a different packageManager" 0 "" pnpm=10.1.0
 
 fixture pnpm-devengines-range
 put package.json '{"devEngines": {"packageManager": {"name": "pnpm", "version": ">=10"}}, "packageManager": "pnpm@10.1.0"}'
-expect "range in devEngines.packageManager" 1 ">=10" pnpm_rejected=true
-
-fixture pnpm-devengines-range-after-long-entry
-printf -v long '%400s' ''
-long=${long// /x}
-put package.json "{\"devEngines\": {\"packageManager\": [{\"name\": \"npm\", \"version\": \"$long\"}, {\"name\": \"pnpm\", \"version\": \"^10.0.0\"}]}}"
-expect "range in devEngines.packageManager after a long entry" 1 "^10.0.0" pnpm_rejected=true
+expect "range in devEngines.packageManager" 1 "devEngines.packageManager" pnpm_rejected=true
 
 fixture pnpm-devengines-two-entries
 put package.json '{"devEngines": {"packageManager": [{"name": "pnpm", "version": "10.1.0"}, {"name": "pnpm", "version": "9.15.0"}]}}'
 expect "devEngines.packageManager with two pnpm entries" 1 "devEngines.packageManager" pnpm_rejected=true
-
-fixture pnpm-devengines-two-entries-after-long-entry
-put package.json "{\"devEngines\": {\"packageManager\": [{\"name\": \"npm\", \"version\": \"$long\"}, {\"name\": \"pnpm\", \"version\": \"10.1.0\"}, {\"name\": \"pnpm\", \"version\": \"9.15.0\"}]}}"
-expect "devEngines.packageManager with two pnpm entries after a long entry" 1 '"version": "9.15.0"' pnpm_rejected=true
 
 fixture pnpm-devengines-no-version
 put package.json '{"devEngines": {"packageManager": {"name": "pnpm"}}, "packageManager": "pnpm@9.15.0"}'
@@ -655,30 +418,25 @@ expect "devEngines.packageManager pnpm entry with no version leaves packageManag
 
 fixture both-rejected
 put package.json '{"packageManager": "pnpm@latest"}'
-put .nvmrc 'lts/*'
+mise_node mise.toml 'lts/*'
 expect "Node and pnpm both rejected" 2 "" node_rejected=true pnpm_rejected=true
 
-fixture pnpm-unpinned-lock
-put package.json '{"packageManager": "npm@10.9.0"}'
-put pnpm-lock.yaml "lockfileVersion: '9.0'"
-expect "no pnpm pin, with pnpm-lock.yaml" 0 ""
-
 fixture pnpm-unpinned
-put package.json '{"name": "x"}'
-expect "no pnpm pin, without pnpm-lock.yaml" 0 ""
+put package.json '{"packageManager": "npm@10.9.0"}'
+expect "no pnpm pin" 0 ""
 
 # =====================================================================
 # warning prefixes
 # =====================================================================
 fixture warning-local
-put .nvmrc '>=22'
+mise_node mise.toml '>=22'
 GH=false
-expect "warning prefix outside GitHub Actions" 1 "toolchain-versions: warning: .nvmrc" node_rejected=true
+expect "warning prefix outside GitHub Actions" 1 "toolchain-versions: warning: mise.toml" node_rejected=true
 
 fixture warning-github
-put .nvmrc '>=22'
+mise_node mise.toml '>=22'
 GH=true
-expect "::warning:: prefix under GitHub Actions" 1 "::warning::.nvmrc" node_rejected=true
+expect "::warning:: prefix under GitHub Actions" 1 "::warning::mise.toml" node_rejected=true
 GH=false
 
 # =====================================================================
@@ -690,18 +448,14 @@ expect_usage "two arguments" "" "$F" "$F"
 expect_usage "a file, not a directory" "" "$F/a-file"
 expect_usage "a missing path" "" "$F/missing"
 expect_usage "an empty path" "" ""
-mkdir -p "$TMP/no-python"
-expect_usage "no python3 on PATH" "$TMP/no-python" "$F"
-mkdir -p "$TMP/old-python"
-printf '%s\n' '#!/bin/sh' 'exit 1' > "$TMP/old-python/python3"
-chmod +x "$TMP/old-python/python3"
-expect_usage "python3 older than 3.11" "$TMP/old-python" "$F"
+mkdir -p "$TMP/no-jq"
+expect_usage "no jq on PATH" "$TMP/no-jq" "$F"
 
 # DIR defaults to `.`.
 fixture default-dir
-put .nvmrc '22'
+put .tool-versions 'node 22'
 out=$(cd "$F" && GITHUB_ACTIONS=false "$BASH_BIN" "$TV" 2>&1)
-if [ "$out" = "$(printf '%s\n' node=22 node_source=.nvmrc)" ]; then
+if [ "$out" = "$(printf '%s\n' node=22 node_source=.tool-versions)" ]; then
   pass=$((pass + 1))
   echo "PASS [no argument reads .]"
 else
