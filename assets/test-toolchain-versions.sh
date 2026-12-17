@@ -13,8 +13,9 @@
 #     prefix for the GITHUB_ACTIONS value the case runs under, and, where
 #     the case gives one, that stderr names the expected text.
 #
-# The usage-error cases assert instead exit 2, no stdout and an error line
-# on stderr.
+# The usage-error cases assert instead exit 2, no stdout, that reading that
+# stdout with `.` sets none of the output variables, and an error line on
+# stderr.
 #
 # Exit codes:
 #   0 -- all cases pass
@@ -84,6 +85,20 @@ report_fail() {
   echo "------------------"
 }
 
+# sourced_as_expected <name> -- asserts that reading $TMP/out with `.` sets
+# exactly the variables $TMP/expected names, to the values it names.
+sourced_as_expected() {
+  env -i /bin/sh "$SOURCE_CHECK" "$TMP/out" > "$TMP/sourced" 2>&1
+  if ! cmp -s "$TMP/expected" "$TMP/sourced"; then
+    report_fail "$1" "sourcing stdout with . set: $(tr '\n' ' ' < "$TMP/sourced")"
+    return 1
+  fi
+}
+
+# The case `expect` runs reads the fixture as `.`, with no argument, when
+# NO_ARG is not empty.
+NO_ARG=
+
 # expect <name> <warnings> <stderr-needle> [<key=value>...] -- runs the
 # script on the fixture and asserts exit 0, stdout exactly the given lines,
 # that `.` of that stdout sets exactly those variables, and <warnings>
@@ -98,7 +113,11 @@ expect() {
   else
     : > "$TMP/expected"
   fi
-  GITHUB_ACTIONS="$GH" "$BASH_BIN" "$TV" "$F" > "$TMP/out" 2> "$TMP/err"
+  if [ -n "$NO_ARG" ]; then
+    (cd "$F" && GITHUB_ACTIONS="$GH" "$BASH_BIN" "$TV") > "$TMP/out" 2> "$TMP/err"
+  else
+    GITHUB_ACTIONS="$GH" "$BASH_BIN" "$TV" "$F" > "$TMP/out" 2> "$TMP/err"
+  fi
   local status=$?
   if [ "$status" -ne 0 ]; then
     report_fail "$name" "expected exit 0, got $status"
@@ -108,11 +127,7 @@ expect() {
     report_fail "$name" "stdout differs; expected: $(tr '\n' ' ' < "$TMP/expected")"
     return
   fi
-  env -i /bin/sh "$SOURCE_CHECK" "$TMP/out" > "$TMP/sourced" 2>&1
-  if ! cmp -s "$TMP/expected" "$TMP/sourced"; then
-    report_fail "$name" "sourcing stdout with . set: $(tr '\n' ' ' < "$TMP/sourced")"
-    return
-  fi
+  sourced_as_expected "$name" || return
   local lines prefix
   lines=$(wc -l < "$TMP/err" | tr -d ' ')
   if [ "$lines" != "$warnings" ]; then
@@ -155,10 +170,12 @@ expect() {
 
 # expect_usage <name> <PATH> <arg>... -- runs the script with <arg>... under
 # <PATH>, or the caller's PATH when it is empty, and asserts exit 2, no
-# stdout and an error line on stderr.
+# stdout, that `.` of that stdout sets none of the output variables, and an
+# error line on stderr.
 expect_usage() {
   local name="$1" path="$2"
   shift 2
+  : > "$TMP/expected"
   if [ -n "$path" ]; then
     PATH="$path" "$BASH_BIN" "$TV" "$@" > "$TMP/out" 2> "$TMP/err"
   else
@@ -169,6 +186,8 @@ expect_usage() {
     report_fail "$name" "expected exit 2, got $status"
   elif [ -s "$TMP/out" ]; then
     report_fail "$name" "expected no stdout"
+  elif ! sourced_as_expected "$name"; then
+    :
   elif ! grep -q '^toolchain-versions: error: ' "$TMP/err"; then
     report_fail "$name" "expected an error line on stderr"
   else
@@ -291,6 +310,16 @@ fixture reject-two-node-entries
 put package.json '{"devEngines": {"runtime": [{"name": "node", "version": "22"}, {"name": "node", "version": "20"}]}}'
 expect "devEngines.runtime array with two node entries" 1 "package.json" node_rejected=true
 
+fixture reject-two-node-entries-no-version
+put package.json '{"devEngines": {"runtime": [{"name": "node"}, {"name": "node"}]}}'
+mise_node mise.toml 20.1.0
+expect "devEngines.runtime array with two node entries, neither with a version" 1 "package.json" node_rejected=true
+
+fixture reject-home-jq
+put package.json '{"devEngines": {"runtime": {"name": "node", "version": "garbage"}}}'
+put home/.jq 'def test(a): true;'
+HOME="$F/home" expect "a \$HOME/.jq that redefines test changes nothing" 1 "package.json" node_rejected=true
+
 fixture reject-mise-array
 put mise.toml '[tools]' 'node = ["22", "20"]'
 expect "mise [tools] node array" 1 "mise.toml" node_rejected=true
@@ -319,6 +348,24 @@ expect ".tool-versions with two node lines" 1 ".tool-versions" node_rejected=tru
 fixture reject-quotes-no-content
 put .tool-versions 'node lts/secret-content'
 expect "a rejection warning quotes nothing the file holds" 1 "!secret-content" node_rejected=true
+
+# Bytes that are not valid UTF-8, read under a UTF-8 locale.
+UTF8_LOCALE=$(locale -a 2>/dev/null | grep -i -E '\.utf-?8$' | head -n 1)
+if [ -z "$UTF8_LOCALE" ]; then
+  echo "SKIP [no UTF-8 locale for the invalid UTF-8 cases]"
+else
+  fixture invalid-utf8-mise-comment
+  put mise.toml '[tools]' "node = \"22\" # "$'\xff'" secret-content"
+  LC_ALL="$UTF8_LOCALE" expect "invalid UTF-8 in a mise.toml comment" 0 "" node=22 node_source=mise.toml
+
+  fixture invalid-utf8-tool-versions-comment
+  put .tool-versions "node 22 # "$'\xff'" secret-content"
+  LC_ALL="$UTF8_LOCALE" expect "invalid UTF-8 in a .tool-versions comment" 0 "" node=22 node_source=.tool-versions
+
+  fixture invalid-utf8-mise-value
+  put mise.toml '[tools]' "node = \""$'\xff'" secret-content\""
+  LC_ALL="$UTF8_LOCALE" expect "invalid UTF-8 in a mise.toml value quotes nothing" 1 "!secret-content" node_rejected=true
+fi
 
 # =====================================================================
 # accepted version below 22
@@ -454,14 +501,9 @@ expect_usage "no jq on PATH" "$TMP/no-jq" "$F"
 # DIR defaults to `.`.
 fixture default-dir
 put .tool-versions 'node 22'
-out=$(cd "$F" && GITHUB_ACTIONS=false "$BASH_BIN" "$TV" 2>&1)
-if [ "$out" = "$(printf '%s\n' node=22 node_source=.tool-versions)" ]; then
-  pass=$((pass + 1))
-  echo "PASS [no argument reads .]"
-else
-  fail=$((fail + 1))
-  echo "FAIL [no argument reads .] got: $out"
-fi
+NO_ARG=1
+expect "no argument reads ." 0 "" node=22 node_source=.tool-versions
+NO_ARG=
 
 # =====================================================================
 echo

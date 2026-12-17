@@ -80,8 +80,11 @@ readable() {
 # not one JSON object. Otherwise prints two lines: the Node result of
 # devEngines.runtime, then the pnpm result. Each is `none`, `ok <version>`
 # or `rejected`, the pnpm one followed by the field it rejected.
+#
+# jq loads $HOME/.jq as definitions that can redefine builtins such as
+# test, so HOME names a path under which no file can exist.
 package_results() {
-  jq -r -s --arg node_ere "$NODE_ERE" --arg pnpm_ere "$PNPM_ERE" '
+  HOME=/dev/null jq -r -s --arg node_ere "$NODE_ERE" --arg pnpm_ere "$PNPM_ERE" '
     def entries($field; $name):
       (.devEngines | if type == "object" then .[$field] else null end)
       | if type == "array" then .[] else . end
@@ -90,7 +93,7 @@ package_results() {
     if length == 1 and (.[0] | type) == "object" then
       .[0]
       | ([entries("runtime"; "node")] as $nodes
-         | if all($nodes[]; has("version") | not) then "none"
+         | if ($nodes | length) <= 1 and all($nodes[]; has("version") | not) then "none"
            elif ($nodes | length) == 1 and ($nodes[0].version | is($node_ere)) then
              "ok \($nodes[0].version | ltrimstr("v"))"
            else "rejected" end),
@@ -112,8 +115,12 @@ package_results() {
 # when its [tools] table has no node, nodejs or core:node key and it has no
 # [tools.node] table, `ok <version>` when exactly one such key holds one
 # quoted version, and `rejected` otherwise.
+#
+# Both awk readers run in the C locale, so bytes that are not valid in the
+# caller's locale cannot abort them, and send their stderr nowhere, since
+# an awk error quotes the record it failed on.
 mise_result() {
-  awk -v q="'" -v ere="$NODE_ERE" '
+  LC_ALL=C awk -v q="'" -v ere="$NODE_ERE" '
     BEGIN {
       names = "(node|nodejs|core:node)"
       key = "^[ \t]*(" names "|\"" names "\"|" q names q ")[ \t]*="
@@ -142,14 +149,14 @@ mise_result() {
       else if (keys > 1 || bad) print "rejected"
       else print "ok " found
     }
-  ' < "$dir/$1"
+  ' < "$dir/$1" 2>/dev/null
 }
 
 # tool_versions_result -- reads DIR/.tool-versions and prints `none` when
 # no line names node or nodejs, `ok <version>` when exactly one does and
 # holds one version, and `rejected` otherwise.
 tool_versions_result() {
-  awk -v ere="$NODE_ERE" '
+  LC_ALL=C awk -v ere="$NODE_ERE" '
     { sub(/\r$/, ""); sub(/#.*/, "") }
     $1 == "node" || $1 == "nodejs" {
       lines++
@@ -160,7 +167,7 @@ tool_versions_result() {
       else if (lines > 1 || bad) print "rejected"
       else print "ok " found
     }
-  ' < "$dir/.tool-versions"
+  ' < "$dir/.tool-versions" 2>/dev/null
 }
 
 node=
