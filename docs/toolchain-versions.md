@@ -139,16 +139,21 @@ Reading lines rather than TOML leaves these accepted limits:
 - **A Node key under an unrelated table rejects the file**, though mise
   itself ignores it there.
 - **A key name spelled with an escape sequence is not recognised.**
-  `"node" = "22"` is passed over as naming no Node.
+  `"node" = "22"`, which TOML reads as the key `node`, is passed
+  over as naming no Node.
 - **A multi-line value is not parsed.** Each of its lines is read on
   its own, so a line of a multi-line string that reads as
   `node = …` counts as a Node key and rejects the file.
 - **A quoted string value is never read as a key**, whatever `=` or
   Node name it holds, on the line that opens it.
 - **No UTF-8 byte-order mark is stripped**, here or in
-  `.tool-versions`. A mark hides a Node mention on the first line, in
-  either file. In a mise file whose first line is `[tools]`, it hides
-  that header, so an otherwise accepted Node key under it is rejected.
+  `.tool-versions`. In `.tool-versions` a mark hides a Node line that
+  is the file's first line. In a mise file it hides a table header on
+  the first line: a header naming Node there, such as `[tools.node]`,
+  is passed over, and a `[tools]` there is not seen, so an otherwise
+  accepted Node key under it is rejected. A Node key on a mise file's
+  first line still counts as a mention behind a mark, and rejects the
+  file as it does without one.
 
 Each limit either errs toward a loud rejection or is accepted as rare.
 
