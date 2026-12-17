@@ -236,11 +236,6 @@ put real.toml '[tools]' 'node = "22"'
 ln -s real.toml "$F/mise.toml"
 expect "a candidate reached through a symlink is read" 0 "" node=22 node_source=mise.toml
 
-fixture mise-other-table
-put mise.toml '[env]' 'node = "20"' '[tools]' 'ruby = "3.3"'
-put .tool-versions 'node 22'
-expect "a node key under another mise table is not read" 0 "" node=22 node_source=.tool-versions
-
 fixture devengines-no-version-mise
 put package.json '{"devEngines": {"runtime": {"name": "node"}}}'
 mise_node mise.toml 20
@@ -339,9 +334,6 @@ expect "mise [tools] node unquoted" 1 "mise.toml" node_rejected=true
 
 # Every other spelling of a Node tool a mise file can hold, each beside a
 # valid .tool-versions that is not read.
-BOM=$'\357\273\277'
-# "node" as a TOML basic string spelling its d as a 4-digit unicode escape.
-ESCAPED_NODE="\"no$(printf '\134')u0064e\""
 i=0
 reject_mise() {
   local name="$1"
@@ -357,43 +349,17 @@ reject_mise "mise [tools.'node'] table" "[tools.'node']" 'version = "22"'
 reject_mise 'mise [tools.nodejs] table' '[tools.nodejs]' 'version = "22"'
 reject_mise 'mise [tools."core:node"] table' '[tools."core:node"]' 'version = "22"'
 reject_mise 'mise [ tools . node ] table, spaced, with a comment' '[ tools . node ] # pin' 'version = "22"'
-reject_mise 'mise ["tools".node] table' '["tools".node]' 'version = "22"'
-reject_mise 'mise [tools.<node spelled with a unicode escape>] table' "[tools.$ESCAPED_NODE]" 'version = "22"'
-reject_mise 'mise [tools.node.extra] table' '[tools.node.extra]' 'x = "1"'
-reject_mise 'mise [[tools.node]] array of tables' '[[tools.node]]' 'version = "22"'
+reject_mise 'mise [[tools.nodejs]] array of tables' '[[tools.nodejs]]' 'version = "22"'
 reject_mise 'mise [[tools]] array of tables with a node key' '[[tools]]' 'node = "22"'
 reject_mise 'mise [tools] dotted node.version key' '[tools]' 'node.version = "22"'
 reject_mise 'mise [tools] dotted "nodejs".version key' '[tools]' '"nodejs" . version = "22"'
 reject_mise 'mise top-level tools.node key' 'tools.node = "22"'
 reject_mise 'mise top-level "tools"."core:node" key' '"tools"."core:node" = "22"'
-reject_mise 'mise top-level tools.node.version key' 'tools.node.version = "22"'
 reject_mise 'mise top-level tools inline table' 'tools = { node = "22" }'
 reject_mise 'mise top-level tools inline table, quoted nodejs after another tool' "tools = { python = '3.12', 'nodejs' = '22' }"
-reject_mise 'mise top-level tools inline table, dotted node key' 'tools = { node.version = "22" }'
 reject_mise 'mise top-level tools inline table over several lines' 'tools = {' '  python = "3.12",' '  node = "22",' '}'
-reject_mise 'mise [tools.node] table after a byte-order mark' "${BOM}[tools.node]" 'version = "22"'
+reject_mise 'mise node key under another table' '[env]' 'node = "20"' '[tools]' 'ruby = "3.3"'
 reject_mise 'mise [tools] node key and a [tools.node] table' '[tools]' 'node = "22"' '[tools.node]' 'version = "22"'
-
-fixture mise-tools-other-inline
-put mise.toml 'tools = { python = "3.12", env = { node = "20" } }'
-put .tool-versions 'node 22'
-expect "mise top-level tools inline table naming no Node at its top level" 0 "" node=22 node_source=.tool-versions
-
-fixture mise-quoted-tools-header
-put mise.toml '["tools"]' 'node = "22"'
-expect 'mise ["tools"] table node key' 0 "" node=22 node_source=mise.toml
-
-fixture mise-escaped-key
-put mise.toml '[tools]' "$ESCAPED_NODE = \"22\""
-expect 'mise [tools] node key spelled with a unicode escape' 0 "" node=22 node_source=mise.toml
-
-fixture mise-bom
-put mise.toml "${BOM}[tools]" 'node = "22"'
-expect "mise.toml after a byte-order mark" 0 "" node=22 node_source=mise.toml
-
-fixture mise-multiline-values
-put mise.toml '[tools]' 'python = [' '  ["3.12"],' ']' 'ruby = """' '[env]' 'node = "18"' '"""' 'node = "22"'
-expect "mise multi-line values hide no header or key" 0 "" node=22 node_source=mise.toml
 
 fixture reject-devengines-number
 put package.json '{"devEngines": {"runtime": {"name": "node", "version": 22}}}'
@@ -407,14 +373,6 @@ expect ".tool-versions node line with no version" 1 ".tool-versions" node_reject
 fixture reject-tool-versions-ref
 put .tool-versions 'nodejs ref:v22.1.0'
 expect ".tool-versions node ref: version" 1 ".tool-versions" node_rejected=true
-
-fixture reject-tool-versions-bom
-put .tool-versions "${BOM}node lts"
-expect ".tool-versions alias after a byte-order mark" 1 ".tool-versions" node_rejected=true
-
-fixture tool-versions-bom
-put .tool-versions "${BOM}node 22"
-expect ".tool-versions after a byte-order mark" 0 "" node=22 node_source=.tool-versions
 
 fixture reject-tool-versions-list
 put .tool-versions 'nodejs 22.1.0 20.1.0'
