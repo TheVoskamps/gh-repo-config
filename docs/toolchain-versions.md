@@ -139,7 +139,7 @@ Reading lines rather than TOML leaves these accepted limits:
 - **A Node key under an unrelated table rejects the file**, though mise
   itself ignores it there.
 - **A key name spelled with an escape sequence is not recognised.**
-  `"node" = "22"`, which TOML reads as the key `node`, is passed
+  `"\u006eode" = "22"`, which TOML reads as the key `node`, is passed
   over as naming no Node.
 - **A multi-line value is not parsed.** Each of its lines is read on
   its own, so a line of a multi-line string that reads as
