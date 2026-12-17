@@ -268,6 +268,15 @@ put mise.toml '[tools]' 'ruby = "3.3"'
 put .tool-versions 'node 20'
 expect "a mise file naming no Node does not stop the search" 0 "" node=20 node_source=.tool-versions
 
+fixture mise-value-with-equals
+put mise.toml '[tools]' 'node = "22"' '[tasks.build]' 'run = "node build.js --mode=prod"'
+expect "a mise string value holding = and node is not a key" 0 "" node=22 node_source=mise.toml
+
+fixture mise-value-with-equals-no-node-key
+put mise.toml '[tasks.build]' "run = 'node build.js --mode=prod'" 'env = { A = "node=1" }'
+put .tool-versions 'node 20'
+expect "a mise file whose only Node mentions are string values does not stop the search" 0 "" node=20 node_source=.tool-versions
+
 # =====================================================================
 # rejected forms; no later candidate is read
 # =====================================================================

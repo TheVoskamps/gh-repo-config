@@ -120,8 +120,9 @@ package_results() {
 #
 # After its # comment is removed, a header line mentions Node when it holds
 # node or nodejs as a word, which core:node does, and a line holding `=`
-# when its text before its last `=` does; so a dotted key, a header and an
-# inline table naming Node each count.
+# when its text before its last `=` does, once each quoted string that
+# follows an `=` is dropped; so a dotted key, a header and an inline table
+# naming Node each count, and a string value naming Node does not.
 #
 # Both awk readers run in the C locale, so bytes that are not valid in the
 # caller's locale cannot abort them, and send their stderr nowhere, since
@@ -135,6 +136,7 @@ mise_result() {
       name = "(node|nodejs|core:node)"
       key = "^[ \t]*(" name "|\"" name "\"|" q name q ")[ \t]*$"
       accepted = "^[ \t]*(\"" ere "\"|" q ere q ")[ \t]*$"
+      sq = "=[ \t]*" q "[^" q "]*" q
     }
     { sub(/\r$/, ""); sub(/#.*/, "") }
     /^[ \t]*\[/ {
@@ -144,6 +146,8 @@ mise_result() {
     }
     /=/ {
       k = $0
+      gsub(/=[ \t]*"([^"\\]|\\.)*"/, "=", k)
+      gsub(sq, "=", k)
       sub(/=[^=]*$/, "", k)
       if (!names_node(k)) next
       keys++
