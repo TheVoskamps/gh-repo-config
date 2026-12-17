@@ -111,40 +111,170 @@ package_results() {
   ' < "$dir/package.json" 2>/dev/null || echo invalid
 }
 
+# A UTF-8 byte-order mark, which the awk readers drop from a file's first
+# line so that line is read like any other.
+BOM=$(printf '\357\273\277')
+
 # mise_result <path> -- reads the mise file DIR/<path> and prints `none`
-# when its [tools] table has no node, nodejs or core:node key and it has no
-# [tools.node] table, `ok <version>` when exactly one such key holds one
-# quoted version, and `rejected` otherwise.
+# when it names no Node tool, `ok <version>` when its [tools] table has
+# exactly one node, nodejs or core:node key holding one quoted version and
+# nothing else names Node, and `rejected` otherwise.
+#
+# A Node tool is named by such a key under [tools] or [[tools]], by a table
+# or array-of-tables header [tools.<node>…], by a dotted key <node>.… under
+# [tools], or, before any header, by a dotted key tools.<node>… or a
+# `tools =` inline table with a <node> key. Each key segment is matched
+# bare, double-quoted (escapes decoded) or single-quoted. A value spanning
+# several lines, such as a multi-line array, inline table or string, is
+# read to its end, so none of its lines is taken for a header or key.
 #
 # Both awk readers run in the C locale, so bytes that are not valid in the
 # caller's locale cannot abort them, and send their stderr nowhere, since
 # an awk error quotes the record it failed on.
 mise_result() {
-  LC_ALL=C awk -v q="'" -v ere="$NODE_ERE" '
-    BEGIN {
-      names = "(node|nodejs|core:node)"
-      key = "^[ \t]*(" names "|\"" names "\"|" q names q ")[ \t]*="
-      accepted = "^(\"" ere "\"|" q ere q ")[ \t]*(#.*)?$"
+  LC_ALL=C awk -v q="'" -v ere="$NODE_ERE" -v bom="$BOM" '
+    function is_node(k) { return k == "node" || k == "nodejs" || k == "core:node" }
+    function blank(c) { return c == " " || c == "\t" }
+    function hexval(h,   i, c, v) {
+      v = 0
+      for (i = 1; i <= length(h); i++) {
+        c = index("0123456789abcdef", tolower(substr(h, i, 1)))
+        if (!c) return -1
+        v = v * 16 + c - 1
+      }
+      return v
     }
+    # keypath(s, stop) -- parses the dotted key that opens s, after any
+    # blanks, into KS[1..KN], and returns the offset in s of the character
+    # after it, which must be one of stop, or 0 when s opens with no such key.
+    function keypath(s, stop,   i, j, n, c, seg, len, v) {
+      KN = 0
+      i = 1
+      n = length(s)
+      for (;;) {
+        while (i <= n && blank(substr(s, i, 1))) i++
+        c = substr(s, i, 1)
+        seg = ""
+        if (c == "\"") {
+          for (i++; ; i++) {
+            if (i > n) return 0
+            c = substr(s, i, 1)
+            if (c == "\"") break
+            if (c != "\\") { seg = seg c; continue }
+            c = substr(s, ++i, 1)
+            if (c == "u" || c == "U") {
+              len = c == "u" ? 4 : 8
+              v = hexval(substr(s, i + 1, len))
+              if (v < 0 || i + len > n) return 0
+              seg = seg (v > 0 && v < 128 ? sprintf("%c", v) : "\001")
+              i += len
+            } else if (index("btnfre", c)) {
+              seg = seg "\001"
+            } else {
+              seg = seg c
+            }
+          }
+          i++
+        } else if (c == q) {
+          j = index(substr(s, i + 1), q)
+          if (!j) return 0
+          seg = substr(s, i + 1, j - 1)
+          i += j + 1
+        } else {
+          while (i <= n && substr(s, i, 1) ~ /[A-Za-z0-9_:-]/) seg = seg substr(s, i++, 1)
+          if (seg == "") return 0
+        }
+        KS[++KN] = seg
+        while (i <= n && blank(substr(s, i, 1))) i++
+        c = substr(s, i, 1)
+        if (c == ".") { i++; continue }
+        return c != "" && index(stop, c) ? i : 0
+      }
+    }
+    # scan(s) -- reads s as the next part of a value, carrying the nesting
+    # depth D, the open string S and, in the outermost inline table, whether
+    # a key is due (K) and whether a key named Node (NODE).
+    function scan(s,   i, n, c, p) {
+      n = length(s)
+      for (i = 1; i <= n; i++) {
+        c = substr(s, i, 1)
+        if (S != "") {
+          if (c == "\\" && (S == "\"" || S == "\"\"\"")) i++
+          else if (length(S) == 3 && substr(s, i, 3) == S) { S = ""; i += 2 }
+          else if (c == S) S = ""
+          continue
+        }
+        if (K && !blank(c)) {
+          K = 0
+          p = keypath(substr(s, i), "=")
+          if (p) {
+            if (is_node(KS[1])) NODE = 1
+            i += p - 1
+            continue
+          }
+        }
+        if (c == "#") break
+        if (substr(s, i, 3) == "\"\"\"" || substr(s, i, 3) == q q q) { S = substr(s, i, 3); i += 2 }
+        else if (c == "\"" || c == q) S = c
+        else if (c == "{" || c == "[") { if (++D == 1) { TOP = c; K = c == "{" } }
+        else if (c == "}" || c == "]") D--
+        else if (c == "," && D == 1 && TOP == "{") K = 1
+      }
+      if (S == "\"" || S == q) S = ""
+    }
+    # close_value -- ends a value; a `tools =` inline table that named Node
+    # is a rejected form.
+    function close_value() {
+      open = 0
+      if (root_tools && NODE) { keys++; bad = 1 }
+    }
+    BEGIN {
+      accepted = "^(\"" ere "\"|" q ere q ")[ \t]*(#.*)?$"
+      table = "root"
+    }
+    NR == 1 && substr($0, 1, 3) == bom { $0 = substr($0, 4) }
     { sub(/\r$/, "") }
-    /^[ \t]*\[/ {
-      header = $0
-      sub(/#.*/, "", header)
-      gsub(/[ \t]/, "", header)
-      in_tools = header == "[tools]"
-      if (header == "[tools.node]") { keys++; bad = 1 }
+    open {
+      scan($0)
+      if (D <= 0 && S == "") close_value()
       next
     }
-    in_tools && match($0, key) {
-      keys++
-      value = substr($0, RLENGTH + 1)
+    /^[ \t]*\[/ {
+      header = $0
+      sub(/^[ \t]*\[/, "", header)
+      array = sub(/^\[/, "", header)
+      table = "other"
+      if (keypath(header, "]") && KS[1] == "tools") {
+        if (KN == 1) { table = "tools"; tools_array = array }
+        else if (is_node(KS[2])) { keys++; bad = 1 }
+      }
+      next
+    }
+    {
+      p = keypath($0, "=")
+      if (!p) next
+      value = substr($0, p + 1)
       sub(/^[ \t]+/, "", value)
-      if (value !~ accepted) { bad = 1; next }
-      match(value, /v?[0-9.]+/)
-      found = substr(value, RSTART, RLENGTH)
-      sub(/^v/, "", found)
+      root_tools = 0
+      if (table == "root" && KS[1] == "tools") {
+        if (KN > 1) { if (is_node(KS[2])) { keys++; bad = 1 } }
+        else root_tools = 1
+      } else if (table == "tools" && is_node(KS[1])) {
+        keys++
+        if (KN > 1 || tools_array || value !~ accepted) bad = 1
+        else {
+          match(value, /v?[0-9.]+/)
+          found = substr(value, RSTART, RLENGTH)
+          sub(/^v/, "", found)
+        }
+      }
+      D = 0; S = ""; K = 0; NODE = 0; TOP = ""
+      scan(value)
+      open = 1
+      if (D <= 0 && S == "") close_value()
     }
     END {
+      if (open) close_value()
       if (!keys) print "none"
       else if (keys > 1 || bad) print "rejected"
       else print "ok " found
@@ -156,7 +286,8 @@ mise_result() {
 # no line names node or nodejs, `ok <version>` when exactly one does and
 # holds one version, and `rejected` otherwise.
 tool_versions_result() {
-  LC_ALL=C awk -v ere="$NODE_ERE" '
+  LC_ALL=C awk -v ere="$NODE_ERE" -v bom="$BOM" '
+    NR == 1 && substr($0, 1, 3) == bom { $0 = substr($0, 4) }
     { sub(/\r$/, ""); sub(/#.*/, "") }
     $1 == "node" || $1 == "nodejs" {
       lines++
