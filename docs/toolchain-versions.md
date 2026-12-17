@@ -16,6 +16,11 @@ it for a repo that pins one. The script only reports. It installs
 nothing, and no fanned-out workflow runs it: a workflow or buildspec
 adopts it with one of the recipes below.
 
+The script is deliberately small. It reads a short, fixed list of
+files, parses JSON with `jq`, reads the other files line by line with
+`awk`, and accepts only a single exact version. Anything it cannot read
+that simply it rejects out loud rather than guesses at.
+
 ## Invocation
 
 ```bash
@@ -23,11 +28,15 @@ bash .github/scripts/toolchain-versions.sh [DIR]
 ```
 
 `DIR` is the directory to read, `.` when omitted. The script needs bash
-and `python3` 3.11 or later, which parses the JSON and TOML.
+and `jq` 1.6 or later on `PATH`.
 
-The script reads files under `DIR` only. It never executes, sources or
-installs anything from `DIR`, and never touches the network, so a
-trusted copy of the script can read an untrusted checkout.
+The script opens only the version files this page names, under `DIR`.
+It never executes, sources or installs anything from `DIR`, and never
+touches the network.
+
+A version file that does not exist, or is not a file the script can
+read, is treated as absent. A version file that is a symlink is read
+through the link like any other file.
 
 ## Output
 
@@ -36,141 +45,143 @@ order of this table, and nothing else:
 
 | Key | Printed when | Value |
 | --- | --- | --- |
-| `node` | a version file pins Node in an accepted form | `MAJOR`, `MAJOR.MINOR` or `MAJOR.MINOR.PATCH` in decimal digits, without a `v` |
-| `node_source` | `node` is printed | the version file `node` came from, relative to `DIR` |
-| `node_rejected` | the search for Node stopped at a candidate the script does not accept | `true` |
+| `node` | the first candidate that specifies Node does so in an accepted form | `MAJOR`, `MAJOR.MINOR` or `MAJOR.MINOR.PATCH` in decimal digits, without a `v` |
+| `node_source` | `node` is printed | the file `node` came from, relative to `DIR` |
+| `node_rejected` | the first candidate that specifies Node does so in a form the script does not accept | `true` |
 | `pnpm` | the root `package.json` pins a pnpm release | the release version, `X.Y.Z` with an optional `-prerelease` |
-| `pnpm_sha512` | `packageManager` pins that release with a `+sha512.` hash | the hash's 128 hex digits |
-| `pnpm_rejected` | pnpm is named in a form no install can use, or cannot be read while a lockfile shows the repo uses it | `true` |
+| `pnpm_rejected` | the root `package.json` names pnpm in a form no install can use | `true` |
 
 A key whose condition does not hold is not printed, so no value is ever
 empty. Every value is checked against its form in the table before it
 is printed, which is what lets the output be appended to
 `$GITHUB_OUTPUT` or read by a POSIX shell with `.` as it stands, with no
-quoting.
+quoting. The script writes nothing to `$GITHUB_OUTPUT` itself.
 
 `node` and `node_rejected` never appear together, and neither do `pnpm`
 and `pnpm_rejected`.
 
-A repo that pins Node in `.nvmrc` and pnpm in `packageManager` prints:
+A repo that pins Node in `mise.toml` and pnpm in `packageManager`
+prints:
 
 ```text
 node=22.14.0
-node_source=.nvmrc
+node_source=mise.toml
 pnpm=10.4.1
-pnpm_sha512=<128 hex digits>
 ```
 
 ## Node
 
 ### Candidates
 
-The script reads these candidates under `DIR` in this order and stops
-at the first that specifies Node:
+The script reads these candidates at `DIR`'s root in this order and
+stops at the first that specifies Node:
 
 | Candidate | Specifies Node when | Accepted when |
 | --- | --- | --- |
-| `package.json`'s `devEngines.runtime`, an object or an array of objects | an entry whose `name` is `node` has a `version` | exactly one entry is named `node`, and its `version` is a version |
-| `.nvmrc`, then `.node-version` | the file exists | once any `#` comment is removed from each line, the file holds one non-blank line that is a version, with nothing else but surrounding whitespace |
-| the mise config files, in the order mise reads them: `.mise.toml`, `mise.toml`, `mise/config.toml`, `.mise/config.toml`, `.config/mise.toml`, `.config/mise/mise.toml`, `.config/mise/config.toml` | the file does not parse as TOML, or its `[tools]` table has a `node` key | the file parses as TOML and `[tools] node` is a version, or a table whose `version` is one |
+| `package.json`'s `devEngines.runtime`, an object or an array of objects | an entry whose `name` is `node` has a `version`, or more than one entry is named `node` | exactly one entry is named `node`, and its `version` is a version string |
+| `mise.toml`, then `.mise.toml` | outside `#` comments, a table header or the key of a `key = value` line mentions `node`, `nodejs` or `core:node` | the file's only such mention is one key under the `[tools]` header, and its value is one quoted version |
 | `.tool-versions` | a line, after any `#` comment is removed, has `node` or `nodejs` as its first word | exactly one line names `node` or `nodejs`, and it holds that word and one version |
 
-A `devEngines.runtime` whose `node` entries carry no `version` pins
-nothing, so the search goes on to `.nvmrc`.
-
-A comment runs from a `#` to the end of its line, so `.nvmrc` holding
-`22 # LTS` prints `node=22`.
-
-A UTF-8 byte-order mark at the start of a candidate file or of
-`package.json` is ignored: the file yields what it would without the
-mark.
+A lone `devEngines.runtime` node entry with no `version` pins nothing,
+so the search goes on to `mise.toml`.
 
 These are not candidates:
 
 - `package.json`'s `engines.node`, which states what the package
   supports rather than what to build with.
-- `mise.local.toml`, environment-specific mise files and `conf.d`
-  fragments.
+- Any other file, including every mise config path other than
+  `mise.toml` and `.mise.toml` at `DIR`'s root.
 
 ### Accepted versions
 
-A version is one of:
+A version is `MAJOR`, `MAJOR.MINOR` or `MAJOR.MINOR.PATCH` in decimal
+digits, optionally prefixed `v`. `node` is the version without the `v`.
 
-- `MAJOR`, `MAJOR.MINOR` or `MAJOR.MINOR.PATCH` in decimal digits,
-  optionally prefixed `v`. `node` is the version without the `v`.
-- `lts/` followed by a codename from this table. `node` is that
-  codename's `MAJOR`.
+Anything else is rejected: a range such as `>=22` or `^22`, any `lts/`
+alias, `lts`, `latest`, `node`, more than one version. A range, an
+alias or a list of versions is not a pin, because different consumers
+would resolve it to different versions.
 
-  | Codename | `MAJOR` |
-  | --- | --- |
-  | `argon` | 4 |
-  | `boron` | 6 |
-  | `carbon` | 8 |
-  | `dubnium` | 10 |
-  | `erbium` | 12 |
-  | `fermium` | 14 |
-  | `gallium` | 16 |
-  | `hydrogen` | 18 |
-  | `iron` | 20 |
-  | `jod` | 22 |
-  | `krypton` | 24 |
+### How a mise file is read
 
-  A codename outside the table is rejected, so a later LTS line's
-  codename is rejected until the script's table gains it.
+The script does not parse TOML. It reads a mise file one line at a
+time, ends each line at the first `#` outside a quoted string, and
+looks for a Node name: `node` or `nodejs` standing as a word of its
+own, which `core:node` contains. A line mentions Node when it is a
+table header holding a Node name, or when the key of a `key = value`
+on it holds one. A string value that holds a Node name, such as
+`run = "node build.js"`, is not a mention.
 
-Anything else is rejected: a range such as `>=22` or `^22`, `lts/*`,
-`lts`, `latest`, `node`, an empty file, a file holding only comments,
-more than one version. A range,
-an alias or a list of versions is not a pin, because different
-consumers would resolve it to different versions.
+The one accepted form is a line under the `[tools]` header whose key is
+`node`, `nodejs` or `core:node`, bare or quoted, and whose value is one
+double- or single-quoted version, optionally followed by a `#` comment:
+
+```toml
+[tools]
+node = "22.14.0"
+```
+
+Every other mention of Node rejects the file, under any table and in
+any quoting:
+
+- a table header naming Node, such as `[tools.node]`, `[tools."node"]`
+  or `[[tools.nodejs]]`;
+- a dotted key, such as `node.version` under `[tools]` or a top-level
+  `tools.node`;
+- a key inside an inline table, such as `tools = { node = "22" }`;
+- a Node key under `[[tools]]` or under any table other than `[tools]`;
+- a `[tools]` Node key whose value is unquoted, an array, an inline
+  table, or a quoted string that is not a version;
+- a second mention of any kind beside an accepted one.
+
+Reading lines rather than TOML leaves these accepted limits:
+
+- **A Node key under an unrelated table rejects the file**, though mise
+  itself ignores it there.
+- **A key name spelled with an escape sequence is not recognised.**
+  `"node" = "22"` is passed over as naming no Node.
+- **A multi-line value is not parsed.** Each of its lines is read on
+  its own, so a line of a multi-line string that reads as
+  `node = …` counts as a Node key and rejects the file.
+- **A quoted string value is never read as a key**, whatever `=` or
+  Node name it holds, on the line that opens it.
+- **No UTF-8 byte-order mark is stripped**, here or in
+  `.tool-versions`. A mark hides a Node mention on the first line, in
+  either file. In a mise file whose first line is `[tools]`, it hides
+  that header, so an otherwise accepted Node key under it is rejected.
+
+Each limit either errs toward a loud rejection or is accepted as rare.
 
 ### No minimum version
 
 The script applies no minimum Node version. An accepted version is
 printed as pinned whatever its `MAJOR`, and the script writes no
-warning for the version's age, so `.nvmrc` holding `16` prints
-`node=16`. A caller that needs a minimum Node checks `node` itself.
+warning for the version's age, so `.tool-versions` holding `node 16`
+prints `node=16`. A caller that needs a minimum Node checks `node`
+itself.
 
 ### `node_rejected`
 
 When the first candidate that specifies Node is not accepted, the
 script prints `node_rejected=true`, prints no `node` or `node_source`,
-writes a warning, and reads no later candidate. A rejected `.nvmrc` is
-therefore never rescued by a valid `.tool-versions` behind it.
-
-A mise config file that does not parse as TOML is rejected the same
-way, whether or not it would have named Node.
+writes a warning, and reads no later candidate. A rejected `mise.toml`
+is therefore never rescued by a valid `.tool-versions` behind it.
 
 A caller treats `node_rejected` as a failure, not as "no Node pinned".
 
-### File states
+### An unusable `package.json`
 
-A version file is read only when it is a regular file that no symlink
-leads to and that the script can read. `.nvmrc`, `.node-version`, a
-mise config file or `.tool-versions` that exists in any other state is
-rejected unread, whatever it or its target holds, and ends the search
-with `node_rejected=true`:
-
-- it is a symlink;
-- it is reached through a symlinked directory;
-- it is not a regular file;
-- it cannot be read.
-
-Refusing those states is what keeps the read inside `DIR`: a symlink in
-an untrusted checkout cannot point the script at a file outside it.
-
-A root `package.json` in one of those states is skipped rather than
-rejected, with a warning, and so is one that does not parse as JSON or
-is not a JSON object. The search for Node continues with `.nvmrc`.
+A root `package.json` that exists but does not parse as one JSON object
+gets a warning and is skipped as a Node candidate. The search continues
+with `mise.toml`.
 
 ### No Node pinned
 
 When no candidate specifies Node, the script prints no `node` line and
-writes no warning for the missing pin. A root `package.json` it skips
-still gets its skip warning. A caller that reads no
-`node` installs no Node, so the environment's own Node runs. When that
-is the wrong Node, the fix is in the repo: pin the version in one of
-the candidates.
+writes no warning for the missing pin. A caller that reads no `node`
+installs no Node, so the environment's own Node runs. When that is the
+wrong Node, the fix is in the repo: pin the version in one of the
+candidates.
 
 ## pnpm
 
@@ -181,21 +192,15 @@ pnpm is read from the root `package.json` and nowhere else, from
 
 The field is an object or an array of objects, and its pnpm entries are
 those whose `name` is `pnpm`. It decides the pnpm result in these
-cases, and `packageManager` is then not read for the version:
+cases, and `packageManager` is then not read:
 
 - **One pnpm entry whose `version` is a pnpm release version** prints
   `pnpm=<version>`.
 - **One pnpm entry with any other `version`**, such as the range `>=10`
   or `^10.0.0`, prints `pnpm_rejected=true` and no `pnpm`, with a
-  warning quoting the version. A range is not a pin.
+  warning. A range is not a pin.
 - **More than one pnpm entry** is rejected the same way, whatever
-  versions the entries carry, with a warning quoting them.
-
-A pin taken from this field prints `pnpm_sha512` only when
-`packageManager` pins the same version with a suffix of `sha512.`
-followed by 128 hex digits. A `packageManager` that names another
-version, or is in a form the script would otherwise reject, changes
-nothing here and gets no warning.
+  versions the entries carry.
 
 With no pnpm entry, or one pnpm entry that has no `version`, the field
 decides nothing and the script reads `packageManager`.
@@ -205,72 +210,42 @@ decides nothing and the script reads `packageManager`.
 When `devEngines.packageManager` does not decide the result:
 
 - **Pinned.** `pnpm@<version>` or `pnpm@<version>+<suffix>`, where
-  `<version>` is a pnpm release version, prints `pnpm=<version>`. A
-  suffix of `sha512.` followed by 128 hex digits also prints
-  `pnpm_sha512`. Any other suffix prints no hash and gets a warning that
-  it is ignored.
+  `<version>` is a pnpm release version, prints `pnpm=<version>`. The
+  suffix is ignored.
 - **Rejected.** A `packageManager` starting `pnpm@` whose version is not
   a release version, such as `pnpm@`, `pnpm@9`, `pnpm@latest` or
   `pnpm@file:../x`, prints `pnpm_rejected=true` and no `pnpm`, with a
-  warning quoting the field.
-
-### An unreadable `package.json`
-
-A skipped root `package.json` prints `pnpm_rejected=true` when a
-`pnpm-lock.yaml` exists anywhere under `DIR` outside `node_modules/`
-and `.git/`: the lockfile shows the repo uses pnpm, and no pin was
-read. Its warning gives the reason the file was skipped and the
-lockfile's path:
-
-```text
-toolchain-versions: warning: package.json is not a JSON object, so no pnpm pin was read, and `pnpm-lock.yaml` exists; pnpm rejected
-```
-
-An entry named `pnpm-lock.yaml` that is not a directory counts, a
-symlink included, whatever it points at, since the script never follows
-it.
+  warning.
 
 ### No pnpm pinned
 
 In every other case the script prints no pnpm line and writes no
 warning for the missing pin. That covers a `package.json` in which
-neither field names pnpm, whether or not a `pnpm-lock.yaml` exists, and
-a skipped root `package.json` with no `pnpm-lock.yaml` to count, which
-still gets its skip warning.
+neither field names pnpm, a `package.json` that does not parse as one
+JSON object, which still gets its skip warning, and no `package.json`
+at all.
 
-A caller that reads no `pnpm` installs no pnpm, so a repo with a
-`pnpm-lock.yaml` and no pin gets none. The fix is in the repo: pin the
-version in `devEngines.packageManager` or `packageManager`.
-
-### `pnpm_sha512` is reported, not checked
-
-The script reports the hash and checks nothing: it never downloads
-pnpm, so it has nothing to check the hash against. Checking it is left
-to whatever installs pnpm. A caller that installs pnpm with
-`npm install --global "pnpm@$pnpm"` runs it unverified unless it checks
-the hash itself.
+A caller that reads no `pnpm` installs no pnpm, so a repo that uses
+pnpm and pins none gets none. The fix is in the repo: pin the version
+in `devEngines.packageManager` or `packageManager`.
 
 ## Warnings
 
-Each warning is one line on stderr and names the file it concerns:
+Each warning is one line on stderr:
 
 | `GITHUB_ACTIONS` | Line |
 | --- | --- |
 | `true` | `::warning::<message>`, a workflow command, so it surfaces as an annotation on the run |
 | anything else, or unset | `toolchain-versions: warning: <message>` |
 
-A warning for a rejected form names the file, quotes what the script
-found, cut to 300 characters, and lists the forms accepted for that
-kind of file:
+Each message names the file it concerns and the form the script
+accepts there. No warning quotes anything read from a file, so a
+version file's content never reaches a build log through one:
 
 ```text
-toolchain-versions: warning: .nvmrc: rejected `>=22`; accepted: one line holding MAJOR, MAJOR.MINOR or MAJOR.MINOR.PATCH, optionally prefixed v, or lts/<codename> (argon, boron, carbon, dubnium, erbium, fermium, gallium, hydrogen, iron, jod, krypton)
-```
-
-A warning for a rejected file state names the file and the state:
-
-```text
-toolchain-versions: warning: .nvmrc is a symlink; rejected without reading it
+toolchain-versions: warning: mise.toml: Node is not pinned in an accepted form; accepted: [tools] node, nodejs or core:node set to one quoted MAJOR, MAJOR.MINOR or MAJOR.MINOR.PATCH, optionally prefixed v
+toolchain-versions: warning: package.json packageManager: pnpm is not pinned in an accepted form; accepted: pnpm@X.Y.Z with an optional -prerelease, then an optional +suffix
+toolchain-versions: warning: package.json does not parse as a JSON object; skipped
 ```
 
 ## Exit statuses
@@ -278,8 +253,7 @@ toolchain-versions: warning: .nvmrc is a symlink; rejected without reading it
 | Exit | Meaning |
 | --- | --- |
 | 0 | the versions were reported, warnings and rejections included |
-| 1 | an internal error: a value failed its output form, so no line was printed for it or for any key after it. Stderr names the key |
-| 2 | more than one argument, a `DIR` that is not a directory, or no `python3` 3.11 or later. Stderr carries a `toolchain-versions: error:` line and stdout is empty |
+| 2 | more than one argument, a `DIR` that is not a directory, or no `jq` on `PATH`. Stderr carries a `toolchain-versions: error:` line and stdout is empty |
 
 A rejection is not an exit status. `node_rejected` and `pnpm_rejected`
 arrive on stdout with exit 0, so a caller that only checks the exit
@@ -313,7 +287,17 @@ steps:
 
 A non-zero exit of the script fails the `toolchain` step itself. An
 unset key reads as the empty string, which is what the `!= ''` guards
-test.
+test. The runner needs `jq` on `PATH`.
+
+`pnpm/action-setup` compares its `version` input with the root
+`package.json`'s `packageManager` and fails the step with
+`Multiple versions of pnpm specified` when that field names a different
+pnpm version (`readTargetVersion` in `src/install-pnpm/run.ts` at
+v6.1.1). The recipe meets that only in a repo whose
+`devEngines.packageManager` pins one pnpm version and whose
+`packageManager` names another, since the script prints the first and
+the action reads the second. The fix is in the repo: make the two
+fields agree, or drop one.
 
 ## CodeBuild recipe
 
@@ -340,16 +324,14 @@ phases:
 
 The recipe needs buildspec `version: 0.2`, which runs every command in
 one shell, so the variables `.` sets are still set in the commands
-after it. It also needs `n` and `npm` on the build image's `PATH`.
-
-This recipe installs pnpm unverified: `pnpm_sha512` is in the shell as
-`$pnpm_sha512` for a buildspec that checks it.
+after it. It also needs `jq`, `n` and `npm` on the build image's
+`PATH`.
 
 ## Verifying
 
-`.github/scripts/test-toolchain-versions.sh` runs the script against
-one throwaway fixture directory per case and asserts the exit status,
-the exact stdout, that reading that stdout with `.` sets exactly the
+`.github/scripts/test-toolchain-versions.sh` runs each case against a
+throwaway fixture directory and asserts the exit status, the
+exact stdout, that reading that stdout with `.` sets exactly the
 variables it names, and the warning lines:
 
 ```bash
