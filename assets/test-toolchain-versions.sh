@@ -224,6 +224,10 @@ fixture mise-core-node
 put mise.toml '[tools]' '"core:node" = "24.1.0"'
 expect "mise [tools] core:node key" 0 "" node=24.1.0 node_source=mise.toml
 
+fixture mise-comments-with-quotes
+put mise.toml "[tools] # it's \"pinned\"" 'node = "22" # node = "20", it'"'"'s' '# [tools.node]' 'ruby = "3#3"'
+expect "mise comments holding quotes and Node, and a # inside a value" 0 "" node=22 node_source=mise.toml
+
 fixture tool-versions-nodejs
 put .tool-versions 'ruby 3.3.0' 'nodejs 22.3.0 # pinned'
 expect ".tool-versions nodejs line with comment" 0 "" node=22.3.0 node_source=.tool-versions
@@ -384,6 +388,12 @@ reject_mise 'mise top-level tools inline table over several lines' 'tools = {' '
 reject_mise 'mise node key after a single-quoted string holding = and "' '[tools]' "a = 'x = \"', node = \"22\""
 reject_mise 'mise node key under another table' '[env]' 'node = "20"' '[tools]' 'ruby = "3.3"'
 reject_mise 'mise [tools] node key and a [tools.node] table' '[tools]' 'node = "22"' '[tools.node]' 'version = "22"'
+reject_mise 'mise inline table node key after a double-quoted "#"' 'tools = { a = "#", node = "22" }'
+reject_mise "mise inline table node key after a single-quoted '#'" "tools = { a = '#', node = '22' }"
+reject_mise 'mise inline table node key after a double-quoted value holding #' 'tools = { ruby = "3#x", node = "22" }'
+reject_mise "mise inline table node key after a single-quoted value holding #" "tools = { ruby = '3#x', node = '22' }"
+reject_mise 'mise [tools."#".node] table, # in a double-quoted header key' '[tools."#".node]' 'version = "22"'
+reject_mise "mise [tools.'#'.node] table, # in a single-quoted header key" "[tools.'#'.node]" 'version = "22"'
 
 fixture reject-devengines-number
 put package.json '{"devEngines": {"runtime": {"name": "node", "version": 22}}}'

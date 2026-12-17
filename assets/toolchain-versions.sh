@@ -119,13 +119,16 @@ package_results() {
 # or quoted, under [tools] holding one quoted version, and `rejected`
 # otherwise.
 #
-# After its # comment is removed, a header line mentions Node when it holds
-# node or nodejs as a word, which core:node does, and any other line when
-# one of its keys does. A key is the text before an `=` that lies outside
-# every double- and single-quoted string, back to the previous such `=`,
-# `,`, `{` or `[`, found by one left-to-right scan; so a dotted key, a
-# quoted key and a key inside an inline table naming Node each count, and a
-# value naming Node, quoted or in an array, does not.
+# One left-to-right scan reads each line, tracking double- and
+# single-quoted strings, and ends the line at the first # outside them. A
+# header line mentions Node when what the scan kept holds node or nodejs as
+# a word, which core:node does, and any other line when one of its keys
+# does. A key is the text before an `=` outside every quoted string, back
+# to the previous such `=`, `,`, `{` or `[`; so a dotted key, a quoted key
+# and a key inside an inline table naming Node each count, and a value
+# naming Node, quoted or in an array, on the line it opens on does not.
+# Quote state does not carry across lines, so each line of a multi-line
+# value is read on its own as above.
 #
 # Both awk readers run in the C locale, so bytes that are not valid in the
 # caller's locale cannot abort them, and send their stderr nowhere, since
@@ -135,31 +138,41 @@ mise_result() {
     # names_node(s) -- whether s holds node or nodejs as a word. BSD awk
     # fails to match nodejs?[^a-z] against `node =`, hence (js)?.
     function names_node(s) { return s ~ /(^|[^A-Za-z0-9_-])node(js)?([^A-Za-z0-9_-]|$)/ }
+    # scan(s) -- returns s up to its first # outside every quoted string,
+    # and sets named when a key before an = names Node, first to the key
+    # before the first such =, and value to the kept text after it.
+    function scan(s,    i, c, k, quote, eq) {
+      k = ""; quote = ""; named = eq = 0; first = ""
+      for (i = 1; i <= length(s); i++) {
+        c = substr(s, i, 1)
+        if (quote != "") {
+          if (c == quote) quote = ""
+          else if (c == "\\" && quote == "\"") { i++; c = c substr(s, i, 1) }
+        } else if (c == "#") break
+        else if (c == "\"" || c == q) quote = c
+        else if (c == "=") {
+          if (names_node(k)) named = 1
+          if (!eq) { eq = i; first = k }
+          k = ""; continue
+        } else if (c == "," || c == "{" || c == "[") { k = ""; continue }
+        k = k c
+      }
+      s = substr(s, 1, i - 1)
+      value = eq ? substr(s, eq + 1) : ""
+      return s
+    }
     BEGIN {
       name = "(node|nodejs|core:node)"
       key = "^[ \t]*(" name "|\"" name "\"|" q name q ")[ \t]*$"
       accepted = "^[ \t]*(\"" ere "\"|" q ere q ")[ \t]*$"
     }
-    { sub(/\r$/, ""); sub(/#.*/, "") }
-    /^[ \t]*\[/ {
-      tools = $0 ~ /^[ \t]*\[[ \t]*tools[ \t]*\][ \t]*$/
-      if (names_node($0)) { keys++; bad = 1 }
-      next
-    }
-    /=/ {
-      k = ""; eqs = named = 0; quote = ""
-      for (i = 1; i <= length($0); i++) {
-        c = substr($0, i, 1)
-        if (quote != "") {
-          if (c == quote) quote = ""
-          else if (c == "\\" && quote == "\"") { i++; c = c substr($0, i, 1) }
-        } else if (c == "\"" || c == q) quote = c
-        else if (c == "=") {
-          if (names_node(k)) named = 1
-          if (!eqs++) { first = k; value = substr($0, i + 1) }
-          k = ""; continue
-        } else if (c == "," || c == "{" || c == "[") { k = ""; continue }
-        k = k c
+    {
+      sub(/\r$/, "")
+      line = scan($0)
+      if (line ~ /^[ \t]*\[/) {
+        tools = line ~ /^[ \t]*\[[ \t]*tools[ \t]*\][ \t]*$/
+        if (names_node(line)) { keys++; bad = 1 }
+        next
       }
       if (!named) next
       keys++
