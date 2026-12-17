@@ -2,8 +2,8 @@
 #
 # test-toolchain-versions.sh
 #
-# Self-test for .github/scripts/toolchain-versions.sh. Builds one
-# throwaway fixture directory per case and asserts, for each:
+# Self-test for .github/scripts/toolchain-versions.sh. Runs each case
+# against a throwaway fixture directory and asserts, for each:
 #
 #   - the exit status;
 #   - the exact stdout;
