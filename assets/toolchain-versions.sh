@@ -12,9 +12,10 @@
 #
 # Usage: toolchain-versions.sh [DIR]
 #
-# DIR is the directory to read, `.` when omitted. The script reads files
-# under DIR only, and never executes, sources or installs anything from it
-# or touches the network. JSON is parsed with jq; the mise files and
+# DIR is the directory to read, `.` when omitted. The script opens only the
+# version files it names under DIR, following a symlink among them wherever
+# it leads, and never executes, sources or installs anything from DIR or
+# touches the network. JSON is parsed with jq; the mise files and
 # .tool-versions are read line by line with awk, which parses no TOML.
 #
 # Output: zero or more key=value lines on stdout, in this order, each value
