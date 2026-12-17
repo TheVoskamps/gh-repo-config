@@ -278,6 +278,19 @@ put mise.toml '[tasks.build]' "run = 'node build.js --mode=prod'" 'env = { A = "
 put .tool-versions 'node 20'
 expect "a mise file whose only Node mentions are string values does not stop the search" 0 "" node=20 node_source=.tool-versions
 
+fixture mise-array-value-with-equals
+put mise.toml '[tools]' 'node = "22"' '[tasks.build]' 'run = ["node", "--x=y"]'
+expect "a mise array value holding node and = is not a key" 0 "" node=22 node_source=mise.toml
+
+fixture mise-array-value-with-equals-no-node-key
+put mise.toml '[tasks.build]' 'run = ["node", "--x=y"]'
+put .tool-versions 'node 20'
+expect "a mise array value holding node and = does not stop the search" 0 "" node=20 node_source=.tool-versions
+
+fixture mise-array-string-with-equals
+put mise.toml '[tools]' 'node = "22"' '[tasks.build]' 'run = ["node build.js --mode=prod"]'
+expect "a mise string inside an array holding node and = is not a key" 0 "" node=22 node_source=mise.toml
+
 # =====================================================================
 # rejected forms; no later candidate is read
 # =====================================================================
@@ -368,6 +381,7 @@ reject_mise 'mise top-level "tools"."core:node" key' '"tools"."core:node" = "22"
 reject_mise 'mise top-level tools inline table' 'tools = { node = "22" }'
 reject_mise 'mise top-level tools inline table, quoted nodejs after another tool' "tools = { python = '3.12', 'nodejs' = '22' }"
 reject_mise 'mise top-level tools inline table over several lines' 'tools = {' '  python = "3.12",' '  node = "22",' '}'
+reject_mise 'mise node key after a single-quoted string holding = and "' '[tools]' "a = 'x = \"', node = \"22\""
 reject_mise 'mise node key under another table' '[env]' 'node = "20"' '[tools]' 'ruby = "3.3"'
 reject_mise 'mise [tools] node key and a [tools.node] table' '[tools]' 'node = "22"' '[tools.node]' 'version = "22"'
 

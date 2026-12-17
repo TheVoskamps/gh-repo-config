@@ -120,10 +120,12 @@ package_results() {
 # otherwise.
 #
 # After its # comment is removed, a header line mentions Node when it holds
-# node or nodejs as a word, which core:node does, and a line holding `=`
-# when its text before its last `=` does, once each quoted string that
-# follows an `=` is dropped; so a dotted key, a header and an inline table
-# naming Node each count, and a string value naming Node does not.
+# node or nodejs as a word, which core:node does, and any other line when
+# one of its keys does. A key is the text before an `=` that lies outside
+# every double- and single-quoted string, back to the previous such `=`,
+# `,`, `{` or `[`, found by one left-to-right scan; so a dotted key, a
+# quoted key and a key inside an inline table naming Node each count, and a
+# value naming Node, quoted or in an array, does not.
 #
 # Both awk readers run in the C locale, so bytes that are not valid in the
 # caller's locale cannot abort them, and send their stderr nowhere, since
@@ -137,7 +139,6 @@ mise_result() {
       name = "(node|nodejs|core:node)"
       key = "^[ \t]*(" name "|\"" name "\"|" q name q ")[ \t]*$"
       accepted = "^[ \t]*(\"" ere "\"|" q ere q ")[ \t]*$"
-      sq = "=[ \t]*" q "[^" q "]*" q
     }
     { sub(/\r$/, ""); sub(/#.*/, "") }
     /^[ \t]*\[/ {
@@ -146,14 +147,23 @@ mise_result() {
       next
     }
     /=/ {
-      k = $0
-      gsub(/=[ \t]*"([^"\\]|\\.)*"/, "=", k)
-      gsub(sq, "=", k)
-      sub(/=[^=]*$/, "", k)
-      if (!names_node(k)) next
+      k = ""; eqs = named = 0; quote = ""
+      for (i = 1; i <= length($0); i++) {
+        c = substr($0, i, 1)
+        if (quote != "") {
+          if (c == quote) quote = ""
+          else if (c == "\\" && quote == "\"") { i++; c = c substr($0, i, 1) }
+        } else if (c == "\"" || c == q) quote = c
+        else if (c == "=") {
+          if (names_node(k)) named = 1
+          if (!eqs++) { first = k; value = substr($0, i + 1) }
+          k = ""; continue
+        } else if (c == "," || c == "{" || c == "[") { k = ""; continue }
+        k = k c
+      }
+      if (!named) next
       keys++
-      value = substr($0, index($0, "=") + 1)
-      if (tools && k ~ key && value ~ accepted) { found = value; gsub(/[^0-9.]/, "", found) } else bad = 1
+      if (tools && first ~ key && value ~ accepted) { found = value; gsub(/[^0-9.]/, "", found) } else bad = 1
     }
     END {
       if (!keys) print "none"
