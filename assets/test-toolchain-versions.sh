@@ -11,7 +11,8 @@
 #     variables it names, to the values it names;
 #   - the number of warning lines on stderr, that each carries the warning
 #     prefix for the GITHUB_ACTIONS value the case runs under, and, where
-#     the case gives one, that stderr names the expected text.
+#     the case gives one, that stderr names the expected text, or does not
+#     name the text a case marks with a leading `!`.
 #
 # The usage-error cases assert instead exit 2, no stdout, that reading that
 # stdout with `.` sets none of the output variables, and an error line on
