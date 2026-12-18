@@ -588,14 +588,24 @@ GH=false
 # =====================================================================
 # exit 2
 # =====================================================================
-fixture usage
-put a-file 'x'
+fixture usage-two-arguments
 expect_usage "two arguments" "" "$F" "$F"
+
+fixture usage-a-file
+put a-file 'x'
 expect_usage "a file, not a directory" "" "$F/a-file"
+
+fixture usage-missing-path
 expect_usage "a missing path" "" "$F/missing"
+
+fixture usage-empty-path
 expect_usage "an empty path" "" ""
+
+fixture usage-no-jq
 mkdir -p "$TMP/no-jq"
 expect_usage "no jq on PATH" "$TMP/no-jq" "$F"
+
+fixture usage-no-awk
 JQ_BIN="$(command -v jq)"
 mkdir -p "$TMP/no-awk"
 ln -s "$JQ_BIN" "$TMP/no-awk/jq"
