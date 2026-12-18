@@ -143,7 +143,8 @@ package_results() {
 # The keys of each line, a line of a multi-line value included, are read on
 # their own as above. A separate scan of each line, from the state the line
 # before left, carries a ''' or """ string and the [ brackets still open
-# across lines, and a line that starts with either open is never a header.
+# across lines, and a line that starts with either open is never a header
+# and never a pin: a key on it naming Node is rejected.
 #
 # Both awk readers run in the C locale, so bytes that are not valid in the
 # caller's locale cannot abort them, and send their stderr nowhere, since
@@ -214,7 +215,7 @@ mise_result() {
       }
       if (!named) next
       keys++
-      if (tools && first ~ key && value ~ accepted) { found = value; gsub(/[^0-9.]/, "", found) } else bad = 1
+      if (tools && !inside && first ~ key && value ~ accepted) { found = value; gsub(/[^0-9.]/, "", found) } else bad = 1
     }
     END {
       if (!keys) print "none"

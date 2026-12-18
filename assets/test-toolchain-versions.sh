@@ -419,6 +419,9 @@ reject_mise 'mise [tools."#".node] table, # in a double-quoted header key' '[too
 reject_mise "mise [tools.'#'.node] table, # in a single-quoted header key" "[tools.'#'.node]" 'version = "22"'
 reject_mise 'mise [tools] line inside a """ string under [env] is no header' '[env]' 'X = """' '[tools]' '"""' 'node = "22"'
 reject_mise "mise [tools] line inside a ''' string under [env] is no header" '[env]' "X = '''a" '[tools]' "b'''" 'node = "22"'
+reject_mise 'mise [tools] node key inside a """ string' '[tools]' 'desc = """' 'node = "22"' '"""'
+reject_mise "mise [tools] node key inside a ''' string" '[tools]' "desc = '''" 'node = "22"' "'''"
+reject_mise 'mise [tools] node key inside a multi-line array' '[tools]' '"aqua:x" = [' 'node = "22"' ']'
 
 fixture mise-bracket-line-in-array
 put mise.toml '[tools]' '"aqua:x" = [' '  ["a"],' ']' 'node = "22"'
