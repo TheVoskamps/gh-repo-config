@@ -134,10 +134,11 @@ package_results() {
 # single-quoted strings, the triple-quoted ''' and """ forms included, and
 # ends the line at the first # outside them. A header line mentions Node
 # when what the scan kept holds node or nodejs as a word, which core:node
-# does, and any other line when one of its keys does. A key is the text before an `=` outside every quoted string, back
-# to the previous such `=`, `,`, `{` or `[`; so a dotted key, a quoted key
-# and a key inside an inline table naming Node each count, and a value
-# naming Node, quoted or in an array, on the line it opens on does not.
+# does, and any other line when one of its keys does. A key is the text
+# before an `=` outside every quoted string, back to the previous such
+# `=`, `,`, `{` or `[`; so a dotted key, a quoted key and a key inside an
+# inline table naming Node each count, and a value naming Node, quoted or
+# in an array, on the line it opens on does not.
 # Quote state does not carry across lines, so each line of a multi-line
 # value is read on its own as above.
 #
@@ -234,9 +235,9 @@ pnpm_rejected=
 
 # node_from <path> <result> <accepted form> -- applies a candidate's result,
 # and fails when the candidate does not specify Node. A result that is not
-# `none`, `rejected` or `ok` and a version without its v, such as the empty
-# one a failed awk leaves, is rejected with a warning of its own, so a
-# reader that breaks never passes for a file that pins nothing.
+# `none`, `rejected` or `ok` followed by a version without its v, such as
+# the empty one a failed awk leaves, is rejected with a warning of its own,
+# so a reader that breaks never passes for a file that pins nothing.
 node_from() {
   case $2 in
     none) return 1 ;;
