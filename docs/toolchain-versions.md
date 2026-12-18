@@ -27,8 +27,8 @@ that simply it rejects out loud rather than guesses at.
 bash .github/scripts/toolchain-versions.sh [DIR]
 ```
 
-`DIR` is the directory to read, `.` when omitted. The script needs bash
-and `jq` 1.6 or later on `PATH`.
+`DIR` is the directory to read, `.` when omitted. The script needs
+bash, `jq` 1.6 or later and `awk` on `PATH`.
 
 The script opens only the version files this page names, under `DIR`.
 It never executes, sources or installs anything from `DIR`, and never
@@ -49,7 +49,7 @@ order of this table, and nothing else:
 | `node_source` | `node` is printed | the file `node` came from, relative to `DIR` |
 | `node_rejected` | the first candidate that specifies Node does so in a form the script does not accept | `true` |
 | `pnpm` | the root `package.json` pins a pnpm release | the release version, `X.Y.Z` with an optional `-prerelease` |
-| `pnpm_rejected` | the root `package.json` names pnpm in a form no install can use | `true` |
+| `pnpm_rejected` | the root `package.json` names pnpm in a form other than one exact release | `true` |
 
 A key whose condition does not hold is not printed, so no value is ever
 empty. Every value is checked against its form in the table before it
@@ -78,12 +78,19 @@ stops at the first that specifies Node:
 
 | Candidate | Specifies Node when | Accepted when |
 | --- | --- | --- |
-| `package.json`'s `devEngines.runtime`, an object or an array of objects | an entry whose `name` is `node` has a `version`, or more than one entry is named `node` | exactly one entry is named `node`, and its `version` is a version string |
-| `mise.toml`, then `.mise.toml` | outside `#` comments, a table header or the key of a `key = value` line mentions `node`, `nodejs` or `core:node` | the file's only such mention is one key under the `[tools]` header, and its value is one quoted version |
+| `.mise.toml`, then `mise.toml` | outside `#` comments, a table header or the key of a `key = value` line mentions `node`, `nodejs` or `core:node` | the file's only such mention is one key under the `[tools]` header, and its value is one quoted version |
 | `.tool-versions` | a line, after any `#` comment is removed, has `node` or `nodejs` as its first word | exactly one line names `node` or `nodejs`, and it holds that word and one version |
+| `package.json`'s `devEngines.runtime`, an object or an array of objects | an entry whose `name` is `node` has a `version`, or more than one entry is named `node` | exactly one entry is named `node`, and its `version` is a version string |
 
-A lone `devEngines.runtime` node entry with no `version` pins nothing,
-so the search goes on to `mise.toml`.
+The order follows what a developer's shell runs. mise, or an asdf-style
+tool reading `.tool-versions`, installs and activates Node first, and
+`devEngines.runtime` is only consulted afterwards, by the package
+manager that Node runs. `.mise.toml` comes before `mise.toml` because
+mise lets it override `mise.toml`: with both pinning Node in one
+directory, mise 2026.12.10 resolves the `.mise.toml` version.
+
+A lone `devEngines.runtime` node entry with no `version` pins nothing.
+It is the last candidate, so the script then prints no `node` line.
 
 These are not candidates:
 
@@ -95,12 +102,14 @@ These are not candidates:
 ### Accepted versions
 
 A version is `MAJOR`, `MAJOR.MINOR` or `MAJOR.MINOR.PATCH` in decimal
-digits, optionally prefixed `v`. `node` is the version without the `v`.
+digits, each component `0` or a number with no leading zero, optionally
+prefixed `v`. `node` is the version without the `v`.
 
 Anything else is rejected: a range such as `>=22` or `^22`, any `lts/`
-alias, `lts`, `latest`, `node`, more than one version. A range, an
-alias or a list of versions is not a pin, because different consumers
-would resolve it to different versions.
+alias, `lts`, `latest`, `node`, a version with a leading zero such as
+`022` or `22.04.0`, more than one version. A range, an alias or a list
+of versions is not a pin, because different consumers would resolve it
+to different versions.
 
 ### How a mise file is read
 
@@ -111,6 +120,11 @@ own, which `core:node` contains. A line mentions Node when it is a
 table header holding a Node name, or when the key of a `key = value`
 on it holds one. A string value that holds a Node name, such as
 `run = "node build.js"`, is not a mention.
+
+A string opened by `'''` or `"""` counts as quoted and closes only at
+the same three quotes, so a single quote character inside one never
+hides a Node key later on the same line: `x = '''it's''', node = 1`
+mentions Node.
 
 The one accepted form is a line under the `[tools]` header whose key is
 `node`, `nodejs` or `core:node`, bare or quoted, and whose value is one
@@ -169,16 +183,22 @@ itself.
 
 When the first candidate that specifies Node is not accepted, the
 script prints `node_rejected=true`, prints no `node` or `node_source`,
-writes a warning, and reads no later candidate. A rejected `mise.toml`
-is therefore never rescued by a valid `.tool-versions` behind it.
+writes a warning, and reads no later candidate. A rejected `.mise.toml`
+is therefore never rescued by a valid `mise.toml` beside it, nor a
+rejected `mise.toml` by a valid `.tool-versions` behind it.
+
+An `awk` that fails, or prints nothing, while reading a mise file or
+`.tool-versions` rejects that file the same way, with a warning that
+the file could not be read for its Node version. A broken reader never
+passes for a file that pins nothing.
 
 A caller treats `node_rejected` as a failure, not as "no Node pinned".
 
 ### An unusable `package.json`
 
 A root `package.json` that exists but does not parse as one JSON object
-gets a warning and is skipped as a Node candidate. The search continues
-with `mise.toml`.
+gets a warning and specifies no Node. The candidates before it are read
+as usual, so a pin in a mise file or `.tool-versions` still decides.
 
 ### No Node pinned
 
@@ -192,6 +212,10 @@ candidates.
 
 pnpm is read from the root `package.json` and nowhere else, from
 `devEngines.packageManager` first and `packageManager` second.
+
+A pnpm release version is `X.Y.Z` with an optional `-prerelease`, each
+of `X`, `Y` and `Z` `0` or a number with no leading zero, so `010.4.1`
+is not one.
 
 ### `devEngines.packageManager`
 
@@ -248,8 +272,8 @@ accepts there. No warning quotes anything read from a file, so a
 version file's content never reaches a build log through one:
 
 ```text
-toolchain-versions: warning: mise.toml: Node is not pinned in an accepted form; accepted: [tools] node, nodejs or core:node set to one quoted MAJOR, MAJOR.MINOR or MAJOR.MINOR.PATCH, optionally prefixed v
-toolchain-versions: warning: package.json packageManager: pnpm is not pinned in an accepted form; accepted: pnpm@X.Y.Z with an optional -prerelease, then an optional +suffix
+toolchain-versions: warning: mise.toml: Node is not pinned in an accepted form; accepted: [tools] node, nodejs or core:node set to one quoted MAJOR, MAJOR.MINOR or MAJOR.MINOR.PATCH, optionally prefixed v, no component with a leading zero
+toolchain-versions: warning: package.json packageManager: pnpm is not pinned in an accepted form; accepted: pnpm@X.Y.Z with an optional -prerelease, no component of X.Y.Z with a leading zero, then an optional +suffix
 toolchain-versions: warning: package.json does not parse as a JSON object; skipped
 ```
 
@@ -258,7 +282,7 @@ toolchain-versions: warning: package.json does not parse as a JSON object; skipp
 | Exit | Meaning |
 | --- | --- |
 | 0 | the versions were reported, warnings and rejections included |
-| 2 | more than one argument, a `DIR` that is not a directory, or no `jq` on `PATH`. Stderr carries a `toolchain-versions: error:` line and stdout is empty |
+| 2 | more than one argument, a `DIR` that is not a directory, or no `jq` or no `awk` on `PATH`. Stderr carries a `toolchain-versions: error:` line and stdout is empty |
 
 A rejection is not an exit status. `node_rejected` and `pnpm_rejected`
 arrive on stdout with exit 0, so a caller that only checks the exit
@@ -292,7 +316,7 @@ steps:
 
 A non-zero exit of the script fails the `toolchain` step itself. An
 unset key reads as the empty string, which is what the `!= ''` guards
-test. The runner needs `jq` on `PATH`.
+test. The runner needs `jq` and `awk` on `PATH`.
 
 `pnpm/action-setup` compares its `version` input with the root
 `package.json`'s `packageManager` and fails the step with
@@ -329,8 +353,8 @@ phases:
 
 The recipe needs buildspec `version: 0.2`, which runs every command in
 one shell, so the variables `.` sets are still set in the commands
-after it. It also needs `jq`, `n` and `npm` on the build image's
-`PATH`.
+after it. It also needs `jq`, `awk`, `n` and `npm` on the build
+image's `PATH`.
 
 ## Verifying
 
