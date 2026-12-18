@@ -15,8 +15,8 @@
 #     name the text a case marks with a leading `!`.
 #
 # The usage-error cases assert instead exit 2, no stdout, that reading that
-# stdout with `.` sets none of the output variables, and an error line on
-# stderr.
+# stdout with `.` sets none of the output variables, and stderr exactly the
+# one error line the check the case exists for prints.
 #
 # Exit codes:
 #   0 -- all cases pass
@@ -172,14 +172,16 @@ expect() {
   echo "PASS [$name]"
 }
 
-# expect_usage <name> <PATH> <arg>... -- runs the script with <arg>... under
-# <PATH>, or the caller's PATH when it is empty, and asserts exit 2, no
-# stdout, that `.` of that stdout sets none of the output variables, and an
-# error line on stderr.
+# expect_usage <name> <PATH> <message> <arg>... -- runs the script with
+# <arg>... under <PATH>, or the caller's PATH when it is empty, and asserts
+# exit 2, no stdout, that `.` of that stdout sets none of the output
+# variables, and stderr exactly the line `toolchain-versions: error:
+# <message>`.
 expect_usage() {
-  local name="$1" path="$2"
-  shift 2
+  local name="$1" path="$2" message="$3"
+  shift 3
   : > "$TMP/expected"
+  printf 'toolchain-versions: error: %s\n' "$message" > "$TMP/expected-err"
   if [ -n "$path" ]; then
     PATH="$path" "$BASH_BIN" "$TV" "$@" > "$TMP/out" 2> "$TMP/err"
   else
@@ -192,8 +194,8 @@ expect_usage() {
     report_fail "$name" "expected no stdout"
   elif ! sourced_as_expected "$name"; then
     :
-  elif ! grep -q '^toolchain-versions: error: ' "$TMP/err"; then
-    report_fail "$name" "expected an error line on stderr"
+  elif ! cmp -s "$TMP/expected-err" "$TMP/err"; then
+    report_fail "$name" "stderr differs; expected: $(cat "$TMP/expected-err")"
   else
     pass=$((pass + 1))
     echo "PASS [$name] (exit 2)"
@@ -588,28 +590,34 @@ GH=false
 # =====================================================================
 # exit 2
 # =====================================================================
+# Each case's PATH holds jq and awk unless the case removes one, so only the
+# check the case exists for can stop the run.
 fixture usage-two-arguments
-expect_usage "two arguments" "" "$F" "$F"
+expect_usage "two arguments" "" \
+  "takes at most one argument, got 2; usage: toolchain-versions.sh [DIR]" "$F" "$F"
 
 fixture usage-a-file
 put a-file 'x'
-expect_usage "a file, not a directory" "" "$F/a-file"
+expect_usage "a file, not a directory" "" "'$F/a-file' is not a directory" "$F/a-file"
 
 fixture usage-missing-path
-expect_usage "a missing path" "" "$F/missing"
+expect_usage "a missing path" "" "'$F/missing' is not a directory" "$F/missing"
 
 fixture usage-empty-path
-expect_usage "an empty path" "" ""
+expect_usage "an empty path" "" "'' is not a directory" ""
+
+JQ_BIN="$(command -v jq)"
+AWK_BIN="$(command -v awk)"
 
 fixture usage-no-jq
 mkdir -p "$TMP/no-jq"
-expect_usage "no jq on PATH" "$TMP/no-jq" "$F"
+ln -s "$AWK_BIN" "$TMP/no-jq/awk"
+expect_usage "no jq on PATH" "$TMP/no-jq" "jq is required, and no jq is on PATH" "$F"
 
 fixture usage-no-awk
-JQ_BIN="$(command -v jq)"
 mkdir -p "$TMP/no-awk"
 ln -s "$JQ_BIN" "$TMP/no-awk/jq"
-expect_usage "no awk on PATH" "$TMP/no-awk" "$F"
+expect_usage "no awk on PATH" "$TMP/no-awk" "awk is required, and no awk is on PATH" "$F"
 
 # =====================================================================
 # an awk that fails or prints nothing rejects the candidate it read
