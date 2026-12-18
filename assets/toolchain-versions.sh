@@ -29,7 +29,8 @@
 #                  asdf-style tool starts Node before its package manager
 #                  reads devEngines
 #   node_source    the file `node` came from, relative to DIR
-#   node_rejected  true: that first candidate is not a single exact version
+#   node_rejected  true: that first candidate is not a single exact version,
+#                  or its reader failed or printed nothing
 #   pnpm           the pnpm release package.json pins, in
 #                  devEngines.packageManager or else packageManager
 #   pnpm_rejected  true: the field that decides pnpm is not a release
