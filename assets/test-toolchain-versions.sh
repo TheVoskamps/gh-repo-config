@@ -417,6 +417,16 @@ reject_mise 'mise inline table node key after a double-quoted value holding #' '
 reject_mise "mise inline table node key after a single-quoted value holding #" "tools = { ruby = '3#x', node = '22' }"
 reject_mise 'mise [tools."#".node] table, # in a double-quoted header key' '[tools."#".node]' 'version = "22"'
 reject_mise "mise [tools.'#'.node] table, # in a single-quoted header key" "[tools.'#'.node]" 'version = "22"'
+reject_mise 'mise [tools] line inside a """ string under [env] is no header' '[env]' 'X = """' '[tools]' '"""' 'node = "22"'
+reject_mise "mise [tools] line inside a ''' string under [env] is no header" '[env]' "X = '''a" '[tools]' "b'''" 'node = "22"'
+
+fixture mise-bracket-line-in-array
+put mise.toml '[tools]' '"aqua:x" = [' '  ["a"],' ']' 'node = "22"'
+expect "a [-led line inside a multi-line mise array is no header" 0 "" node=22 node_source=mise.toml
+
+fixture mise-header-after-closed-string
+put mise.toml '[env]' 'X = """' 'a = "[b]"' '"""' '[tools]' 'node = "22"'
+expect "a header after a closed multi-line mise string is read" 0 "" node=22 node_source=mise.toml
 
 fixture reject-devengines-number
 put package.json '{"devEngines": {"runtime": {"name": "node", "version": 22}}}'
