@@ -155,9 +155,12 @@ Reading lines rather than TOML leaves these accepted limits:
 - **A key name spelled with an escape sequence is not recognised.**
   `"\u006eode" = "22"`, which TOML reads as the key `node`, is passed
   over as naming no Node.
-- **A multi-line value is not parsed.** Each of its lines is read on
-  its own, so a line of a multi-line string that reads as
-  `node = …` counts as a Node key and rejects the file.
+- **A multi-line value is not parsed.** A line inside a `'''` or `"""`
+  string, or inside a `[` array, that an earlier line left open is
+  never read as a table header: a `[tools]` there opens no table, and a
+  `[tools.node]` there is no mention of Node. Its keys are still read
+  as on any other line, so a line there that reads as `node = …` counts
+  as a Node key and rejects the file, under `[tools]` included.
 - **A quoted string value is never read as a key**, whatever `=` or
   Node name it holds, on the line that opens it.
 - **No UTF-8 byte-order mark is stripped**, here or in
