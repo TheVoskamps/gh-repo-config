@@ -132,10 +132,9 @@ package_results() {
 #
 # One left-to-right scan reads each line, tracking double- and
 # single-quoted strings, the triple-quoted ''' and """ forms included, and
-# ends the line at the first # outside them. A
-# header line mentions Node when what the scan kept holds node or nodejs as
-# a word, which core:node does, and any other line when one of its keys
-# does. A key is the text before an `=` outside every quoted string, back
+# ends the line at the first # outside them. A header line mentions Node
+# when what the scan kept holds node or nodejs as a word, which core:node
+# does, and any other line when one of its keys does. A key is the text before an `=` outside every quoted string, back
 # to the previous such `=`, `,`, `{` or `[`; so a dotted key, a quoted key
 # and a key inside an inline table naming Node each count, and a value
 # naming Node, quoted or in an array, on the line it opens on does not.
@@ -151,8 +150,9 @@ mise_result() {
     # fails to match nodejs?[^a-z] against `node =`, hence (js)?.
     function names_node(s) { return s ~ /(^|[^A-Za-z0-9_-])node(js)?([^A-Za-z0-9_-]|$)/ }
     # scan(s) -- returns s up to its first # outside every quoted string,
-    # and sets named when a key before an = names Node, first to the key
-    # before the first such =, and value to the kept text after it.
+    # and sets named when a key before an = outside them names Node, first
+    # to the key before the first = outside them, whether or not it names
+    # Node, and value to the kept text after that first =.
     # A string opened by three of one quote closes only at the same three,
     # which take up to two more of that quote with them, as TOML lets a
     # multi-line string end in one or two of its own quote.
@@ -209,9 +209,8 @@ mise_result() {
 }
 
 # tool_versions_result <path> -- reads DIR/<path> as a .tool-versions file
-# and prints `none` when
-# no line names node or nodejs, `ok <version>` when exactly one does and
-# holds one version, and `rejected` otherwise.
+# and prints `none` when no line names node or nodejs, `ok <version>` when
+# exactly one does and holds one version, and `rejected` otherwise.
 tool_versions_result() {
   LC_ALL=C awk -v ere="$NODE_ERE" '
     { sub(/\r$/, ""); sub(/#.*/, "") }
