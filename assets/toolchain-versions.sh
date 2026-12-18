@@ -23,8 +23,11 @@
 # appended to $GITHUB_OUTPUT or read with `.` as it stands:
 #
 #   node           MAJOR, MAJOR.MINOR or MAJOR.MINOR.PATCH, from the first
-#                  of package.json devEngines.runtime, mise.toml, .mise.toml
-#                  and .tool-versions that specifies Node
+#                  of .mise.toml, mise.toml, .tool-versions and package.json
+#                  devEngines.runtime that specifies Node: the order a
+#                  developer's shell activates them in, since mise or an
+#                  asdf-style tool starts Node before its package manager
+#                  reads devEngines
 #   node_source    the file `node` came from, relative to DIR
 #   node_rejected  true: that first candidate is not a single exact version
 #   pnpm           the pnpm release package.json pins, in
@@ -37,7 +40,8 @@
 #
 # Exit codes:
 #   0 -- the versions were reported, warnings included
-#   2 -- more than one argument, DIR is not a directory, or no jq on PATH
+#   2 -- more than one argument, DIR is not a directory, or no jq or no awk
+#        on PATH
 
 set -euo pipefail
 
@@ -56,13 +60,20 @@ fi
 if ! command -v jq >/dev/null 2>&1; then
   die "jq is required, and no jq is on PATH"
 fi
+if ! command -v awk >/dev/null 2>&1; then
+  die "awk is required, and no awk is on PATH"
+fi
 
 # A Node version, optionally prefixed v, and a pnpm release, unanchored.
-NODE_ERE='v?[0-9]+([.][0-9]+)?([.][0-9]+)?'
-PNPM_ERE='[0-9]+[.][0-9]+[.][0-9]+(-[0-9A-Za-z-]+([.][0-9A-Za-z-]+)*)?'
+# Each numeric component is 0 or has no leading zero. Neither uses an
+# interval expression, which not every awk supports.
+NUM_ERE='(0|[1-9][0-9]*)'
+VERSION_ERE="${NUM_ERE}([.]${NUM_ERE})?([.]${NUM_ERE})?"
+NODE_ERE="v?${VERSION_ERE}"
+PNPM_ERE="${NUM_ERE}[.]${NUM_ERE}[.]${NUM_ERE}(-[0-9A-Za-z-]+([.][0-9A-Za-z-]+)*)?"
 
-NODE_FORM='MAJOR, MAJOR.MINOR or MAJOR.MINOR.PATCH, optionally prefixed v'
-PNPM_FORM='X.Y.Z with an optional -prerelease'
+NODE_FORM='MAJOR, MAJOR.MINOR or MAJOR.MINOR.PATCH, optionally prefixed v, no component with a leading zero'
+PNPM_FORM='X.Y.Z with an optional -prerelease, no component of X.Y.Z with a leading zero'
 
 warn() {
   if [ "${GITHUB_ACTIONS-}" = true ]; then
@@ -120,7 +131,8 @@ package_results() {
 # otherwise.
 #
 # One left-to-right scan reads each line, tracking double- and
-# single-quoted strings, and ends the line at the first # outside them. A
+# single-quoted strings, the triple-quoted ''' and """ forms included, and
+# ends the line at the first # outside them. A
 # header line mentions Node when what the scan kept holds node or nodejs as
 # a word, which core:node does, and any other line when one of its keys
 # does. A key is the text before an `=` outside every quoted string, back
@@ -141,15 +153,25 @@ mise_result() {
     # scan(s) -- returns s up to its first # outside every quoted string,
     # and sets named when a key before an = names Node, first to the key
     # before the first such =, and value to the kept text after it.
-    function scan(s,    i, c, k, quote, eq) {
+    # A string opened by three of one quote closes only at the same three,
+    # which take up to two more of that quote with them, as TOML lets a
+    # multi-line string end in one or two of its own quote.
+    function scan(s,    i, c, k, quote, eq, n) {
       k = ""; quote = ""; named = eq = 0; first = ""
       for (i = 1; i <= length(s); i++) {
         c = substr(s, i, 1)
         if (quote != "") {
+          if (length(quote) == 3 && substr(s, i, 3) == quote) {
+            for (n = 0; n < 2 && substr(s, i + 3, 1) == c; n++) { k = k c; i++ }
+            k = k quote; i += 2; quote = ""; continue
+          }
           if (c == quote) quote = ""
-          else if (c == "\\" && quote == "\"") { i++; c = c substr(s, i, 1) }
+          else if (c == "\\" && substr(quote, 1, 1) == "\"") { i++; c = c substr(s, i, 1) }
         } else if (c == "#") break
-        else if (c == "\"" || c == q) quote = c
+        else if (c == "\"" || c == q) {
+          if (substr(s, i, 3) == c c c) { quote = c c c; k = k quote; i += 2; continue }
+          quote = c
+        }
         else if (c == "=") {
           if (names_node(k)) named = 1
           if (!eq) { eq = i; first = k }
@@ -186,7 +208,8 @@ mise_result() {
   ' < "$dir/$1" 2>/dev/null
 }
 
-# tool_versions_result -- reads DIR/.tool-versions and prints `none` when
+# tool_versions_result <path> -- reads DIR/<path> as a .tool-versions file
+# and prints `none` when
 # no line names node or nodejs, `ok <version>` when exactly one does and
 # holds one version, and `rejected` otherwise.
 tool_versions_result() {
@@ -201,7 +224,7 @@ tool_versions_result() {
       else if (lines > 1 || bad) print "rejected"
       else print "ok " found
     }
-  ' < "$dir/.tool-versions" 2>/dev/null
+  ' < "$dir/$1" 2>/dev/null
 }
 
 node=
@@ -211,19 +234,37 @@ pnpm=
 pnpm_rejected=
 
 # node_from <path> <result> <accepted form> -- applies a candidate's result,
-# and fails when the candidate does not specify Node.
+# and fails when the candidate does not specify Node. A result that is not
+# `none`, `rejected` or `ok` and a version without its v, such as the empty
+# one a failed awk leaves, is rejected with a warning of its own, so a
+# reader that breaks never passes for a file that pins nothing.
 node_from() {
   case $2 in
-    "ok "*)
-      node=${2#ok }
-      node_source=$1
-      ;;
+    none) return 1 ;;
     rejected)
       node_rejected=true
       warn "$1: Node is not pinned in an accepted form; accepted: $3"
       ;;
-    *) return 1 ;;
+    *)
+      if [[ $2 =~ $NODE_RESULT_RE ]]; then
+        node=${2#ok }
+        node_source=$1
+      else
+        node_rejected=true
+        warn "$1: the file could not be read for its Node version; accepted: $3"
+      fi
+      ;;
   esac
+}
+NODE_RESULT_RE="^ok $VERSION_ERE\$"
+
+# awk_candidate <path> <reader> <accepted form> -- applies the result
+# <reader> prints for the candidate DIR/<path>, a reader that fails
+# counting as one that printed nothing.
+awk_candidate() {
+  local result
+  result=$("$2" "$1") || result=
+  node_from "$1" "$result" "$3"
 }
 
 node_result=none
@@ -239,15 +280,16 @@ if readable package.json; then
 fi
 
 mise_form="[tools] node, nodejs or core:node set to one quoted $NODE_FORM"
-if node_from package.json "$node_result" "exactly one devEngines.runtime entry named node, whose version is $NODE_FORM"; then
+if readable .mise.toml && awk_candidate .mise.toml mise_result "$mise_form"; then
   :
-elif readable mise.toml && node_from mise.toml "$(mise_result mise.toml)" "$mise_form"; then
+elif readable mise.toml && awk_candidate mise.toml mise_result "$mise_form"; then
   :
-elif readable .mise.toml && node_from .mise.toml "$(mise_result .mise.toml)" "$mise_form"; then
+elif readable .tool-versions && awk_candidate .tool-versions tool_versions_result \
+  "exactly one node or nodejs line holding one version, $NODE_FORM"; then
   :
-elif readable .tool-versions; then
-  node_from .tool-versions "$(tool_versions_result)" \
-    "exactly one node or nodejs line holding one version, $NODE_FORM" || true
+else
+  node_from package.json "$node_result" \
+    "exactly one devEngines.runtime entry named node, whose version is $NODE_FORM" || true
 fi
 
 case $pnpm_result in
