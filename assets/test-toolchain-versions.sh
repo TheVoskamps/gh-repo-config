@@ -97,8 +97,10 @@ sourced_as_expected() {
 }
 
 # The case `expect` runs reads the fixture as `.`, with no argument, when
-# NO_ARG is not empty.
+# NO_ARG is not empty, and runs the script under TV_PATH as its PATH when
+# that is not empty.
 NO_ARG=
+TV_PATH=
 
 # expect <name> <warnings> <stderr-needle> [<key=value>...] -- runs the
 # script on the fixture and asserts exit 0, stdout exactly the given lines,
@@ -114,10 +116,11 @@ expect() {
   else
     : > "$TMP/expected"
   fi
+  local run_path="${TV_PATH:-$PATH}"
   if [ -n "$NO_ARG" ]; then
-    (cd "$F" && GITHUB_ACTIONS="$GH" "$BASH_BIN" "$TV") > "$TMP/out" 2> "$TMP/err"
+    (cd "$F" && PATH="$run_path" GITHUB_ACTIONS="$GH" "$BASH_BIN" "$TV") > "$TMP/out" 2> "$TMP/err"
   else
-    GITHUB_ACTIONS="$GH" "$BASH_BIN" "$TV" "$F" > "$TMP/out" 2> "$TMP/err"
+    PATH="$run_path" GITHUB_ACTIONS="$GH" "$BASH_BIN" "$TV" "$F" > "$TMP/out" 2> "$TMP/err"
   fi
   local status=$?
   if [ "$status" -ne 0 ]; then
@@ -241,11 +244,6 @@ put real.toml '[tools]' 'node = "22"'
 ln -s real.toml "$F/mise.toml"
 expect "a candidate reached through a symlink is read" 0 "" node=22 node_source=mise.toml
 
-fixture devengines-no-version-mise
-put package.json '{"devEngines": {"runtime": {"name": "node"}}}'
-mise_node mise.toml 20
-expect "devEngines.runtime node entry with no version, beside mise.toml" 0 "" node=20 node_source=mise.toml
-
 fixture devengines-no-version-alone
 put package.json '{"devEngines": {"runtime": [{"name": "node"}]}}'
 expect "devEngines.runtime node entry with no version, no other candidate" 0 ""
@@ -253,20 +251,20 @@ expect "devEngines.runtime node entry with no version, no other candidate" 0 ""
 # =====================================================================
 # precedence between every adjacent pair of candidates
 # =====================================================================
-fixture precedence-devengines-mise
-put package.json '{"devEngines": {"runtime": {"name": "node", "version": "22.1.0"}}}'
-mise_node mise.toml 20
-expect "devEngines.runtime before mise.toml" 0 "" node=22.1.0 node_source=package.json
-
-fixture precedence-mise-dot-mise
-mise_node mise.toml 22
-mise_node .mise.toml 20
-expect "mise.toml before .mise.toml" 0 "" node=22 node_source=mise.toml
-
-fixture precedence-dot-mise-tool-versions
+fixture precedence-dot-mise-mise
 mise_node .mise.toml 22
+mise_node mise.toml 20
+expect ".mise.toml before mise.toml" 0 "" node=22 node_source=.mise.toml
+
+fixture precedence-mise-tool-versions
+mise_node mise.toml 22
 put .tool-versions 'node 20'
-expect ".mise.toml before .tool-versions" 0 "" node=22 node_source=.mise.toml
+expect "mise.toml before .tool-versions" 0 "" node=22 node_source=mise.toml
+
+fixture precedence-tool-versions-devengines
+put .tool-versions 'node 22'
+put package.json '{"devEngines": {"runtime": {"name": "node", "version": "20.1.0"}}}'
+expect ".tool-versions before devEngines.runtime" 0 "" node=22 node_source=.tool-versions
 
 fixture precedence-mise-without-node
 put mise.toml '[tools]' 'ruby = "3.3"'
@@ -305,12 +303,12 @@ expect "range >=22 in mise.toml, later candidate not read" 1 "mise.toml" node_re
 
 fixture reject-caret-devengines
 put package.json '{"devEngines": {"runtime": {"name": "node", "version": "^22"}}}'
-mise_node mise.toml 22
 expect "range ^22 in devEngines.runtime" 1 "package.json" node_rejected=true
 
 fixture reject-lts-star
 put .tool-versions 'node lts/*'
-expect "lts/* in .tool-versions" 1 ".tool-versions" node_rejected=true
+put package.json '{"devEngines": {"runtime": {"name": "node", "version": "22"}}}'
+expect "lts/* in .tool-versions, devEngines.runtime not read" 1 ".tool-versions" node_rejected=true
 
 fixture reject-lts-codename
 put package.json '{"devEngines": {"runtime": {"name": "node", "version": "lts/iron"}}}'
@@ -318,7 +316,28 @@ expect "lts/iron in devEngines.runtime" 1 "package.json" node_rejected=true
 
 fixture reject-lts-mise
 mise_node .mise.toml lts
-expect "lts in .mise.toml" 1 ".mise.toml" node_rejected=true
+mise_node mise.toml 22
+expect "lts in .mise.toml, mise.toml not read" 1 ".mise.toml" node_rejected=true
+
+i=0
+for version in 022 22.01 22.1.00 v022; do
+  i=$((i + 1))
+  fixture "reject-leading-zero-$i"
+  put package.json "{\"devEngines\": {\"runtime\": {\"name\": \"node\", \"version\": \"$version\"}}}"
+  expect "leading zero in devEngines.runtime: $version" 1 "package.json" node_rejected=true
+done
+
+fixture reject-leading-zero-mise
+mise_node mise.toml 022
+expect "leading zero in mise.toml" 1 "mise.toml" node_rejected=true
+
+fixture reject-leading-zero-tool-versions
+put .tool-versions 'node 22.01'
+expect "leading zero in .tool-versions" 1 ".tool-versions" node_rejected=true
+
+fixture zero-components
+put .tool-versions 'node 0.10.0'
+expect "a component that is 0 is accepted" 0 "" node=0.10.0 node_source=.tool-versions
 
 fixture reject-latest
 mise_node mise.toml latest
@@ -334,7 +353,6 @@ expect "devEngines.runtime array with two node entries" 1 "package.json" node_re
 
 fixture reject-two-node-entries-no-version
 put package.json '{"devEngines": {"runtime": [{"name": "node"}, {"name": "node"}]}}'
-mise_node mise.toml 20.1.0
 expect "devEngines.runtime array with two node entries, neither with a version" 1 "package.json" node_rejected=true
 
 fixture reject-home-jq
@@ -386,6 +404,9 @@ reject_mise 'mise top-level tools inline table' 'tools = { node = "22" }'
 reject_mise 'mise top-level tools inline table, quoted nodejs after another tool' "tools = { python = '3.12', 'nodejs' = '22' }"
 reject_mise 'mise top-level tools inline table over several lines' 'tools = {' '  python = "3.12",' '  node = "22",' '}'
 reject_mise 'mise node key after a single-quoted string holding = and "' '[tools]' "a = 'x = \"', node = \"22\""
+reject_mise "mise node key after a ''' string holding an apostrophe" '[tools]' "x = '''it's''', node = \"20\""
+reject_mise 'mise node key after a """ string holding a double quote' '[tools]' 'x = """a"b""", node = "20"'
+reject_mise "mise node key after a ''' string ending in an apostrophe" '[tools]' "x = '''it'''', node = \"20\""
 reject_mise 'mise node key under another table' '[env]' 'node = "20"' '[tools]' 'ruby = "3.3"'
 reject_mise 'mise [tools] node key and a [tools.node] table' '[tools]' 'node = "22"' '[tools.node]' 'version = "22"'
 reject_mise 'mise inline table node key after a double-quoted "#"' 'tools = { a = "#", node = "22" }'
@@ -397,7 +418,6 @@ reject_mise "mise [tools.'#'.node] table, # in a single-quoted header key" "[too
 
 fixture reject-devengines-number
 put package.json '{"devEngines": {"runtime": {"name": "node", "version": 22}}}'
-mise_node mise.toml 22
 expect "devEngines.runtime version that is a number" 1 "package.json" node_rejected=true
 
 fixture reject-tool-versions-bare
@@ -503,7 +523,7 @@ put package.json '{"devEngines": {"runtime": {"name": "node", "version": "22.11.
 expect "Node and pnpm together, in output order" 0 "" node=22.11.0 node_source=package.json pnpm=9.15.0
 
 i=0
-for pin in 'pnpm@' 'pnpm@9' 'pnpm@latest' 'pnpm@file:../x' 'pnpm@9.15.0;touch x'; do
+for pin in 'pnpm@' 'pnpm@9' 'pnpm@latest' 'pnpm@file:../x' 'pnpm@9.15.0;touch x' 'pnpm@09.15.0' 'pnpm@9.015.0' 'pnpm@9.15.00'; do
   i=$((i + 1))
   fixture "pnpm-rejected-$i"
   put package.json "{\"packageManager\": \"$pin\"}"
@@ -525,6 +545,14 @@ expect "devEngines.packageManager before a different packageManager" 0 "" pnpm=1
 fixture pnpm-devengines-range
 put package.json '{"devEngines": {"packageManager": {"name": "pnpm", "version": ">=10"}}, "packageManager": "pnpm@10.1.0"}'
 expect "range in devEngines.packageManager" 1 "devEngines.packageManager" pnpm_rejected=true
+
+fixture pnpm-devengines-leading-zero
+put package.json '{"devEngines": {"packageManager": {"name": "pnpm", "version": "10.01.0"}}}'
+expect "leading zero in devEngines.packageManager" 1 "devEngines.packageManager" pnpm_rejected=true
+
+fixture pnpm-zero-components
+put package.json '{"packageManager": "pnpm@10.0.0"}'
+expect "a pnpm component that is 0 is accepted" 0 "" pnpm=10.0.0
 
 fixture pnpm-devengines-two-entries
 put package.json '{"devEngines": {"packageManager": [{"name": "pnpm", "version": "10.1.0"}, {"name": "pnpm", "version": "9.15.0"}]}}'
@@ -568,6 +596,46 @@ expect_usage "a missing path" "" "$F/missing"
 expect_usage "an empty path" "" ""
 mkdir -p "$TMP/no-jq"
 expect_usage "no jq on PATH" "$TMP/no-jq" "$F"
+JQ_BIN="$(command -v jq)"
+mkdir -p "$TMP/no-awk"
+ln -s "$JQ_BIN" "$TMP/no-awk/jq"
+expect_usage "no awk on PATH" "$TMP/no-awk" "$F"
+
+# =====================================================================
+# an awk that fails or prints nothing rejects the candidate it read
+# =====================================================================
+# fake_awk <name> <exit status> -- a PATH directory holding jq and an awk
+# that prints nothing and exits with <exit status>.
+fake_awk() {
+  mkdir -p "$TMP/$1"
+  ln -s "$JQ_BIN" "$TMP/$1/jq"
+  printf '#!/bin/sh\nexit %s\n' "$2" > "$TMP/$1/awk"
+  chmod +x "$TMP/$1/awk"
+}
+fake_awk awk-fails 1
+fake_awk awk-silent 0
+
+fixture awk-fails-mise
+mise_node mise.toml 20
+put package.json '{"devEngines": {"runtime": {"name": "node", "version": "22"}}}'
+TV_PATH="$TMP/awk-fails"
+expect "a failing awk on mise.toml" 1 "mise.toml: the file could not be read" node_rejected=true
+
+fixture awk-silent-mise
+put .mise.toml '[tools]' 'node = "20"'
+TV_PATH="$TMP/awk-silent"
+expect "an awk printing nothing on .mise.toml" 1 ".mise.toml: the file could not be read" node_rejected=true
+
+fixture awk-fails-tool-versions
+put .tool-versions 'node 20'
+TV_PATH="$TMP/awk-fails"
+expect "a failing awk on .tool-versions" 1 ".tool-versions: the file could not be read" node_rejected=true
+
+fixture awk-silent-tool-versions
+put .tool-versions 'node 20'
+TV_PATH="$TMP/awk-silent"
+expect "an awk printing nothing on .tool-versions" 1 ".tool-versions: the file could not be read" node_rejected=true
+TV_PATH=
 
 # DIR defaults to `.`.
 fixture default-dir
