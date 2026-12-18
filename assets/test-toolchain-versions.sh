@@ -379,8 +379,11 @@ fixture reject-mise-unquoted
 put mise.toml '[tools]' 'node = 22'
 expect "mise [tools] node unquoted" 1 "mise.toml" node_rejected=true
 
-# Every other spelling of a Node tool a mise file can hold, each beside a
-# valid .tool-versions that is not read.
+# reject_mise <name> <line>... -- writes the lines to mise.toml beside a
+# valid .tool-versions and asserts that the mise.toml pin is rejected with
+# one warning naming mise.toml, and that the .tool-versions is not read.
+# The cases below are every other spelling of a Node tool a mise file can
+# hold.
 i=0
 reject_mise() {
   local name="$1"
