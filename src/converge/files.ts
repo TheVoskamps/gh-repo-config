@@ -118,6 +118,10 @@ const VERBATIM_SCRIPTS: readonly string[] = [
   // `$GITHUB_ACTION_PATH/../../scripts/`.
   "codeartifact-auth.sh",
   "test-codeartifact-auth.sh",
+  // The repo's pinned Node and pnpm versions, for workflows, buildspecs
+  // and developers alike, + its self-test. No payload runs it.
+  "toolchain-versions.sh",
+  "test-toolchain-versions.sh",
 ];
 
 /**
