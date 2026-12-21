@@ -150,8 +150,9 @@ DASEL
 # Prints "<field> <version>" for the field that decides pnpm;
 # "rejected devEngines.packageManager" when that field has more than one
 # pnpm entry, or its one pnpm entry has a version that is not a string; and
-# "none" when neither field names pnpm. A packageManager that is not a
-# string names no pnpm. <version> is not yet validated.
+# "none" when neither field decides it: no pnpm entry, or one with no
+# version, and a packageManager naming no pnpm. A packageManager that is
+# not a string names no pnpm. <version> is not yet validated.
 append PNPM_QUERY <<'DASEL'
 $field = "packageManager"; $name = "pnpm";
 DASEL
