@@ -716,6 +716,30 @@ TV_PATH="$TMP/dasel-fails"
 expect ".tool-versions is read without dasel" 0 "" node=20 node_source=.tool-versions
 TV_PATH=
 
+# A dasel whose query, given no -c or --config, fails as one does on a
+# ~/dasel.yaml that does not parse, and otherwise runs the dasel on PATH.
+# dasel finds ~/dasel.yaml through the account's passwd entry rather than
+# HOME, so no HOME fixture stands in for this.
+REAL_DASEL=$(command -v dasel)
+mkdir -p "$TMP/dasel-bad-config"
+printf '%s\n' '#!/bin/sh' \
+  "if [ \"\$1\" != version ]; then" \
+  "  for a in \"\$@\"; do" \
+  "    case \$a in -c | --config | --config=*) exec \"$REAL_DASEL\" \"\$@\" ;; esac" \
+  '  done' \
+  '  echo "dasel: error: error parsing config file" >&2' \
+  '  exit 1' \
+  'fi' \
+  "exec \"$REAL_DASEL\" \"\$@\"" > "$TMP/dasel-bad-config/dasel"
+chmod +x "$TMP/dasel-bad-config/dasel"
+
+fixture dasel-default-config
+mise_node mise.toml 22
+put package.json '{"packageManager": "pnpm@9.15.0"}'
+TV_PATH="$TMP/dasel-bad-config"
+expect "a malformed default dasel config is never read" 0 "" node=22 node_source=mise.toml pnpm=9.15.0
+TV_PATH=
+
 # DIR defaults to `.`.
 fixture default-dir
 put .tool-versions 'node 22'

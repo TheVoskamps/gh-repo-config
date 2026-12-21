@@ -94,9 +94,12 @@ readable() {
 # query <format> <path> <query> -- runs the dasel query on DIR/<path> read
 # as <format> and prints its result as compact JSON, a string in double
 # quotes, and fails when dasel does. dasel's stderr goes nowhere, since its
-# parse errors quote the input.
+# parse errors quote the input. -c /dev/null names an empty config, since
+# without -c a query loads ~/dasel.yaml from the account's home directory,
+# whatever HOME says, and fails on every query when that file does not
+# parse.
 query() {
-  dasel -i "$1" -o json --compact "$3" < "$dir/$2" 2>/dev/null
+  dasel -c /dev/null -i "$1" -o json --compact "$3" < "$dir/$2" 2>/dev/null
 }
 
 # append <var> -- appends its stdin to the variable <var>. Each query below
