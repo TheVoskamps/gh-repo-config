@@ -99,42 +99,58 @@ query() {
   dasel -i "$1" -o json --compact "$3" < "$dir/$2" 2>/dev/null
 }
 
+# append <var> -- appends its stdin to the variable <var>. Each query below
+# is fed in from a quoted heredoc, so its $names stay dasel variables rather
+# than shell expansions, and is read with the read builtin, since the
+# script runs no program but dasel.
+append() {
+  local text
+  IFS= read -r -d '' text || true
+  printf -v "$1" '%s%s' "${!1-}" "$text"
+}
+
 # A query's `entries` prelude sets $entries to the objects named $name in
 # devEngines.<$field>, an object or an array of them, skipping every value
 # that is not an object with a string name, and $one to the single such
 # entry, or to an empty object when there is not exactly one.
-# shellcheck disable=SC2016  # $names here are dasel variables
-ENTRIES='
+append ENTRIES <<'DASEL'
 $de = $root.has("devEngines") ? $root.devEngines : null;
 $f = typeOf($de) == "map" ? ($de.has($field) ? $de.get($field) : null) : null;
 $list = typeOf($f) == "array" ? $f : [$f];
 $entries = $list.filter(typeOf($this) == "map" ? (has("name") ? (typeOf(name) == "string" ? name == $name : false) : false) : false);
 $one = len($entries) == 1 ? $entries[0] : {};
-'
+DASEL
 
 # Prints "map" when package.json is a single JSON object.
-# shellcheck disable=SC2016  # $names here are dasel variables
-PACKAGE_QUERY='typeOf($root)'
+append PACKAGE_QUERY <<'DASEL'
+typeOf($root)
+DASEL
 
 # Prints "none" when devEngines.runtime has no node entry, or one with no
 # version; "ok <version>" when its one node entry has a string version; and
 # "rejected" otherwise. <version> is not yet validated.
-# shellcheck disable=SC2016  # $names here are dasel variables
-RUNTIME_QUERY='$field = "runtime"; $name = "node";'"$ENTRIES"'
+append RUNTIME_QUERY <<'DASEL'
+$field = "runtime"; $name = "node";
+DASEL
+RUNTIME_QUERY+=$ENTRIES
+append RUNTIME_QUERY <<'DASEL'
 if (len($entries) == 0) { "none" }
 elseif (len($entries) > 1) { "rejected" }
 elseif ($one.has("version") == false) { "none" }
 elseif (typeOf($one.version) == "string") { "ok " + $one.version }
 else { "rejected" }
-'
+DASEL
 
 # Prints "<field> <version>" for the field that decides pnpm;
 # "rejected devEngines.packageManager" when that field has more than one
 # pnpm entry, or its one pnpm entry has a version that is not a string; and
 # "none" when neither field names pnpm. A packageManager that is not a
 # string names no pnpm. <version> is not yet validated.
-# shellcheck disable=SC2016  # $names here are dasel variables
-PNPM_QUERY='$field = "packageManager"; $name = "pnpm";'"$ENTRIES"'
+append PNPM_QUERY <<'DASEL'
+$field = "packageManager"; $name = "pnpm";
+DASEL
+PNPM_QUERY+=$ENTRIES
+append PNPM_QUERY <<'DASEL'
 $pm = $root.has("packageManager") ? $root.packageManager : null;
 $named = typeOf($pm) == "string" ? $pm.startsWith("pnpm@") : false;
 $parts = $named ? $pm.trimPrefix("pnpm@").split("+") : [""];
@@ -144,14 +160,13 @@ elseif ($one.has("version")) {
 }
 elseif ($named) { "packageManager " + $parts[0] }
 else { "none" }
-'
+DASEL
 
 # Prints "none" when the tools table has no node, nodejs or core:node key;
 # "ok <version>" when it has exactly one and its value is a string; and
 # "rejected" otherwise. <version> is not yet validated. Keys outside tools
 # are never read, as mise reads none of them for a tool.
-# shellcheck disable=SC2016  # $names here are dasel variables
-MISE_QUERY='
+append MISE_QUERY <<'DASEL'
 $tools = typeOf($root) == "map" ? ($root.has("tools") ? $root.tools : null) : null;
 $keys = typeOf($tools) == "map" ? $tools.keys().filter($this == "node" || $this == "nodejs" || $this == "core:node") : [];
 $value = len($keys) == 1 ? $tools.get($keys[0]) : null;
@@ -159,7 +174,7 @@ if (len($keys) == 0) { "none" }
 elseif (len($keys) > 1) { "rejected" }
 elseif (typeOf($value) == "string") { "ok " + $value }
 else { "rejected" }
-'
+DASEL
 
 # mise_result <path> -- prints the Node result of the mise file DIR/<path>:
 # `none`, `ok <version>` with any v removed, `rejected`, or `unreadable`
