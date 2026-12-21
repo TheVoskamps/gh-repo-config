@@ -128,10 +128,11 @@ elseif (typeOf($one.version) == "string") { "ok " + $one.version }
 else { "rejected" }
 '
 
-# Prints "<field> <version>" for the field that decides pnpm, and
-# "rejected <field>" when that field's value is not a string or
-# devEngines.packageManager has more than one pnpm entry; "none" when
-# neither field names pnpm. <version> is not yet validated.
+# Prints "<field> <version>" for the field that decides pnpm;
+# "rejected devEngines.packageManager" when that field has more than one
+# pnpm entry, or its one pnpm entry has a version that is not a string; and
+# "none" when neither field names pnpm. A packageManager that is not a
+# string names no pnpm. <version> is not yet validated.
 # shellcheck disable=SC2016  # $names here are dasel variables
 PNPM_QUERY='$field = "packageManager"; $name = "pnpm";'"$ENTRIES"'
 $pm = $root.has("packageManager") ? $root.packageManager : null;
