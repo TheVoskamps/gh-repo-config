@@ -6,7 +6,8 @@
 # a PATH holding only stubs and the few real tools it needs (mktemp, rm),
 # so it makes no network request and installs nothing outside a temp
 # dir. The stubs are uname, id, curl, sha256sum, shasum, sudo, install
-# and dasel; each records its arguments to a per-case log.
+# and dasel; curl, sha256sum, shasum, sudo and install record their
+# arguments to a per-case log.
 #
 # Cases:
 #   (a) linux/amd64, writable dir         -- downloads the v3.12.1 asset
@@ -147,8 +148,10 @@ new_bin() {
 DEFAULT_STUBS=(uname id curl sha256sum shasum sudo install)
 
 # Run the installer for case `$1` with the bin dir `$2`. Every further
-# argument is a NAME=value passed into the installer's otherwise empty
-# environment. Sets RUN_STATUS, RUN_LOG and RUN_CALLS.
+# argument is a NAME=value added to the installer's environment, which
+# otherwise holds only PATH, TMPDIR and the STUB_ defaults below; a
+# NAME=value for one of those overrides it. Sets RUN_STATUS, RUN_LOG and
+# RUN_CALLS.
 run_install() {
   local case_dir="$1" bin="$2"
   shift 2
@@ -169,7 +172,8 @@ run_install() {
   RUN_CALLS="$(cat "$case_dir/calls.log")"
 }
 
-# A fresh case dir holding a writable install dir, `bin` and `dest`.
+# Creates a fresh case dir holding the writable install dir `dest`, and
+# prints its path. `new_bin` adds the case's `bin`.
 new_case() {
   local dir="$TMP/case-$1"
   mkdir -p "$dir/dest"
