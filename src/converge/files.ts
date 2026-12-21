@@ -118,6 +118,10 @@ const VERBATIM_SCRIPTS: readonly string[] = [
   // `$GITHUB_ACTION_PATH/../../scripts/`.
   "codeartifact-auth.sh",
   "test-codeartifact-auth.sh",
+  // Pinned dasel installer + its self-test. No rendered workflow or
+  // action calls it; a repo's own CI runs it on demand.
+  "install-dasel.sh",
+  "test-install-dasel.sh",
 ];
 
 /**

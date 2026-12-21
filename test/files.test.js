@@ -86,6 +86,8 @@ test("buildDesiredFiles emits dependabot + codeql + pr-automation workflow/confi
     ".github/scripts/test-auto-rebase-lockfile-regen.sh",
     ".github/scripts/codeartifact-auth.sh",
     ".github/scripts/test-codeartifact-auth.sh",
+    ".github/scripts/install-dasel.sh",
+    ".github/scripts/test-install-dasel.sh",
     "CONTRIBUTORS",
     "LICENSE",
     "PATENTS",
@@ -299,6 +301,14 @@ test("scripts ship byte-for-byte verbatim (no token substitution applied)", () =
     if (!f.path.endsWith(".sh")) continue;
     const name = f.path.split("/").pop();
     assert.equal(f.content, readAssetText(name), `${name} must be verbatim`);
+  }
+});
+
+test("no rendered workflow or action calls the dasel installer, which callers run on demand", () => {
+  const files = buildDesiredFiles(CTX, SWEEPER_OPTIONS);
+  for (const f of files) {
+    if (f.path.endsWith(".sh")) continue;
+    assert.doesNotMatch(f.content, /install-dasel\.sh/, f.path);
   }
 });
 
