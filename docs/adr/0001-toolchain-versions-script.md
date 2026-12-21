@@ -70,9 +70,12 @@ Two properties of `dasel` shaped how the script runs it:
   holds, which keeps a version file's content out of a build log.
 
 A `dasel` run that fails on a file that exists is never read as a file
-that pins nothing: a mise file is rejected, and a `package.json` is
-skipped with a warning. A broken parser must not pass for a missing
-pin, because a missing pin installs nothing and says nothing.
+that pins nothing: a mise file is rejected, and a `package.json`
+rejects pnpm, and Node too when no earlier candidate specified it. A
+broken parser must not pass for a missing pin, because a missing pin
+installs nothing and says nothing. An earlier candidate that specifies
+Node has already decided it, so a `package.json` the script cannot read
+changes nothing there.
 
 ## A bash read loop for `.tool-versions`
 

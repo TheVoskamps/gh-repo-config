@@ -47,9 +47,9 @@ order of this table, and nothing else:
 | --- | --- | --- |
 | `node` | the first candidate that specifies Node does so in an accepted form | `MAJOR`, `MAJOR.MINOR` or `MAJOR.MINOR.PATCH` in decimal digits, without a `v` |
 | `node_source` | `node` is printed | the file `node` came from, relative to `DIR` |
-| `node_rejected` | the first candidate that specifies Node does so in a form the script does not accept | `true` |
+| `node_rejected` | the first candidate that specifies Node does so in a form the script does not accept, or no candidate before `package.json` specifies Node and the root `package.json` is unusable | `true` |
 | `pnpm` | the root `package.json` pins a pnpm release | the release version, `X.Y.Z` with an optional `-prerelease` |
-| `pnpm_rejected` | the root `package.json` names pnpm in a form other than one exact release | `true` |
+| `pnpm_rejected` | the root `package.json` names pnpm in a form other than one exact release, or is unusable | `true` |
 
 A key whose condition does not hold is not printed, so no value is ever
 empty. Every value is checked against its form in the table before it
@@ -157,17 +157,15 @@ rejected `mise.toml` by a valid `.tool-versions` behind it.
 A mise file that could not be read as TOML is rejected the same way,
 whether or not it pins Node.
 
+An unusable root `package.json` prints `node_rejected=true` too, when
+no candidate before it specifies Node.
+
 A caller treats `node_rejected` as a failure, not as "no Node pinned".
-
-### An unusable `package.json`
-
-A root `package.json` that exists but does not parse as one JSON object
-gets a warning and specifies no Node. The candidates before it are read
-as usual, so a pin in a mise file or `.tool-versions` still decides.
 
 ### No Node pinned
 
-When no candidate specifies Node, the script prints no `node` line and
+When no candidate specifies Node and the root `package.json` is not
+unusable, the script prints no `node` line and
 writes no warning for the missing pin. A caller that reads no `node`
 installs no Node, so the environment's own Node runs. When that is the
 wrong Node, the fix is in the repo: pin the version in one of the
@@ -181,6 +179,9 @@ pnpm is read from the root `package.json` and nowhere else, from
 A pnpm release version is `X.Y.Z` with an optional `-prerelease`, each
 of `X`, `Y` and `Z` `0` or a number with no leading zero, so `010.4.1`
 is not one.
+
+An unusable `package.json` prints `pnpm_rejected=true` and no `pnpm`,
+and neither field is read.
 
 ### `devEngines.packageManager`
 
@@ -214,14 +215,37 @@ When `devEngines.packageManager` does not decide the result:
 ### No pnpm pinned
 
 In every other case the script prints no pnpm line and writes no
-warning for the missing pin. That covers a `package.json` in which
-neither field names pnpm, a `package.json` that does not parse as one
-JSON object, which still gets its skip warning, and no `package.json`
-at all.
+warning for the missing pin. That covers a `package.json` whose
+`devEngines.packageManager` decides nothing and whose `packageManager`
+does not start `pnpm@`, and no `package.json` at all.
 
 A caller that reads no `pnpm` installs no pnpm, so a repo that uses
 pnpm and pins none gets none. The fix is in the repo: pin the version
 in `devEngines.packageManager` or `packageManager`.
+
+## An unusable `package.json`
+
+A root `package.json` is unusable when it exists and `dasel` cannot
+read it as one JSON object: a file that does not parse, an empty file,
+or JSON whose top level is not an object, such as an array.
+
+The script writes one warning for it and takes neither Node nor pnpm
+from it:
+
+- It prints `pnpm_rejected=true` and no `pnpm`.
+- It prints `node_rejected=true` when no candidate before it specifies
+  Node. A mise file or `.tool-versions` that specifies Node decides the
+  Node result as usual, so an accepted pin there still prints `node`
+  and `node_source`.
+
+With `.tool-versions` holding `node 22.14.0` beside an unusable
+`package.json`, stdout is:
+
+```text
+node=22.14.0
+node_source=.tool-versions
+pnpm_rejected=true
+```
 
 ## Warnings
 
@@ -240,7 +264,7 @@ from a file:
 toolchain-versions: warning: mise.toml: Node is not pinned in an accepted form; accepted: a tools table with exactly one of node, nodejs and core:node, set to a string that is MAJOR, MAJOR.MINOR or MAJOR.MINOR.PATCH, optionally prefixed v, no component with a leading zero
 toolchain-versions: warning: mise.toml: the file could not be read as TOML; accepted: a tools table with exactly one of node, nodejs and core:node, set to a string that is MAJOR, MAJOR.MINOR or MAJOR.MINOR.PATCH, optionally prefixed v, no component with a leading zero
 toolchain-versions: warning: package.json packageManager: pnpm is not pinned in an accepted form; accepted: pnpm@X.Y.Z with an optional -prerelease, no component of X.Y.Z with a leading zero, then an optional +suffix
-toolchain-versions: warning: package.json does not parse as a JSON object; skipped
+toolchain-versions: warning: package.json could not be read as a JSON object, so neither Node nor pnpm is taken from it; accepted: a JSON object
 ```
 
 ## Exit statuses
