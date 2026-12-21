@@ -103,9 +103,26 @@ resolves the `.mise.toml` version.
 `package.json`'s `engines.node` is not a candidate. It states what the
 package supports, not what to build with.
 
-The list is short and fixed. Every further source, such as another mise
-config path, is another precedence rule to get right and to keep in
-step with the tool that owns it.
+The list is short and fixed. Every further source is another
+precedence rule to get right and to keep in step with the tool that
+owns it. The version of 2026-12-14 also read `.nvmrc`, `.node-version`
+and further mise config paths, and each was dropped for a cost of its
+own:
+
+- **`.nvmrc` and `.node-version`** have no one place in an order that
+  follows the developer's shell, because which tool reads them differs
+  by machine. mise 2026.12.14 resolves Node from either file only when
+  its `idiomatic_version_file_enable_tools` setting names `node`, and
+  otherwise ignores them, so a pin there reaches one developer's shell
+  and not another's. `.nvmrc` also invites nvm's aliases: that version
+  of the script carried a table from each `lts/` codename to its major,
+  and rejected a new LTS line's codename until the table gained it.
+- **The other mise config paths** made the script a partial copy of
+  mise's own resolution. Each path needed its precedence against every
+  other one, and the list still left out `mise.local.toml`,
+  environment-specific files and `conf.d` fragments, so it matched mise
+  only for repos that used none of them. `.mise.toml` and `mise.toml`
+  need one precedence rule, the one above.
 
 ## Exact pins only
 
