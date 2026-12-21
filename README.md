@@ -330,6 +330,22 @@ own. Each is seeded only where the repo has no copy of its own at any
 location GitHub honors for that file, and an existing copy is never
 overwritten.
 
+### dasel ships as a pinned installer a repo runs itself
+
+A CI script that reads TOML, YAML or JSON needs a parser, and one
+hand-rolled in shell is long and fragile, so every managed repo
+receives `.github/scripts/install-dasel.sh`, which installs dasel. As a
+script rather than an action, it runs the same from a GitHub Actions
+step, an AWS CodeBuild buildspec and an AWS CodeDeploy hook. No
+workflow or action the converger renders calls it: a repo's own CI runs
+it where it needs dasel, and a repo that never does downloads nothing.
+
+The dasel version and the SHA-256 of each release binary are constants
+in the script, and no environment variable overrides either. The script
+installs no download whose checksum differs from the pinned one, and
+moving to another dasel release is a change to the script, which
+reaches a repo only through a release of this repo.
+
 ## Contributing
 
 This is a public repository. Contributions are welcome:
