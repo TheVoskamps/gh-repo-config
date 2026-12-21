@@ -10,16 +10,9 @@ up:
 | `.github/scripts/test-toolchain-versions.sh` | its self-test |
 
 A GitHub workflow, an AWS CodeBuild buildspec and a developer's shell
-can all run the same script, so the version a repo pins is the version
-each of them installs, and a build server's default Node never decides
-it for a repo that pins one. The script only reports. It installs
-nothing, and no fanned-out workflow runs it: a workflow or buildspec
-adopts it with one of the recipes below.
-
-The script is deliberately small. It reads a short, fixed list of
-files, parses JSON with `jq`, reads the other files line by line with
-`awk`, and accepts only a single exact version. Anything it cannot read
-that simply it rejects out loud rather than guesses at.
+all run the same script. The script only reports. It installs nothing,
+and no fanned-out workflow runs it: a workflow or buildspec adopts it
+with one of the recipes below.
 
 ## Invocation
 
@@ -27,16 +20,23 @@ that simply it rejects out loud rather than guesses at.
 bash .github/scripts/toolchain-versions.sh [DIR]
 ```
 
-`DIR` is the directory to read, `.` when omitted. The script needs
-bash, `jq` 1.6 or later and `awk` on `PATH`.
+`DIR` is the directory to read, `.` when omitted.
 
 The script opens only the version files this page names, under `DIR`.
 It never executes, sources or installs anything from `DIR`, and never
 touches the network.
 
 A version file that does not exist, or is not a file the script can
-read, is treated as absent. A version file that is a symlink is read
-through the link like any other file.
+read, is treated as absent.
+
+## Requirements
+
+The script needs bash and `dasel` v3 on `PATH`, and runs no other
+program. It checks that `dasel version` reports major version 3 before
+it reads anything.
+
+The script runs `dasel` with an empty config, so no `dasel` config file
+is read, `~/dasel.yaml` included.
 
 ## Output
 
@@ -53,9 +53,9 @@ order of this table, and nothing else:
 
 A key whose condition does not hold is not printed, so no value is ever
 empty. Every value is checked against its form in the table before it
-is printed, which is what lets the output be appended to
-`$GITHUB_OUTPUT` or read by a POSIX shell with `.` as it stands, with no
-quoting. The script writes nothing to `$GITHUB_OUTPUT` itself.
+is printed, so the output can be appended to `$GITHUB_OUTPUT` or read
+by a POSIX shell with `.` as it stands, with no quoting. The script
+writes nothing to `$GITHUB_OUTPUT` itself.
 
 `node` and `node_rejected` never appear together, and neither do `pnpm`
 and `pnpm_rejected`.
@@ -78,26 +78,16 @@ stops at the first that specifies Node:
 
 | Candidate | Specifies Node when | Accepted when |
 | --- | --- | --- |
-| `.mise.toml`, then `mise.toml` | outside `#` comments, a table header or the key of a `key = value` line mentions `node`, `nodejs` or `core:node` | the file's only such mention is one key under the `[tools]` header, and its value is one quoted version |
+| `.mise.toml`, then `mise.toml` | its `tools` table has a `node`, `nodejs` or `core:node` key | the table has exactly one of those keys, and its value is a string that is a version |
 | `.tool-versions` | a line, after any `#` comment is removed, has `node` or `nodejs` as its first word | exactly one line names `node` or `nodejs`, and it holds that word and one version |
 | `package.json`'s `devEngines.runtime`, an object or an array of objects | an entry whose `name` is `node` has a `version`, or more than one entry is named `node` | exactly one entry is named `node`, and its `version` is a version string |
-
-The order follows what a developer's shell runs. mise, or an asdf-style
-tool reading `.tool-versions`, installs and activates Node first, and
-`devEngines.runtime` is only consulted afterwards, by the package
-manager that Node runs. `.mise.toml` comes before `mise.toml` because
-mise lets it override `mise.toml`: with both pinning Node in one
-directory, mise 2026.12.10 resolves the `.mise.toml` version.
 
 A lone `devEngines.runtime` node entry with no `version` pins nothing.
 It is the last candidate, so the script then prints no `node` line.
 
-These are not candidates:
-
-- `package.json`'s `engines.node`, which states what the package
-  supports rather than what to build with.
-- Any other file, including every mise config path other than
-  `mise.toml` and `.mise.toml` at `DIR`'s root.
+No other file is a candidate. `package.json`'s `engines.node` is not
+one, and neither is any mise config path other than `.mise.toml` and
+`mise.toml` at `DIR`'s root.
 
 ### Accepted versions
 
@@ -107,72 +97,46 @@ prefixed `v`. `node` is the version without the `v`.
 
 Anything else is rejected: a range such as `>=22` or `^22`, any `lts/`
 alias, `lts`, `latest`, `node`, a version with a leading zero such as
-`022` or `22.04.0`, more than one version. A range, an alias or a list
-of versions is not a pin, because different consumers would resolve it
-to different versions.
+`022` or `22.04.0`, more than one version.
 
-### How a mise file is read
+### mise files
 
-The script does not parse TOML. It reads a mise file one line at a
-time, ends each line at the first `#` outside a quoted string, and
-looks for a Node name: `node` or `nodejs` standing as a word of its
-own, which `core:node` contains. A line mentions Node when it is a
-table header holding a Node name, or when the key of a `key = value`
-on it holds one. A string value that holds a Node name, such as
-`run = "node build.js"`, is not a mention.
-
-A string opened by `'''` or `"""` counts as quoted and closes only at
-the same three quotes, so a single quote character inside one never
-hides a Node key later on the same line: `x = '''it's''', node = 1`
-mentions Node.
-
-The one accepted form is a line under the `[tools]` header whose key is
-`node`, `nodejs` or `core:node`, bare or quoted, and whose value is one
-double- or single-quoted version, optionally followed by a `#` comment:
+A mise file is parsed as TOML, and only its `tools` table is read. The
+table and its Node key count in any TOML spelling, each of which pins
+the same version:
 
 ```toml
 [tools]
 node = "22.14.0"
 ```
 
-Every other mention of Node rejects the file, under any table and in
-any quoting:
+```toml
+tools.node = "22.14.0"
+```
 
-- a table header naming Node, such as `[tools.node]`, `[tools."node"]`
-  or `[[tools.nodejs]]`;
-- a dotted key, such as `node.version` under `[tools]` or a top-level
-  `tools.node`;
-- a key inside an inline table, such as `tools = { node = "22" }`;
-- a Node key under `[[tools]]` or under any table other than `[tools]`;
-- a `[tools]` Node key whose value is unquoted, an array, an inline
-  table, or a quoted string that is not a version;
-- a second mention of any kind beside an accepted one.
+```toml
+tools = { "nodejs" = "22.14.0" }
+```
 
-Reading lines rather than TOML leaves these accepted limits:
+A `tools` table that specifies Node in any other form rejects the
+file:
 
-- **A Node key under an unrelated table rejects the file**, though mise
-  itself ignores it there.
-- **A key name spelled with an escape sequence is not recognised.**
-  `"\u006eode" = "22"`, which TOML reads as the key `node`, is passed
-  over as naming no Node.
-- **A multi-line value is not parsed.** A line inside a `'''` or `"""`
-  string, or inside a `[` array, that an earlier line left open is
-  never read as a table header: a `[tools]` there opens no table, and a
-  `[tools.node]` there is no mention of Node. Its keys are still read
-  as on any other line, so a line there that reads as `node = …` counts
-  as a Node key and rejects the file, under `[tools]` included.
-- **A quoted string value is never read as a key**, whatever `=` or
-  Node name it holds, on the line that opens it.
-- **No UTF-8 byte-order mark is stripped**, here or in
-  `.tool-versions`. In `.tool-versions` a mark hides a Node line that
-  is the file's first line. In a mise file it hides a table header on
-  the first line: a header naming Node there, such as `[tools.node]`,
-  is passed over, and a `[tools]` there is not seen, so an otherwise
-  accepted Node key under it is rejected. A Node key on a mise file's
-  first line still counts as a mention behind a mark, and rejects the
-  file as it does without one.
+- more than one of `node`, `nodejs` and `core:node`;
+- a Node key whose value is not a string: a number such as
+  `node = 22`, an array, an inline table, a `[tools.node]` table, or a
+  dotted key such as `node.version`;
+- a Node key whose string is not a version.
 
-Each limit either errs toward a loud rejection or is accepted as rare.
+Node named anywhere outside the `tools` table's own keys is ignored, so
+the file does not specify Node and the next candidate is read. That
+covers a `node` key under `[settings]` or any other table, a table
+header such as `[tasks."build:node"]`, a task's `run` string, a `tools`
+key that only contains the name, such as `"npm:@types/node"`, and a
+`tools` that is not a table, `[[tools]]` included.
+
+A mise file that exists and that `dasel` cannot read as TOML is
+rejected, with a warning of its own. A file that sets `tools.node`
+twice, as a key and as a `[tools.node]` table, is one.
 
 ### No minimum version
 
@@ -190,10 +154,8 @@ writes a warning, and reads no later candidate. A rejected `.mise.toml`
 is therefore never rescued by a valid `mise.toml` beside it, nor a
 rejected `mise.toml` by a valid `.tool-versions` behind it.
 
-An `awk` that fails, or prints nothing, while reading a mise file or
-`.tool-versions` rejects that file the same way, with a warning that
-the file could not be read for its Node version. A broken reader never
-passes for a file that pins nothing.
+A mise file that could not be read as TOML is rejected the same way,
+whether or not it pins Node.
 
 A caller treats `node_rejected` as a failure, not as "no Node pinned".
 
@@ -230,7 +192,7 @@ cases, and `packageManager` is then not read:
   `pnpm=<version>`.
 - **One pnpm entry with any other `version`**, such as the range `>=10`
   or `^10.0.0`, prints `pnpm_rejected=true` and no `pnpm`, with a
-  warning. A range is not a pin.
+  warning.
 - **More than one pnpm entry** is rejected the same way, whatever
   versions the entries carry.
 
@@ -270,12 +232,13 @@ Each warning is one line on stderr:
 | `true` | `::warning::<message>`, a workflow command, so it surfaces as an annotation on the run |
 | anything else, or unset | `toolchain-versions: warning: <message>` |
 
-Each message names the file it concerns and the form the script
-accepts there. No warning quotes anything read from a file, so a
-version file's content never reaches a build log through one:
+Each message names the file it concerns, and a rejection's message ends
+with the form the script accepts there. No warning quotes anything read
+from a file:
 
 ```text
-toolchain-versions: warning: mise.toml: Node is not pinned in an accepted form; accepted: [tools] node, nodejs or core:node set to one quoted MAJOR, MAJOR.MINOR or MAJOR.MINOR.PATCH, optionally prefixed v, no component with a leading zero
+toolchain-versions: warning: mise.toml: Node is not pinned in an accepted form; accepted: a tools table with exactly one of node, nodejs and core:node, set to a string that is MAJOR, MAJOR.MINOR or MAJOR.MINOR.PATCH, optionally prefixed v, no component with a leading zero
+toolchain-versions: warning: mise.toml: the file could not be read as TOML; accepted: a tools table with exactly one of node, nodejs and core:node, set to a string that is MAJOR, MAJOR.MINOR or MAJOR.MINOR.PATCH, optionally prefixed v, no component with a leading zero
 toolchain-versions: warning: package.json packageManager: pnpm is not pinned in an accepted form; accepted: pnpm@X.Y.Z with an optional -prerelease, no component of X.Y.Z with a leading zero, then an optional +suffix
 toolchain-versions: warning: package.json does not parse as a JSON object; skipped
 ```
@@ -285,22 +248,44 @@ toolchain-versions: warning: package.json does not parse as a JSON object; skipp
 | Exit | Meaning |
 | --- | --- |
 | 0 | the versions were reported, warnings and rejections included |
-| 2 | more than one argument, a `DIR` that is not a directory, or no `jq` or no `awk` on `PATH`. Stderr carries a `toolchain-versions: error:` line and stdout is empty |
+| 2 | more than one argument, a `DIR` that is not a directory, no `dasel` on `PATH`, or a `dasel` on `PATH` whose major version is not 3. Stderr carries a `toolchain-versions: error:` line and stdout is empty |
 
 A rejection is not an exit status. `node_rejected` and `pnpm_rejected`
 arrive on stdout with exit 0, so a caller that only checks the exit
 status installs nothing for a repo whose pin it could not read, and
 carries on. Both recipes below fail on either key.
 
+## Installing dasel
+
+Both recipes below install `dasel` before they run the script: they
+download the `dasel_linux_amd64` binary of release v3.12.1 from
+`github.com/TomWright/dasel` and stop unless it matches that binary's
+SHA-256. Another release or another architecture is a different binary
+with a checksum of its own, so the version, the asset name and the
+checksum change together.
+
 ## GitHub workflow recipe
 
-A step appends the script's stdout to `$GITHUB_OUTPUT`, which makes
-each key a step output. The job fails when either `_rejected` output is
-set, and each setup step runs only when its version is:
+A step installs `dasel` and puts it on `PATH`. The next appends the
+script's stdout to `$GITHUB_OUTPUT`, which makes each key a step
+output. The job fails when either `_rejected` output is set, and each
+setup step runs only when its version is:
 
 ```yaml
 steps:
   - uses: actions/checkout@<sha> # vX.Y.Z
+  - name: Install dasel
+    env:
+      DASEL_VERSION: v3.12.1
+      DASEL_SHA256: faa0c23edcd91c400a9ce401a0b2ab0840a969b0c287fef6a79db498e0724001
+    run: |
+      set -euo pipefail
+      mkdir -p "${RUNNER_TEMP}/dasel-bin"
+      curl -fsSL -o "${RUNNER_TEMP}/dasel-bin/dasel" \
+        "https://github.com/TomWright/dasel/releases/download/${DASEL_VERSION}/dasel_linux_amd64"
+      echo "${DASEL_SHA256}  ${RUNNER_TEMP}/dasel-bin/dasel" | sha256sum --check --strict
+      chmod +x "${RUNNER_TEMP}/dasel-bin/dasel"
+      echo "${RUNNER_TEMP}/dasel-bin" >> "${GITHUB_PATH}"
   - id: toolchain
     run: bash .github/scripts/toolchain-versions.sh >> "$GITHUB_OUTPUT"
   - if: steps.toolchain.outputs.node_rejected == 'true' || steps.toolchain.outputs.pnpm_rejected == 'true'
@@ -319,7 +304,7 @@ steps:
 
 A non-zero exit of the script fails the `toolchain` step itself. An
 unset key reads as the empty string, which is what the `!= ''` guards
-test. The runner needs `jq` and `awk` on `PATH`.
+test.
 
 `pnpm/action-setup` compares its `version` input with the root
 `package.json`'s `packageManager` and fails the step with
@@ -333,9 +318,10 @@ fields agree, or drop one.
 
 ## CodeBuild recipe
 
-An install phase runs the script to a file, reads the file with `.`,
-fails when either `_rejected` variable is set, and installs each
-version that is set: Node with `n`, pnpm with `npm install --global`.
+An install phase installs `dasel`, runs the script to a file, reads the
+file with `.`, fails when either `_rejected` variable is set, and
+installs each version that is set: Node with `n`, pnpm with
+`npm install --global`.
 
 ```yaml
 version: 0.2
@@ -343,6 +329,9 @@ version: 0.2
 phases:
   install:
     commands:
+      - curl -fsSL -o /tmp/dasel "https://github.com/TomWright/dasel/releases/download/v3.12.1/dasel_linux_amd64"
+      - echo "faa0c23edcd91c400a9ce401a0b2ab0840a969b0c287fef6a79db498e0724001  /tmp/dasel" | sha256sum --check --strict
+      - install -m 0755 /tmp/dasel /usr/local/bin/dasel
       - bash .github/scripts/toolchain-versions.sh > /tmp/toolchain-versions
       - . /tmp/toolchain-versions
       - |
@@ -356,15 +345,17 @@ phases:
 
 The recipe needs buildspec `version: 0.2`, which runs every command in
 one shell, so the variables `.` sets are still set in the commands
-after it. It also needs `jq`, `awk`, `n` and `npm` on the build
-image's `PATH`.
+after it. It also needs `curl`, `sha256sum`, `n` and `npm` on the build
+image's `PATH`, and a `/usr/local/bin` that is on `PATH` and that the
+build can write to.
 
 ## Verifying
 
 `.github/scripts/test-toolchain-versions.sh` runs each case against a
 throwaway fixture directory and asserts the exit status, the
 exact stdout, that reading that stdout with `.` sets exactly the
-variables it names, and the warning lines:
+variables it names, and the warning lines. It needs `dasel` v3 on
+`PATH` too:
 
 ```bash
 bash .github/scripts/test-toolchain-versions.sh
