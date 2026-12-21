@@ -229,6 +229,31 @@ fixture mise-core-node
 put mise.toml '[tools]' '"core:node" = "24.1.0"'
 expect "mise [tools] core:node key" 0 "" node=24.1.0 node_source=mise.toml
 
+fixture mise-double-quoted-node
+put mise.toml '[tools]' '"node" = "22.4"'
+expect "mise [tools] double-quoted node key" 0 "" node=22.4 node_source=mise.toml
+
+fixture mise-quoted-header
+put mise.toml '["tools"]' 'node = "22"'
+expect 'mise ["tools"] header' 0 "" node=22 node_source=mise.toml
+
+fixture mise-single-quoted-header
+put mise.toml "['tools']" "'nodejs' = 'v22.1'"
+expect "mise ['tools'] header" 0 "" node=22.1 node_source=mise.toml
+
+fixture mise-dotted-top-level
+put mise.toml 'tools.node = "22"'
+expect "mise top-level tools.node key" 0 "" node=22 node_source=mise.toml
+
+fixture mise-inline-tools
+put mise.toml "tools = { ruby = '3.3', 'nodejs' = '22' }"
+expect "mise top-level tools inline table" 0 "" node=22 node_source=mise.toml
+
+fixture mise-node-outside-tools
+put mise.toml '[settings]' 'node.compile = true' '[tasks."build:node"]' 'run = """' 'node = "20"' '[tools]' '"""' \
+  '[tools]' 'node = "22"' '"npm:@types/node" = "latest"'
+expect "mise Node mentions outside the tools Node keys are ignored" 0 "" node=22 node_source=mise.toml
+
 fixture mise-comments-with-quotes
 put mise.toml "[tools] # it's \"pinned\"" 'node = "22" # node = "20", it'"'"'s' '# [tools.node]' 'ruby = "3#3"'
 expect "mise comments holding quotes and Node, and a # inside a value" 0 "" node=22 node_source=mise.toml
@@ -295,6 +320,29 @@ fixture mise-array-string-with-equals
 put mise.toml '[tools]' 'node = "22"' '[tasks.build]' 'run = ["node build.js --mode=prod"]'
 expect "a mise string inside an array holding node and = is not a key" 0 "" node=22 node_source=mise.toml
 
+# fall_through_mise <name> <line>... -- writes the lines to mise.toml beside
+# a valid .tool-versions and asserts that the mise file does not specify
+# Node, so the .tool-versions pin is read. Each names Node only outside the
+# tools table's node, nodejs and core:node keys.
+i=0
+fall_through_mise() {
+  local name="$1"
+  shift
+  i=$((i + 1))
+  fixture "fall-through-mise-$i"
+  put mise.toml "$@"
+  put .tool-versions 'node 20'
+  expect "$name" 0 "" node=20 node_source=.tool-versions
+}
+fall_through_mise 'mise node key under [settings]' '[settings]' 'node = "22"'
+fall_through_mise 'mise node key under [env]' '[env]' 'node = "22"' '[tools]' 'ruby = "3.3"'
+fall_through_mise 'mise [tasks."build:node"] header' '[tasks."build:node"]' 'run = "node build.js"'
+fall_through_mise 'mise node lines inside a multi-line run string' \
+  '[tasks.build]' 'run = """' '[tools]' 'node = "22"' '"""'
+fall_through_mise 'mise "npm:@types/node" tools key' '[tools]' '"npm:@types/node" = "22"'
+fall_through_mise 'mise [[tools]] array of tables, not a tools table' '[[tools]]' 'node = "22"'
+fall_through_mise 'mise tools that is not a table' 'tools = "node"'
+
 # =====================================================================
 # rejected forms; no later candidate is read
 # =====================================================================
@@ -357,11 +405,6 @@ fixture reject-two-node-entries-no-version
 put package.json '{"devEngines": {"runtime": [{"name": "node"}, {"name": "node"}]}}'
 expect "devEngines.runtime array with two node entries, neither with a version" 1 "package.json" node_rejected=true
 
-fixture reject-home-jq
-put package.json '{"devEngines": {"runtime": {"name": "node", "version": "garbage"}}}'
-put home/.jq 'def test(a): true;'
-HOME="$F/home" expect "a \$HOME/.jq that redefines test changes nothing" 1 "package.json" node_rejected=true
-
 fixture reject-mise-array
 put mise.toml '[tools]' 'node = ["22", "20"]'
 expect "mise [tools] node array" 1 "mise.toml" node_rejected=true
@@ -382,8 +425,6 @@ expect "mise [tools] node unquoted" 1 "mise.toml" node_rejected=true
 # reject_mise <name> <line>... -- writes the lines to mise.toml beside a
 # valid .tool-versions and asserts that the mise.toml pin is rejected with
 # one warning naming mise.toml, and that the .tool-versions is not read.
-# The cases below are every other spelling of a Node tool a mise file can
-# hold.
 i=0
 reject_mise() {
   local name="$1"
@@ -400,31 +441,30 @@ reject_mise 'mise [tools.nodejs] table' '[tools.nodejs]' 'version = "22"'
 reject_mise 'mise [tools."core:node"] table' '[tools."core:node"]' 'version = "22"'
 reject_mise 'mise [ tools . node ] table, spaced, with a comment' '[ tools . node ] # pin' 'version = "22"'
 reject_mise 'mise [[tools.nodejs]] array of tables' '[[tools.nodejs]]' 'version = "22"'
-reject_mise 'mise [[tools]] array of tables with a node key' '[[tools]]' 'node = "22"'
 reject_mise 'mise [tools] dotted node.version key' '[tools]' 'node.version = "22"'
 reject_mise 'mise [tools] dotted "nodejs".version key' '[tools]' '"nodejs" . version = "22"'
-reject_mise 'mise top-level tools.node key' 'tools.node = "22"'
-reject_mise 'mise top-level "tools"."core:node" key' '"tools"."core:node" = "22"'
-reject_mise 'mise top-level tools inline table' 'tools = { node = "22" }'
-reject_mise 'mise top-level tools inline table, quoted nodejs after another tool' "tools = { python = '3.12', 'nodejs' = '22' }"
-reject_mise 'mise top-level tools inline table over several lines' 'tools = {' '  python = "3.12",' '  node = "22",' '}'
-reject_mise 'mise node key after a single-quoted string holding = and "' '[tools]' "a = 'x = \"', node = \"22\""
-reject_mise "mise node key after a ''' string holding an apostrophe" '[tools]' "x = '''it's''', node = \"20\""
-reject_mise 'mise node key after a """ string holding a double quote' '[tools]' 'x = """a"b""", node = "20"'
-reject_mise "mise node key after a ''' string ending in an apostrophe" '[tools]' "x = '''it'''', node = \"20\""
-reject_mise 'mise node key under another table' '[env]' 'node = "20"' '[tools]' 'ruby = "3.3"'
-reject_mise 'mise [tools] node key and a [tools.node] table' '[tools]' 'node = "22"' '[tools.node]' 'version = "22"'
-reject_mise 'mise inline table node key after a double-quoted "#"' 'tools = { a = "#", node = "22" }'
-reject_mise "mise inline table node key after a single-quoted '#'" "tools = { a = '#', node = '22' }"
-reject_mise 'mise inline table node key after a double-quoted value holding #' 'tools = { ruby = "3#x", node = "22" }'
-reject_mise "mise inline table node key after a single-quoted value holding #" "tools = { ruby = '3#x', node = '22' }"
-reject_mise 'mise [tools."#".node] table, # in a double-quoted header key' '[tools."#".node]' 'version = "22"'
-reject_mise "mise [tools.'#'.node] table, # in a single-quoted header key" "[tools.'#'.node]" 'version = "22"'
-reject_mise 'mise [tools] line inside a """ string under [env] is no header' '[env]' 'X = """' '[tools]' '"""' 'node = "22"'
-reject_mise "mise [tools] line inside a ''' string under [env] is no header" '[env]' "X = '''a" '[tools]' "b'''" 'node = "22"'
-reject_mise 'mise [tools] node key inside a """ string' '[tools]' 'desc = """' 'node = "22"' '"""'
-reject_mise "mise [tools] node key inside a ''' string" '[tools]' "desc = '''" 'node = "22"' "'''"
-reject_mise 'mise [tools] node key inside a multi-line array' '[tools]' '"aqua:x" = [' 'node = "22"' ']'
+reject_mise 'mise [tools] node and nodejs keys' '[tools]' 'node = "22"' 'nodejs = "22"'
+reject_mise 'mise [tools] node and core:node keys' '[tools]' 'node = "22"' '"core:node" = "22"'
+reject_mise 'mise [tools] node date value' '[tools]' 'node = 2024-01-01'
+
+# A mise file that dasel cannot parse as TOML is rejected, with a warning of
+# its own that quotes nothing the file holds.
+i=0
+unreadable_mise() {
+  local name="$1"
+  shift
+  i=$((i + 1))
+  fixture "unreadable-mise-$i"
+  put mise.toml "$@"
+  put .tool-versions 'node 22'
+  expect "$name" 1 "mise.toml: the file could not be read as TOML" node_rejected=true
+}
+unreadable_mise 'mise file that does not parse as TOML' '[tools' 'node = "22"'
+unreadable_mise 'mise [tools] node key and a [tools.node] table' '[tools]' 'node = "22"' '[tools.node]' 'version = "22"'
+
+fixture unreadable-mise-quotes-nothing
+put mise.toml '[tools]' 'node = "22" secret-content'
+expect "a mise parse failure quotes nothing the file holds" 1 "!secret-content" node_rejected=true
 
 fixture mise-bracket-line-in-array
 put mise.toml '[tools]' '"aqua:x" = [' '  ["a"],' ']' 'node = "22"'
@@ -465,7 +505,7 @@ if [ -z "$UTF8_LOCALE" ]; then
 else
   fixture invalid-utf8-mise-comment
   put mise.toml '[tools]' "node = \"22\" # "$'\xff'" secret-content"
-  LC_ALL="$UTF8_LOCALE" expect "invalid UTF-8 in a mise.toml comment" 0 "" node=22 node_source=mise.toml
+  LC_ALL="$UTF8_LOCALE" expect "invalid UTF-8 in a mise.toml comment is not TOML" 1 "!secret-content" node_rejected=true
 
   fixture invalid-utf8-tool-versions-comment
   put .tool-versions "node 22 # "$'\xff'" secret-content"
@@ -606,7 +646,7 @@ GH=false
 # =====================================================================
 # exit 2
 # =====================================================================
-# Each case's PATH holds jq and awk unless the case removes one, so only the
+# Each case's PATH holds dasel v3 unless the case replaces it, so only the
 # check the case exists for can stop the run.
 fixture usage-two-arguments
 expect_usage "two arguments" "" \
@@ -622,53 +662,58 @@ expect_usage "a missing path" "" "'$F/missing' is not a directory" "$F/missing"
 fixture usage-empty-path
 expect_usage "an empty path" "" "'' is not a directory" ""
 
-JQ_BIN="$(command -v jq)"
-AWK_BIN="$(command -v awk)"
-
-fixture usage-no-jq
-mkdir -p "$TMP/no-jq"
-ln -s "$AWK_BIN" "$TMP/no-jq/awk"
-expect_usage "no jq on PATH" "$TMP/no-jq" "jq is required, and no jq is on PATH" "$F"
-
-fixture usage-no-awk
-mkdir -p "$TMP/no-awk"
-ln -s "$JQ_BIN" "$TMP/no-awk/jq"
-expect_usage "no awk on PATH" "$TMP/no-awk" "awk is required, and no awk is on PATH" "$F"
-
-# =====================================================================
-# an awk that fails or prints nothing rejects the candidate it read
-# =====================================================================
-# fake_awk <name> <exit status> -- a PATH directory holding jq and an awk
-# that prints nothing and exits with <exit status>.
-fake_awk() {
+# fake_dasel <name> <version> <exit status> -- a PATH directory holding only
+# a dasel that prints <version> for `dasel version`, and for any other
+# command prints nothing and exits with <exit status>.
+fake_dasel() {
   mkdir -p "$TMP/$1"
-  ln -s "$JQ_BIN" "$TMP/$1/jq"
-  printf '#!/bin/sh\nexit %s\n' "$2" > "$TMP/$1/awk"
-  chmod +x "$TMP/$1/awk"
+  printf '%s\n' '#!/bin/sh' "if [ \"\$1\" = version ]; then echo $2; exit 0; fi" "exit $3" > "$TMP/$1/dasel"
+  chmod +x "$TMP/$1/dasel"
 }
-fake_awk awk-fails 1
-fake_awk awk-silent 0
+fake_dasel dasel-v2 2.8.1 0
+fake_dasel dasel-dev development 0
+fake_dasel dasel-fails 3.12.1 1
+fake_dasel dasel-silent 3.12.1 0
+mkdir -p "$TMP/no-dasel"
 
-fixture awk-fails-mise
+fixture usage-no-dasel
+expect_usage "no dasel on PATH" "$TMP/no-dasel" "dasel v3 is required, and no dasel is on PATH" "$F"
+
+fixture usage-dasel-v2
+expect_usage "dasel v2 on PATH" "$TMP/dasel-v2" "dasel v3 is required, and the dasel on PATH is not version 3" "$F"
+
+fixture usage-dasel-dev
+expect_usage "a dasel with no version on PATH" "$TMP/dasel-dev" \
+  "dasel v3 is required, and the dasel on PATH is not version 3" "$F"
+
+# =====================================================================
+# a dasel that fails or prints nothing is never a silent absence
+# =====================================================================
+fixture dasel-fails-mise
 mise_node mise.toml 20
-put package.json '{"devEngines": {"runtime": {"name": "node", "version": "22"}}}'
-TV_PATH="$TMP/awk-fails"
-expect "a failing awk on mise.toml" 1 "mise.toml: the file could not be read" node_rejected=true
+put .tool-versions 'node 22'
+TV_PATH="$TMP/dasel-fails"
+expect "a failing dasel on mise.toml" 1 "mise.toml: the file could not be read as TOML" node_rejected=true
 
-fixture awk-silent-mise
-put .mise.toml '[tools]' 'node = "20"'
-TV_PATH="$TMP/awk-silent"
-expect "an awk printing nothing on .mise.toml" 1 ".mise.toml: the file could not be read" node_rejected=true
+fixture dasel-silent-mise
+mise_node .mise.toml 20
+TV_PATH="$TMP/dasel-silent"
+expect "a dasel printing nothing on .mise.toml" 1 ".mise.toml: the file could not be read as TOML" node_rejected=true
 
-fixture awk-fails-tool-versions
+fixture dasel-fails-package
+put package.json '{"devEngines": {"runtime": {"name": "node", "version": "22"}}, "packageManager": "pnpm@9.15.0"}'
+TV_PATH="$TMP/dasel-fails"
+expect "a failing dasel on package.json makes it unusable" 1 "package.json does not parse as a JSON object"
+
+fixture dasel-silent-package
+put package.json '{"devEngines": {"runtime": {"name": "node", "version": "22"}}, "packageManager": "pnpm@9.15.0"}'
+TV_PATH="$TMP/dasel-silent"
+expect "a dasel printing nothing on package.json makes it unusable" 1 "package.json does not parse as a JSON object"
+
+fixture dasel-fails-tool-versions
 put .tool-versions 'node 20'
-TV_PATH="$TMP/awk-fails"
-expect "a failing awk on .tool-versions" 1 ".tool-versions: the file could not be read" node_rejected=true
-
-fixture awk-silent-tool-versions
-put .tool-versions 'node 20'
-TV_PATH="$TMP/awk-silent"
-expect "an awk printing nothing on .tool-versions" 1 ".tool-versions: the file could not be read" node_rejected=true
+TV_PATH="$TMP/dasel-fails"
+expect ".tool-versions is read without dasel" 0 "" node=20 node_source=.tool-versions
 TV_PATH=
 
 # DIR defaults to `.`.

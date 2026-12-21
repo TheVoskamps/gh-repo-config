@@ -15,8 +15,9 @@
 # DIR is the directory to read, `.` when omitted. The script opens only the
 # version files it names under DIR, following a symlink among them wherever
 # it leads, and never executes, sources or installs anything from DIR or
-# touches the network. JSON is parsed with jq; the mise files and
-# .tool-versions are read line by line with awk, which parses no TOML.
+# touches the network. The mise files and package.json are parsed with
+# dasel v3, which must be on PATH; .tool-versions is read with a bash read
+# loop.
 #
 # Output: zero or more key=value lines on stdout, in this order, each value
 # validated before it is printed and never empty, so the output can be
@@ -30,7 +31,7 @@
 #                  reads devEngines
 #   node_source    the file `node` came from, relative to DIR
 #   node_rejected  true: that first candidate is not a single exact version,
-#                  or its reader failed or printed nothing
+#                  or is a mise file dasel could not read
 #   pnpm           the pnpm release package.json pins, in
 #                  devEngines.packageManager or else packageManager
 #   pnpm_rejected  true: the field that decides pnpm is not a release
@@ -41,8 +42,8 @@
 #
 # Exit codes:
 #   0 -- the versions were reported, warnings included
-#   2 -- more than one argument, DIR is not a directory, or no jq or no awk
-#        on PATH
+#   2 -- more than one argument, DIR is not a directory, or no dasel v3 on
+#        PATH
 
 set -euo pipefail
 
@@ -58,19 +59,19 @@ dir=${1-.}
 if [ ! -d "$dir" ]; then
   die "'$dir' is not a directory"
 fi
-if ! command -v jq >/dev/null 2>&1; then
-  die "jq is required, and no jq is on PATH"
+if ! command -v dasel >/dev/null 2>&1; then
+  die "dasel v3 is required, and no dasel is on PATH"
 fi
-if ! command -v awk >/dev/null 2>&1; then
-  die "awk is required, and no awk is on PATH"
+dasel_version=$(dasel version 2>/dev/null) || dasel_version=
+if [[ ! $dasel_version =~ ^v?3[.] ]]; then
+  die "dasel v3 is required, and the dasel on PATH is not version 3"
 fi
 
 # A Node version, optionally prefixed v, and a pnpm release, unanchored.
-# Each numeric component is 0 or has no leading zero. Neither uses an
-# interval expression, which not every awk supports.
+# Each numeric component is 0 or has no leading zero.
 NUM_ERE='(0|[1-9][0-9]*)'
 VERSION_ERE="${NUM_ERE}([.]${NUM_ERE})?([.]${NUM_ERE})?"
-NODE_ERE="v?${VERSION_ERE}"
+NODE_ERE="v?(${VERSION_ERE})"
 PNPM_ERE="${NUM_ERE}[.]${NUM_ERE}[.]${NUM_ERE}(-[0-9A-Za-z-]+([.][0-9A-Za-z-]+)*)?"
 
 NODE_FORM='MAJOR, MAJOR.MINOR or MAJOR.MINOR.PATCH, optionally prefixed v, no component with a leading zero'
@@ -90,157 +91,128 @@ readable() {
   [ -f "$dir/$1" ] && [ -r "$dir/$1" ]
 }
 
-# package_results -- reads DIR/package.json and prints `invalid` when it is
-# not one JSON object. Otherwise prints two lines: the Node result of
-# devEngines.runtime, then the pnpm result. Each is `none`, `ok <version>`
-# or `rejected`, the pnpm one followed by the field it rejected.
-#
-# jq loads $HOME/.jq as definitions that can redefine builtins such as
-# test, so HOME names a path under which no file can exist.
-package_results() {
-  HOME=/dev/null jq -r -s --arg node_ere "$NODE_ERE" --arg pnpm_ere "$PNPM_ERE" '
-    def entries($field; $name):
-      (.devEngines | if type == "object" then .[$field] else null end)
-      | if type == "array" then .[] else . end
-      | select(type == "object" and .name == $name);
-    def is($re): type == "string" and test("\\A(" + $re + ")\\z");
-    if length == 1 and (.[0] | type) == "object" then
-      .[0]
-      | ([entries("runtime"; "node")] as $nodes
-         | if ($nodes | length) <= 1 and all($nodes[]; has("version") | not) then "none"
-           elif ($nodes | length) == 1 and ($nodes[0].version | is($node_ere)) then
-             "ok \($nodes[0].version | ltrimstr("v"))"
-           else "rejected" end),
-        ([entries("packageManager"; "pnpm")] as $pnpms
-         | .packageManager as $manager
-         | if ($pnpms | length) > 1 then "rejected devEngines.packageManager"
-           elif ($pnpms | length) == 1 and ($pnpms[0] | has("version")) then
-             if ($pnpms[0].version | is($pnpm_ere)) then "ok \($pnpms[0].version)"
-             else "rejected devEngines.packageManager" end
-           elif ($manager | type) == "string" and ($manager | startswith("pnpm@")) then
-             ($manager | ltrimstr("pnpm@") | split("+") | .[0] // "") as $pin
-             | if ($pin | is($pnpm_ere)) then "ok \($pin)" else "rejected packageManager" end
-           else "none" end)
-    else "invalid" end
-  ' < "$dir/package.json" 2>/dev/null || echo invalid
+# query <format> <path> <query> -- runs the dasel query on DIR/<path> read
+# as <format> and prints its result as compact JSON, a string in double
+# quotes, and fails when dasel does. dasel's stderr goes nowhere, since its
+# parse errors quote the input.
+query() {
+  dasel -i "$1" -o json --compact "$3" < "$dir/$2" 2>/dev/null
 }
 
-# mise_result <path> -- reads the mise file DIR/<path> line by line, without
-# parsing TOML, and prints `none` when it mentions no Node tool, `ok
-# <version>` when the one mention is a node, nodejs or core:node key, bare
-# or quoted, under [tools] holding one quoted version, and `rejected`
-# otherwise.
-#
-# One left-to-right scan reads each line, tracking double- and
-# single-quoted strings, the triple-quoted ''' and """ forms included, and
-# ends the line at the first # outside them. A header line mentions Node
-# when what the scan kept holds node or nodejs as a word, which core:node
-# does, and any other line when one of its keys does. A key is the text
-# before an `=` outside every quoted string, back to the previous such
-# `=`, `,`, `{` or `[`; so a dotted key, a quoted key and a key inside an
-# inline table naming Node each count, and a value naming Node, quoted or
-# in an array, on the line it opens on does not.
-# The keys of each line, a line of a multi-line value included, are read on
-# their own as above. A separate scan of each line, from the state the line
-# before left, carries a ''' or """ string and the [ brackets still open
-# across lines, and a line that starts with either open is never a header
-# and never a pin: a key on it naming Node is rejected.
-#
-# Both awk readers run in the C locale, so bytes that are not valid in the
-# caller's locale cannot abort them, and send their stderr nowhere, since
-# an awk error quotes the record it failed on.
+# A query's `entries` prelude sets $entries to the objects named $name in
+# devEngines.<$field>, an object or an array of them, skipping every value
+# that is not an object with a string name, and $one to the single such
+# entry, or to an empty object when there is not exactly one.
+# shellcheck disable=SC2016  # $names here are dasel variables
+ENTRIES='
+$de = $root.has("devEngines") ? $root.devEngines : null;
+$f = typeOf($de) == "map" ? ($de.has($field) ? $de.get($field) : null) : null;
+$list = typeOf($f) == "array" ? $f : [$f];
+$entries = $list.filter(typeOf($this) == "map" ? (has("name") ? (typeOf(name) == "string" ? name == $name : false) : false) : false);
+$one = len($entries) == 1 ? $entries[0] : {};
+'
+
+# Prints "map" when package.json is a single JSON object.
+# shellcheck disable=SC2016  # $names here are dasel variables
+PACKAGE_QUERY='typeOf($root)'
+
+# Prints "none" when devEngines.runtime has no node entry, or one with no
+# version; "ok <version>" when its one node entry has a string version; and
+# "rejected" otherwise. <version> is not yet validated.
+# shellcheck disable=SC2016  # $names here are dasel variables
+RUNTIME_QUERY='$field = "runtime"; $name = "node";'"$ENTRIES"'
+if (len($entries) == 0) { "none" }
+elseif (len($entries) > 1) { "rejected" }
+elseif ($one.has("version") == false) { "none" }
+elseif (typeOf($one.version) == "string") { "ok " + $one.version }
+else { "rejected" }
+'
+
+# Prints "<field> <version>" for the field that decides pnpm, and
+# "rejected <field>" when that field's value is not a string or
+# devEngines.packageManager has more than one pnpm entry; "none" when
+# neither field names pnpm. <version> is not yet validated.
+# shellcheck disable=SC2016  # $names here are dasel variables
+PNPM_QUERY='$field = "packageManager"; $name = "pnpm";'"$ENTRIES"'
+$pm = $root.has("packageManager") ? $root.packageManager : null;
+$named = typeOf($pm) == "string" ? $pm.startsWith("pnpm@") : false;
+$parts = $named ? $pm.trimPrefix("pnpm@").split("+") : [""];
+if (len($entries) > 1) { "rejected devEngines.packageManager" }
+elseif ($one.has("version")) {
+  typeOf($one.version) == "string" ? "devEngines.packageManager " + $one.version : "rejected devEngines.packageManager"
+}
+elseif ($named) { "packageManager " + $parts[0] }
+else { "none" }
+'
+
+# Prints "none" when the tools table has no node, nodejs or core:node key;
+# "ok <version>" when it has exactly one and its value is a string; and
+# "rejected" otherwise. <version> is not yet validated. Keys outside tools
+# are never read, as mise reads none of them for a tool.
+# shellcheck disable=SC2016  # $names here are dasel variables
+MISE_QUERY='
+$tools = typeOf($root) == "map" ? ($root.has("tools") ? $root.tools : null) : null;
+$keys = typeOf($tools) == "map" ? $tools.keys().filter($this == "node" || $this == "nodejs" || $this == "core:node") : [];
+$value = len($keys) == 1 ? $tools.get($keys[0]) : null;
+if (len($keys) == 0) { "none" }
+elseif (len($keys) > 1) { "rejected" }
+elseif (typeOf($value) == "string") { "ok " + $value }
+else { "rejected" }
+'
+
+# mise_result <path> -- prints the Node result of the mise file DIR/<path>:
+# `none`, `ok <version>` with any v removed, `rejected`, or `unreadable`
+# when dasel fails on it or prints anything else.
 mise_result() {
-  LC_ALL=C awk -v q="'" -v ere="$NODE_ERE" '
-    # names_node(s) -- whether s holds node or nodejs as a word. BSD awk
-    # fails to match nodejs?[^a-z] against `node =`, hence (js)?.
-    function names_node(s) { return s ~ /(^|[^A-Za-z0-9_-])node(js)?([^A-Za-z0-9_-]|$)/ }
-    # scan(s, quote) -- reads s as starting inside the string quote opened,
-    # or outside every string when quote is empty, and returns s up to its
-    # first # outside every quoted string. Sets named when a key before an
-    # = outside them names Node, first to the key before the first =
-    # outside them, whether or not it names Node, value to the kept text
-    # after that first =, opened to the [ outside them less the ], and left
-    # to the three quotes of a multi-line string still open at the end of
-    # s, or empty.
-    # A string opened by three of one quote closes only at the same three,
-    # which take up to two more of that quote with them, as TOML lets a
-    # multi-line string end in one or two of its own quote.
-    function scan(s, quote,    i, c, k, eq, n) {
-      k = ""; named = eq = opened = 0; first = ""
-      for (i = 1; i <= length(s); i++) {
-        c = substr(s, i, 1)
-        if (quote != "") {
-          if (length(quote) == 3 && substr(s, i, 3) == quote) {
-            for (n = 0; n < 2 && substr(s, i + 3, 1) == c; n++) { k = k c; i++ }
-            k = k quote; i += 2; quote = ""; continue
-          }
-          if (c == quote) quote = ""
-          else if (c == "\\" && substr(quote, 1, 1) == "\"") { i++; c = c substr(s, i, 1) }
-        } else if (c == "#") break
-        else if (c == "\"" || c == q) {
-          if (substr(s, i, 3) == c c c) { quote = c c c; k = k quote; i += 2; continue }
-          quote = c
-        }
-        else if (c == "=") {
-          if (names_node(k)) named = 1
-          if (!eq) { eq = i; first = k }
-          k = ""; continue
-        } else if (c == "," || c == "{" || c == "[") {
-          if (c == "[") opened++
-          k = ""; continue
-        } else if (c == "]") opened--
-        k = k c
-      }
-      s = substr(s, 1, i - 1)
-      value = eq ? substr(s, eq + 1) : ""
-      left = length(quote) == 3 ? quote : ""
-      return s
-    }
-    BEGIN {
-      name = "(node|nodejs|core:node)"
-      key = "^[ \t]*(" name "|\"" name "\"|" q name q ")[ \t]*$"
-      accepted = "^[ \t]*(\"" ere "\"|" q ere q ")[ \t]*$"
-    }
-    {
-      sub(/\r$/, "")
-      inside = open != "" || depth > 0
-      scan($0, open)
-      open = left; depth += opened
-      if (depth < 0) depth = 0
-      line = scan($0, "")
-      if (!inside && line ~ /^[ \t]*\[/) {
-        tools = line ~ /^[ \t]*\[[ \t]*tools[ \t]*\][ \t]*$/
-        if (names_node(line)) { keys++; bad = 1 }
-        next
-      }
-      if (!named) next
-      keys++
-      if (tools && !inside && first ~ key && value ~ accepted) { found = value; gsub(/[^0-9.]/, "", found) } else bad = 1
-    }
-    END {
-      if (!keys) print "none"
-      else if (keys > 1 || bad) print "rejected"
-      else print "ok " found
-    }
-  ' < "$dir/$1" 2>/dev/null
+  local result
+  result=$(query toml "$1" "$MISE_QUERY") || result=
+  if [ "$result" = '"none"' ] || [ "$result" = '"rejected"' ]; then
+    printf '%s\n' "${result//\"/}"
+  elif [[ $result =~ ^\"ok\ $NODE_ERE\"$ ]]; then
+    printf 'ok %s\n' "${BASH_REMATCH[1]}"
+  elif [[ $result =~ ^\"ok\  ]]; then
+    echo rejected
+  else
+    echo unreadable
+  fi
 }
 
 # tool_versions_result <path> -- reads DIR/<path> as a .tool-versions file
-# and prints `none` when no line names node or nodejs, `ok <version>` when
-# exactly one does and holds one version, and `rejected` otherwise.
+# and prints `none` when no line names node or nodejs, `ok <version>` with
+# any v removed when exactly one does and holds one version, and `rejected`
+# otherwise. Reads in the C locale, so bytes that are not valid in the
+# caller's locale are read as any other.
 tool_versions_result() {
-  LC_ALL=C awk -v ere="$NODE_ERE" '
-    { sub(/\r$/, ""); sub(/#.*/, "") }
-    $1 == "node" || $1 == "nodejs" {
-      lines++
-      if (NF == 2 && $2 ~ ("^" ere "$")) { found = $2; sub(/^v/, "", found) } else bad = 1
-    }
-    END {
-      if (!lines) print "none"
-      else if (lines > 1 || bad) print "rejected"
-      else print "ok " found
-    }
-  ' < "$dir/$1" 2>/dev/null
+  local LC_ALL=C line word version extra lines=0 found='' bad=''
+  while IFS= read -r line || [ -n "$line" ]; do
+    line=${line%%#*}
+    # Splits the line into its first word, its second, and the rest, each
+    # with the blanks and any carriage return around it removed.
+    line=${line//[[:space:]]/ }
+    line=${line#"${line%%[! ]*}"}
+    word=${line%% *}
+    line=${line#"$word"}
+    line=${line#"${line%%[! ]*}"}
+    version=${line%% *}
+    extra=${line#"$version"}
+    extra=${extra// /}
+    if [ "$word" != node ] && [ "$word" != nodejs ]; then
+      continue
+    fi
+    lines=$((lines + 1))
+    if [ -z "$extra" ] && [[ $version =~ ^$NODE_ERE$ ]]; then
+      found=${BASH_REMATCH[1]}
+    else
+      bad=1
+    fi
+  done < "$dir/$1" 2>/dev/null
+  if [ "$lines" -eq 0 ]; then
+    echo none
+  elif [ "$lines" -gt 1 ] || [ -n "$bad" ]; then
+    echo rejected
+  else
+    echo "ok $found"
+  fi
 }
 
 node=
@@ -249,76 +221,75 @@ node_rejected=
 pnpm=
 pnpm_rejected=
 
-# node_from <path> <result> <accepted form> -- applies a candidate's result,
-# and fails when the candidate does not specify Node. A result that is not
-# `none`, `rejected` or `ok` followed by a version without its v, such as
-# the empty one a failed awk leaves, is rejected with a warning of its own,
-# so a reader that breaks never passes for a file that pins nothing.
+# node_from <path> <result> <accepted form> -- applies a candidate's
+# result, and fails when the candidate does not specify Node.
 node_from() {
   case $2 in
     none) return 1 ;;
-    rejected)
+    "ok "*)
+      node=${2#ok }
+      node_source=$1
+      ;;
+    unreadable)
+      node_rejected=true
+      warn "$1: the file could not be read as TOML; accepted: $3"
+      ;;
+    *)
       node_rejected=true
       warn "$1: Node is not pinned in an accepted form; accepted: $3"
       ;;
-    *)
-      if [[ $2 =~ $NODE_RESULT_RE ]]; then
-        node=${2#ok }
-        node_source=$1
-      else
-        node_rejected=true
-        warn "$1: the file could not be read for its Node version; accepted: $3"
-      fi
-      ;;
   esac
 }
-NODE_RESULT_RE="^ok $VERSION_ERE\$"
 
-# awk_candidate <path> <reader> <accepted form> -- applies the result
-# <reader> prints for the candidate DIR/<path>, a reader that fails
-# counting as one that printed nothing.
-awk_candidate() {
-  local result
-  result=$("$2" "$1") || result=
-  node_from "$1" "$result" "$3"
-}
-
-node_result=none
-pnpm_result=none
+# package.json is read first, since an unusable one decides pnpm too; it is
+# applied as a Node candidate only after the others.
+runtime_result=none
+pnpm_result='"none"'
 if readable package.json; then
-  package=$(package_results)
-  if [ "$package" = invalid ]; then
-    warn "package.json does not parse as a JSON object; skipped"
+  package=$(query json package.json "$PACKAGE_QUERY") || package=
+  runtime=
+  if [ "$package" = '"map"' ]; then
+    runtime=$(query json package.json "$RUNTIME_QUERY") || runtime=
+    pnpm_result=$(query json package.json "$PNPM_QUERY") || pnpm_result=
+  fi
+  if [ "$runtime" = '"none"' ] || [ "$runtime" = '"rejected"' ]; then
+    runtime_result=${runtime//\"/}
+  elif [[ $runtime =~ ^\"ok\ $NODE_ERE\"$ ]]; then
+    runtime_result="ok ${BASH_REMATCH[1]}"
+  elif [[ $runtime =~ ^\"ok\  ]]; then
+    runtime_result=rejected
   else
-    node_result=${package%%$'\n'*}
-    pnpm_result=${package#*$'\n'}
+    runtime=
+  fi
+  if [ -z "$runtime" ] || [[ ! $pnpm_result =~ ^\"(none|(rejected\ )?(devEngines[.])?packageManager[\ \"]) ]]; then
+    warn "package.json does not parse as a JSON object; skipped"
+    runtime_result=none
+    pnpm_result='"none"'
   fi
 fi
 
-mise_form="[tools] node, nodejs or core:node set to one quoted $NODE_FORM"
-if readable .mise.toml && awk_candidate .mise.toml mise_result "$mise_form"; then
+mise_form="a tools table with exactly one of node, nodejs and core:node, set to a string that is $NODE_FORM"
+if readable .mise.toml && node_from .mise.toml "$(mise_result .mise.toml)" "$mise_form"; then
   :
-elif readable mise.toml && awk_candidate mise.toml mise_result "$mise_form"; then
+elif readable mise.toml && node_from mise.toml "$(mise_result mise.toml)" "$mise_form"; then
   :
-elif readable .tool-versions && awk_candidate .tool-versions tool_versions_result \
+elif readable .tool-versions && node_from .tool-versions "$(tool_versions_result .tool-versions)" \
   "exactly one node or nodejs line holding one version, $NODE_FORM"; then
   :
 else
-  node_from package.json "$node_result" \
+  node_from package.json "$runtime_result" \
     "exactly one devEngines.runtime entry named node, whose version is $NODE_FORM" || true
 fi
 
-case $pnpm_result in
-  "ok "*) pnpm=${pnpm_result#ok } ;;
-  "rejected devEngines.packageManager")
-    pnpm_rejected=true
-    warn "package.json devEngines.packageManager: pnpm is not pinned in an accepted form; accepted: exactly one entry named pnpm, whose version is $PNPM_FORM"
-    ;;
-  "rejected packageManager")
-    pnpm_rejected=true
-    warn "package.json packageManager: pnpm is not pinned in an accepted form; accepted: pnpm@$PNPM_FORM, then an optional +suffix"
-    ;;
-esac
+if [[ $pnpm_result =~ ^\"(devEngines[.])?packageManager\ ($PNPM_ERE)\"$ ]]; then
+  pnpm=${BASH_REMATCH[2]}
+elif [[ $pnpm_result =~ ^\"(rejected\ )?devEngines[.]packageManager[\ \"] ]]; then
+  pnpm_rejected=true
+  warn "package.json devEngines.packageManager: pnpm is not pinned in an accepted form; accepted: exactly one entry named pnpm, whose version is $PNPM_FORM"
+elif [[ $pnpm_result =~ ^\"packageManager\  ]]; then
+  pnpm_rejected=true
+  warn "package.json packageManager: pnpm is not pinned in an accepted form; accepted: pnpm@$PNPM_FORM, then an optional +suffix"
+fi
 
 # emit <key> <value> -- prints key=value when the value is set.
 emit() {
