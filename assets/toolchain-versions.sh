@@ -31,10 +31,13 @@
 #                  reads devEngines
 #   node_source    the file `node` came from, relative to DIR
 #   node_rejected  true: that first candidate is not a single exact version,
-#                  or is a mise file dasel could not read
+#                  or is a mise file dasel could not read; or no earlier
+#                  candidate specifies Node and package.json is unusable
 #   pnpm           the pnpm release package.json pins, in
 #                  devEngines.packageManager or else packageManager
-#   pnpm_rejected  true: the field that decides pnpm is not a release
+#   pnpm_rejected  true: the field that decides pnpm is not a release, or
+#                  package.json is unusable -- one that exists but that
+#                  dasel cannot read as a JSON object
 #
 # Warnings go to stderr, one line each: `::warning::<message>` when
 # GITHUB_ACTIONS is `true`, `toolchain-versions: warning: <message>`
@@ -253,6 +256,10 @@ node_from() {
       node_rejected=true
       warn "$1: the file could not be read as TOML; accepted: $3"
       ;;
+    unusable)
+      # An unusable package.json was already warned about where it was read.
+      node_rejected=true
+      ;;
     *)
       node_rejected=true
       warn "$1: Node is not pinned in an accepted form; accepted: $3"
@@ -261,7 +268,9 @@ node_from() {
 }
 
 # package.json is read first, since an unusable one decides pnpm too; it is
-# applied as a Node candidate only after the others.
+# applied as a Node candidate only after the others. An unusable one sets
+# both results to `unusable`, which rejects pnpm always and Node when no
+# earlier candidate specifies it.
 runtime_result=none
 pnpm_result='"none"'
 if readable package.json; then
@@ -281,9 +290,9 @@ if readable package.json; then
     runtime=
   fi
   if [ -z "$runtime" ] || [[ ! $pnpm_result =~ ^\"(none|(rejected\ )?(devEngines[.])?packageManager[\ \"]) ]]; then
-    warn "package.json does not parse as a JSON object; skipped"
-    runtime_result=none
-    pnpm_result='"none"'
+    warn "package.json could not be read as a JSON object, so neither Node nor pnpm is taken from it; accepted: a JSON object"
+    runtime_result=unusable
+    pnpm_result=unusable
   fi
 fi
 
@@ -300,7 +309,9 @@ else
     "exactly one devEngines.runtime entry named node, whose version is $NODE_FORM" || true
 fi
 
-if [[ $pnpm_result =~ ^\"(devEngines[.])?packageManager\ ($PNPM_ERE)\"$ ]]; then
+if [ "$pnpm_result" = unusable ]; then
+  pnpm_rejected=true
+elif [[ $pnpm_result =~ ^\"(devEngines[.])?packageManager\ ($PNPM_ERE)\"$ ]]; then
   pnpm=${BASH_REMATCH[2]}
 elif [[ $pnpm_result =~ ^\"(rejected\ )?devEngines[.]packageManager[\ \"] ]]; then
   pnpm_rejected=true

@@ -549,17 +549,30 @@ else
 fi
 
 # =====================================================================
-# package.json that is not a JSON object; reading continues with mise
+# package.json that is not a JSON object: pnpm is rejected, and Node too
+# when no earlier candidate specifies it
 # =====================================================================
 fixture package-not-json
 put package.json '{"packageManager": "pnpm@9.15.0",'
 mise_node mise.toml 22
-expect "package.json is not JSON" 1 "package.json does not parse as a JSON object" node=22 node_source=mise.toml
+expect "package.json is not JSON, after a mise pin" 1 "package.json could not be read as a JSON object" \
+  node=22 node_source=mise.toml pnpm_rejected=true
 
 fixture package-not-object
 put package.json '["pnpm@9.15.0"]'
 mise_node mise.toml 22
-expect "package.json is not a JSON object" 1 "package.json does not parse as a JSON object" node=22 node_source=mise.toml
+expect "package.json is not a JSON object, after a mise pin" 1 "package.json could not be read as a JSON object" \
+  node=22 node_source=mise.toml pnpm_rejected=true
+
+fixture package-not-json-alone
+put package.json '{"devEngines": {"runtime": {"name": "node", "version": "22"}}, "packageManager": "pnpm@9.15.0",'
+expect "package.json is not JSON, with no earlier candidate" 1 "package.json could not be read as a JSON object" \
+  node_rejected=true pnpm_rejected=true
+
+fixture package-not-json-quotes-nothing
+put package.json '{"secret-content": '
+expect "an unusable package.json quotes nothing the file holds" 1 "!secret-content" \
+  node_rejected=true pnpm_rejected=true
 
 # =====================================================================
 # pnpm
@@ -703,12 +716,21 @@ expect "a dasel printing nothing on .mise.toml" 1 ".mise.toml: the file could no
 fixture dasel-fails-package
 put package.json '{"devEngines": {"runtime": {"name": "node", "version": "22"}}, "packageManager": "pnpm@9.15.0"}'
 TV_PATH="$TMP/dasel-fails"
-expect "a failing dasel on package.json makes it unusable" 1 "package.json does not parse as a JSON object"
+expect "a failing dasel on package.json makes it unusable" 1 "package.json could not be read as a JSON object" \
+  node_rejected=true pnpm_rejected=true
 
 fixture dasel-silent-package
 put package.json '{"devEngines": {"runtime": {"name": "node", "version": "22"}}, "packageManager": "pnpm@9.15.0"}'
 TV_PATH="$TMP/dasel-silent"
-expect "a dasel printing nothing on package.json makes it unusable" 1 "package.json does not parse as a JSON object"
+expect "a dasel printing nothing on package.json makes it unusable" 1 "package.json could not be read as a JSON object" \
+  node_rejected=true pnpm_rejected=true
+
+fixture dasel-fails-package-after-tool-versions
+put package.json '{"packageManager": "pnpm@9.15.0"}'
+put .tool-versions 'node 20'
+TV_PATH="$TMP/dasel-fails"
+expect "a failing dasel on package.json after a .tool-versions pin" 1 "package.json could not be read as a JSON object" \
+  node=20 node_source=.tool-versions pnpm_rejected=true
 
 fixture dasel-fails-tool-versions
 put .tool-versions 'node 20'
