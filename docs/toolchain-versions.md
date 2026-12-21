@@ -345,9 +345,9 @@ phases:
 
 The recipe needs buildspec `version: 0.2`, which runs every command in
 one shell, so the variables `.` sets are still set in the commands
-after it. It also needs `curl`, `sha256sum`, `n` and `npm` on the build
-image's `PATH`, and a `/usr/local/bin` that is on `PATH` and that the
-build can write to.
+after it. It also needs `curl`, `sha256sum`, `install`, `n` and `npm`
+on the build image's `PATH`, and a `/usr/local/bin` that is on `PATH`
+and that the build can write to.
 
 ## Verifying
 
