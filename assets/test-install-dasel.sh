@@ -10,15 +10,25 @@
 # arguments to a per-case log.
 #
 # Cases:
-#   (a) linux/amd64, writable dir         -- downloads the v3.12.1 asset
-#                                            with retries, verifies with
+#   (a) linux/amd64, writable dir, no     -- downloads the v3.12.1 asset
+#       dasel on PATH                        with retries, verifies with
 #                                            sha256sum, installs mode 0755,
-#                                            no sudo
+#                                            no sudo, exit 0
 #   (b) each supported platform           -- downloads dasel_<os>_<arch>
 #   (c) unsupported OS                    -- fail naming the OS, no download
 #   (d) unsupported architecture          -- fail naming the arch, no download
-#   (e) dasel 3.12.1 already on PATH      -- exit 0, no download, no install
-#   (f) another dasel version on PATH     -- downloads and installs
+#   (e) install dir holds 3.12.1, PATH    -- exit 0, no download, no install
+#       resolves it
+#   (f) install dir holds another         -- downloads and installs, exit 0
+#       version, PATH resolves it
+#   (p) install dir holds 3.12.1, PATH    -- exit 0, no download, no install
+#       resolves no dasel
+#   (q) install dir empty, a 3.12.1       -- downloads and installs, then
+#       elsewhere on PATH                    fails naming both paths
+#   (r) install dir holds 3.12.1, PATH    -- no download, fails naming both
+#       resolves another dasel first         paths
+#   (s) PATH resolves a symlink to the    -- downloads and installs, exit 0
+#       installed dasel
 #   (g) download fails                    -- fail, nothing installed
 #   (h) checksum mismatch                 -- fail, nothing installed
 #   (i) no sha256sum                      -- verifies with shasum -a 256
@@ -284,25 +294,79 @@ expect_no_match "d: unsupported arch" "$RUN_CALLS" "curl "
 expect_nothing_installed "d: unsupported arch" "$C/dest"
 
 # ---------------------------------------------------------------
-# (e) dasel 3.12.1 already on PATH
+# (e) install dir holds 3.12.1 and is on PATH
 # ---------------------------------------------------------------
 C="$(new_case e)"
-new_bin "$C/bin" "${DEFAULT_STUBS[@]}" dasel
-run_install "$C" "$C/bin" DASEL_INSTALL_DIR="$C/dest" STUB_DASEL_VERSION=3.12.1
+new_bin "$C/bin" "${DEFAULT_STUBS[@]}"
+/bin/cp "$STUBS/dasel" "$C/dest/dasel"
+run_install "$C" "$C/bin" PATH="$C/bin:$C/dest" DASEL_INSTALL_DIR="$C/dest" \
+  STUB_DASEL_VERSION=3.12.1
 expect_status "e: already installed" 0 "$RUN_STATUS"
-expect_match "e: already installed" "$RUN_LOG" "already on PATH"
+expect_match "e: already installed" "$RUN_LOG" "already installed at $C/dest/dasel"
 expect_no_match "e: already installed" "$RUN_CALLS" "curl "
-expect_nothing_installed "e: already installed" "$C/dest"
+expect_no_match "e: already installed" "$RUN_CALLS" "install "
 
 # ---------------------------------------------------------------
-# (f) another dasel version on PATH
+# (f) install dir holds another version and is on PATH
 # ---------------------------------------------------------------
 C="$(new_case f)"
-new_bin "$C/bin" "${DEFAULT_STUBS[@]}" dasel
-run_install "$C" "$C/bin" DASEL_INSTALL_DIR="$C/dest" STUB_DASEL_VERSION=3.11.0
+new_bin "$C/bin" "${DEFAULT_STUBS[@]}"
+/bin/cp "$STUBS/dasel" "$C/dest/dasel"
+run_install "$C" "$C/bin" PATH="$C/bin:$C/dest" DASEL_INSTALL_DIR="$C/dest" \
+  STUB_DASEL_VERSION=3.11.0
 expect_status "f: other version" 0 "$RUN_STATUS"
 expect_match "f: other version" "$RUN_CALLS" "$RELEASE_URL/dasel_linux_amd64"
 expect_installed "f: other version" "$C/dest/dasel"
+
+# ---------------------------------------------------------------
+# (p) install dir holds 3.12.1 and PATH resolves no dasel
+# ---------------------------------------------------------------
+C="$(new_case p)"
+new_bin "$C/bin" "${DEFAULT_STUBS[@]}"
+/bin/cp "$STUBS/dasel" "$C/dest/dasel"
+run_install "$C" "$C/bin" DASEL_INSTALL_DIR="$C/dest" STUB_DASEL_VERSION=3.12.1
+expect_status "p: kept, off PATH" 0 "$RUN_STATUS"
+expect_match "p: kept, off PATH" "$RUN_LOG" "already installed at $C/dest/dasel"
+expect_no_match "p: kept, off PATH" "$RUN_CALLS" "curl "
+expect_no_match "p: kept, off PATH" "$RUN_CALLS" "install "
+
+# ---------------------------------------------------------------
+# (q) install dir empty, a dasel printing 3.12.1 elsewhere on PATH
+# ---------------------------------------------------------------
+C="$(new_case q)"
+new_bin "$C/bin" "${DEFAULT_STUBS[@]}" dasel
+run_install "$C" "$C/bin" PATH="$C/bin:$C/dest" DASEL_INSTALL_DIR="$C/dest" \
+  STUB_DASEL_VERSION=3.12.1
+expect_status "q: 3.12.1 elsewhere on PATH" 1 "$RUN_STATUS"
+expect_match "q: 3.12.1 elsewhere on PATH" "$RUN_CALLS" "$RELEASE_URL/dasel_linux_amd64"
+expect_installed "q: 3.12.1 elsewhere on PATH" "$C/dest/dasel"
+expect_match "q: 3.12.1 elsewhere on PATH" "$RUN_LOG" "PATH resolves dasel to $C/bin/dasel"
+expect_match "q: 3.12.1 elsewhere on PATH" "$RUN_LOG" "at $C/dest/dasel"
+
+# ---------------------------------------------------------------
+# (r) install dir holds 3.12.1, PATH resolves another dasel first
+# ---------------------------------------------------------------
+C="$(new_case r)"
+new_bin "$C/bin" "${DEFAULT_STUBS[@]}" dasel
+/bin/cp "$STUBS/dasel" "$C/dest/dasel"
+run_install "$C" "$C/bin" PATH="$C/bin:$C/dest" DASEL_INSTALL_DIR="$C/dest" \
+  STUB_DASEL_VERSION=3.12.1
+expect_status "r: kept, shadowed on PATH" 1 "$RUN_STATUS"
+expect_no_match "r: kept, shadowed on PATH" "$RUN_CALLS" "curl "
+expect_no_match "r: kept, shadowed on PATH" "$RUN_CALLS" "install "
+expect_match "r: kept, shadowed on PATH" "$RUN_LOG" "PATH resolves dasel to $C/bin/dasel"
+expect_match "r: kept, shadowed on PATH" "$RUN_LOG" "at $C/dest/dasel"
+
+# ---------------------------------------------------------------
+# (s) PATH resolves a symlink to the installed dasel
+# ---------------------------------------------------------------
+C="$(new_case s)"
+new_bin "$C/bin" "${DEFAULT_STUBS[@]}"
+mkdir -p "$C/link"
+ln -s "$C/dest/dasel" "$C/link/dasel"
+run_install "$C" "$C/bin" PATH="$C/bin:$C/link" DASEL_INSTALL_DIR="$C/dest"
+expect_status "s: symlink on PATH" 0 "$RUN_STATUS"
+expect_installed "s: symlink on PATH" "$C/dest/dasel"
 
 # ---------------------------------------------------------------
 # (g) download fails
@@ -353,8 +417,17 @@ C="$(new_case k)"
 new_bin "$C/bin" "${DEFAULT_STUBS[@]}"
 run_install "$C" "$C/bin" STUB_INSTALL_REAL=
 expect_status "k: default dir" 0 "$RUN_STATUS"
-expect_match "k: default dir" "$RUN_CALLS" "/dasel /usr/local/bin/dasel"
-expect_match "k: default dir" "$RUN_LOG" "Installed dasel 3.12.1 at /usr/local/bin/dasel"
+# The skip check runs the real /usr/local/bin/dasel, so on a machine where
+# it already prints 3.12.1 the installer keeps it rather than installing.
+case "$RUN_LOG" in
+  *"already installed at /usr/local/bin/dasel"*)
+    ok "k: default dir: keeps /usr/local/bin/dasel"
+    ;;
+  *)
+    expect_match "k: default dir" "$RUN_CALLS" "/dasel /usr/local/bin/dasel"
+    expect_match "k: default dir" "$RUN_LOG" "Installed dasel 3.12.1 at /usr/local/bin/dasel"
+    ;;
+esac
 
 # ---------------------------------------------------------------
 # (l) root, unwritable dir: no sudo. A missing dir is unwritable even

@@ -45,18 +45,25 @@
 # Supported platforms: linux and darwin, each on amd64 and arm64.
 #
 # Behavior:
-#   - A `dasel` on PATH whose `dasel version` prints 3.12.1 is kept, and
-#     nothing is downloaded.
+#   - A DASEL_INSTALL_DIR/dasel whose `dasel version` prints 3.12.1 is
+#     kept, and nothing is downloaded. A dasel elsewhere on PATH never
+#     counts, whatever version it prints.
 #   - Otherwise the release asset for this platform is downloaded with
 #     curl, retrying transient failures, and checked with `sha256sum`, or
 #     with `shasum -a 256` where `sha256sum` is absent.
 #   - The install runs through `sudo` only when the caller is not root and
 #     cannot write DASEL_INSTALL_DIR.
+#   - After keeping or installing, PATH must resolve `dasel` to
+#     DASEL_INSTALL_DIR/dasel, or to no file at all, so that a caller
+#     installing into a directory outside PATH still succeeds.
 #
 # Exit codes:
-#   0 -- dasel 3.12.1 is installed, or was already on PATH
+#   0 -- DASEL_INSTALL_DIR holds dasel 3.12.1, and PATH resolves `dasel`
+#        to it or to nothing
 #   1 -- unsupported platform, failed download, checksum mismatch, no
-#        SHA-256 tool, no sudo where one is needed, or a failed install
+#        SHA-256 tool, no sudo where one is needed, a failed install, or
+#        PATH resolving `dasel` to another file, named beside
+#        DASEL_INSTALL_DIR/dasel
 
 set -euo pipefail
 
@@ -91,10 +98,26 @@ sha256_of() {
   printf '%s\n' "$hash"
 }
 
+# Fails when PATH resolves `dasel` to a file other than $1, which a
+# caller running a bare `dasel` would then run instead. PATH resolving no
+# `dasel` passes, since the caller then runs $1 by its path.
+assert_path_resolves() {
+  local installed="$1" resolved
+  hash -r
+  resolved="$(command -v dasel || true)"
+  if [ -n "$resolved" ] && ! [ "$resolved" -ef "$installed" ]; then
+    fatal "PATH resolves dasel to $resolved, not to the dasel $DASEL_VERSION at $installed; remove $resolved or put ${installed%/*} ahead of it on PATH."
+  fi
+}
+
 main() {
-  if command -v dasel > /dev/null 2>&1 \
-    && [ "$(dasel version 2> /dev/null || true)" = "$DASEL_VERSION" ]; then
-    echo "dasel $DASEL_VERSION is already on PATH at $(command -v dasel); nothing to do."
+  local install_dir="${DASEL_INSTALL_DIR:-/usr/local/bin}"
+  local target="$install_dir/dasel"
+
+  if [ -x "$target" ] \
+    && [ "$("$target" version 2> /dev/null || true)" = "$DASEL_VERSION" ]; then
+    echo "dasel $DASEL_VERSION is already installed at $target; nothing to download."
+    assert_path_resolves "$target"
     return 0
   fi
 
@@ -115,7 +138,6 @@ main() {
   local want
   want="$(pinned_sha256 "$asset")"
 
-  local install_dir="${DASEL_INSTALL_DIR:-/usr/local/bin}"
   # Global rather than local: the EXIT trap runs after main returns.
   tmp="$(mktemp -d)"
   trap 'rm -rf "$tmp"' EXIT
@@ -131,15 +153,16 @@ main() {
   fi
 
   if [ "$(id -u)" = "0" ] || [ -w "$install_dir" ]; then
-    install -m 0755 "$tmp/dasel" "$install_dir/dasel" \
+    install -m 0755 "$tmp/dasel" "$target" \
       || fatal "installing dasel into $install_dir failed."
   else
     command -v sudo > /dev/null 2>&1 \
       || fatal "$install_dir is not writable and sudo is not on PATH."
-    sudo install -m 0755 "$tmp/dasel" "$install_dir/dasel" \
+    sudo install -m 0755 "$tmp/dasel" "$target" \
       || fatal "installing dasel into $install_dir through sudo failed."
   fi
-  echo "Installed dasel $DASEL_VERSION at $install_dir/dasel."
+  echo "Installed dasel $DASEL_VERSION at $target."
+  assert_path_resolves "$target"
 }
 
 main "$@"
