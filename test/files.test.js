@@ -855,17 +855,18 @@ test("the install gate and the lockfile regen set up the pnpm toolchain-versions
     assert.ok(at("Set up pnpm") < at("Authenticate against CodeArtifact"));
   }
 
-  // The step that runs each script passes it the root's pnpm, the version
-  // `Set up pnpm` installed.
-  for (const [wf, step] of [
-    [gate, "Strict install over every present package manager"],
-    [rebase, "Regenerate desynced lockfiles on gate-red PRs"],
-  ]) {
-    assert.match(
-      stepBlock(wf, step),
-      /^ {10}ROOT_PNPM_VERSION: \$\{\{ steps\.toolchain\.outputs\.pnpm \}\}$/m,
-    );
-  }
+  // The install gate passes its script the PR head's root pnpm, the
+  // version `Set up pnpm` installed. The regen passes its script no root
+  // pnpm: the script reads each PR head's with the default branch's copy
+  // of toolchain-versions.sh.
+  assert.match(
+    stepBlock(gate, "Strict install over every present package manager"),
+    /^ {10}ROOT_PNPM_VERSION: \$\{\{ steps\.toolchain\.outputs\.pnpm \}\}$/m,
+  );
+  const regenStep = stepBlock(rebase, "Regenerate desynced lockfiles on gate-red PRs");
+  assert.doesNotMatch(regenStep, /ROOT_PNPM_VERSION|steps\.toolchain\.outputs\.pnpm \}\}/);
+  assert.match(regenStep, /^ {10}TOOLCHAIN: \$\{\{ steps\.regen-script\.outputs\.toolchain \}\}$/m);
+  assert.doesNotMatch(readAssetText("auto-rebase-lockfile-regen.sh"), /ROOT_PNPM_VERSION/);
 
   // Neither script installs an unpinned pnpm or takes the root
   // package.json's state from the workflow.
@@ -1328,11 +1329,11 @@ test("the lockfile-regen pass authenticates against CodeArtifact and starts the 
   assert.equal((rebase.match(/\bbash\b[^\n]*REGEN/g) ?? []).length, 1);
 });
 
-test("the lockfile-regen pass runs the default branch's copy of its script, taken before any PR head is checked out", () => {
+test("the lockfile-regen pass runs the default branch's copies of its scripts, taken before any PR head is checked out", () => {
   const files = buildDesiredFiles(CTX);
   const rebase = files.find((f) => f.path === ".github/workflows/auto-rebase-prs.yml").content;
   const at = (name) => rebase.indexOf(`      - name: ${name}\n`);
-  const take = "Take the default branch's lockfile-regen script";
+  const take = "Take the default branch's lockfile-regen scripts";
 
   // The copy is taken after the checkout and before the first pass that
   // checks out a PR head.
@@ -1346,15 +1347,16 @@ test("the lockfile-regen pass runs the default branch's copy of its script, take
   assert.doesNotMatch(regen, /REGEN=/);
   assert.doesNotMatch(rebase, /GITHUB_WORKSPACE/);
 
-  // Run in a checkout, the step copies the script out of the working tree
-  // and reports the copy's path; a later change to the working tree's
-  // script leaves the copy as it was.
+  // Run in a checkout, the step copies both scripts out of the working
+  // tree and reports the copies' paths; a later change to the working
+  // tree's scripts leaves the copies as they were.
+  const regenPath = ".github/scripts/auto-rebase-lockfile-regen.sh";
+  const toolchainPath = ".github/scripts/toolchain-versions.sh";
   const runnerTemp = mkdtempSync(join(tmpdir(), "gh-repo-config-test-"));
   try {
-    const script = ".github/scripts/auto-rebase-lockfile-regen.sh";
     const run = runStep(
       stepScript(rebase, take),
-      { [script]: "echo default-branch\n" },
+      { [regenPath]: "echo default-branch\n", [toolchainPath]: "echo toolchain\n" },
       {
         env: { RUNNER_TEMP: runnerTemp },
       },
@@ -1362,16 +1364,28 @@ test("the lockfile-regen pass runs the default branch's copy of its script, take
     assert.equal(run.status, 0, run.stdout + run.stderr);
     assert.equal(run.outputs.path, join(runnerTemp, "auto-rebase-lockfile-regen.sh"));
     assert.equal(readFileSync(run.outputs.path, "utf8"), "echo default-branch\n");
+    assert.equal(run.outputs.toolchain, join(runnerTemp, "toolchain-versions.sh"));
+    assert.equal(readFileSync(run.outputs.toolchain, "utf8"), "echo toolchain\n");
 
-    // Where the default branch has no such script, the step succeeds,
+    // Where the default branch lacks either script, the step succeeds,
     // warns naming it, and reports no path, which skips the regen alone.
-    const missing = runStep(stepScript(rebase, take), {}, { env: { RUNNER_TEMP: runnerTemp } });
-    assert.equal(missing.status, 0, missing.stdout + missing.stderr);
-    assert.match(
-      missing.stdout,
-      /^::warning::The default branch has no \.github\/scripts\/auto-rebase-lockfile-regen\.sh; skipping the lockfile-regen pass\.$/m,
-    );
-    assert.equal(missing.outputs.path, undefined);
+    for (const [tree, absent] of [
+      [{ [toolchainPath]: "echo toolchain\n" }, regenPath],
+      [{ [regenPath]: "echo default-branch\n" }, toolchainPath],
+    ]) {
+      const missing = runStep(stepScript(rebase, take), tree, {
+        env: { RUNNER_TEMP: runnerTemp },
+      });
+      assert.equal(missing.status, 0, missing.stdout + missing.stderr);
+      assert.ok(
+        missing.stdout.includes(
+          `::warning::The default branch has no ${absent}; skipping the lockfile-regen pass.\n`,
+        ),
+        missing.stdout,
+      );
+      assert.equal(missing.outputs.path, undefined);
+      assert.equal(missing.outputs.toolchain, undefined);
+    }
   } finally {
     rmSync(runnerTemp, { recursive: true, force: true });
   }
@@ -1379,10 +1393,16 @@ test("the lockfile-regen pass runs the default branch's copy of its script, take
   // Over two gate-red PRs, with a fake `gh` listing them and a fake `git`
   // that does nothing, the regen step runs the copy's text as it stood
   // when the step began for every PR, though the first PR's regen
-  // rewrites the copy.
+  // rewrites the copy, and hands each PR's regen a fresh file under
+  // RUNNER_TEMP holding the toolchain copy's text as it stood then, though
+  // the first PR's regen rewrites the toolchain copy and its own file.
   const regenScript = [
     "echo regen: default-branch",
+    'case "$TOOLCHAIN_VERSIONS" in "$RUNNER_TEMP"/*) echo "toolchain: in runner temp" ;; esac',
+    'echo "toolchain: $(cat "$TOOLCHAIN_VERSIONS")"',
     `printf 'echo regen: rewritten\\nexit 3\\n' > "$REGEN"`,
+    `printf 'rewritten\\n' > "$TOOLCHAIN"`,
+    `printf 'rewritten\\n' > "$TOOLCHAIN_VERSIONS"`,
     "exit 3",
     "",
   ].join("\n");
@@ -1425,7 +1445,10 @@ test("the lockfile-regen pass runs the default branch's copy of its script, take
     : 'mapfile() { local name="$2" line; eval "$name=()"; while IFS= read -r line; do eval "$name+=(\\"\\$line\\")"; done; }\n';
   const run = runStep(
     mapfileShim + stepScript(rebase, "Regenerate desynced lockfiles on gate-red PRs"),
-    { "runner-temp/auto-rebase-lockfile-regen.sh": regenScript },
+    {
+      "runner-temp/auto-rebase-lockfile-regen.sh": regenScript,
+      "runner-temp/toolchain-versions.sh": "default-branch toolchain\n",
+    },
     {
       setup: (dir) => {
         const bin = join(dir, "bin");
@@ -1448,11 +1471,19 @@ test("the lockfile-regen pass runs the default branch's copy of its script, take
         INSTALL_GATE_WORKFLOW: "gate",
         INSTALL_GATE_CHECK: "check",
         REGEN: "runner-temp/auto-rebase-lockfile-regen.sh",
+        TOOLCHAIN: "runner-temp/toolchain-versions.sh",
+        RUNNER_TEMP: "runner-temp",
       },
     },
   );
   assert.equal(run.status, 0, run.stdout + run.stderr);
   assert.equal((run.stdout.match(/^regen: default-branch$/gm) ?? []).length, 2, run.stdout);
+  assert.equal((run.stdout.match(/^toolchain: in runner temp$/gm) ?? []).length, 2, run.stdout);
+  assert.equal(
+    (run.stdout.match(/^toolchain: default-branch toolchain$/gm) ?? []).length,
+    2,
+    run.stdout,
+  );
   assert.doesNotMatch(run.stdout, /rewritten/);
   assert.equal((run.stdout.match(/: no lockfile desync to fix; leaving alone$/gm) ?? []).length, 2);
 });

@@ -21,7 +21,8 @@
 #     replay fails for a reason that is NOT the desync signature; OR
 #     the nearest `packageManager` pins a pnpm version other than the
 #     installed one that cannot be installed; OR no pnpm can be run and
-#     no `packageManager` pins one; OR one directory tracks both
+#     no `packageManager` pins one; OR toolchain-versions.sh rejects the
+#     root's pnpm pin or fails; OR one directory tracks both
 #     package-lock.json and pnpm-lock.yaml.
 #
 # Each fake keys its behavior off a sentinel string in its lockfile so
@@ -36,7 +37,9 @@
 # <dir>/bin that runs the fake pnpm as <version>, or fails when
 # $FAKE_NPM_INSTALL_FAILS is set.
 # The fakes reach the regen script by their directory being prepended to
-# PATH; the regen script's `node` is the real one.
+# PATH; the regen script's `node` is the real one. Its TOOLCHAIN_VERSIONS
+# is the real toolchain-versions.sh beside this script, unless a case
+# names another.
 #
 # Cases:
 #   (a) lockfile already in sync          -> exit 3 (nothing to do)
@@ -62,10 +65,9 @@
 #   (o) packageManager pins the installed  -> exit 3 (the +<integrity>
 #       pnpm, with an integrity hash           suffix is not part of the
 #                                              version)
-#   (p) only the root's pnpm,              -> exit 3, replayed with the
-#       ROOT_PNPM_VERSION, pins another        root's pin, never the root
-#       pnpm                                   package.json's
-#                                              packageManager
+#   (p) only the root package.json pins    -> exit 3, the nested lockfile
+#       pnpm, and another version              is replayed with the
+#                                              root's pin
 #   (q) a nearer package.json pins the     -> exit 3 (the nearest pin
 #       installed pnpm, the root another       wins)
 #   (r) no pnpm can be run, and no         -> exit 1, error names the
@@ -89,8 +91,24 @@
 #   (y) fixable desyncs at paths git       -> exit 0, both rewritten
 #       quotes, outside the excluded trees
 #   (z) the root's packageManager is       -> exit 0, replayed and
-#       pnpm@latest, and ROOT_PNPM_VERSION     regenerated with the root's
-#       is its devEngines pin                  pnpm, nothing installed
+#       pnpm@latest, and its devEngines        regenerated with the root's
+#       pins the installed pnpm                pnpm, nothing installed
+#   (aa) the root package.json pins a      -> exit 0, the pinned pnpm is
+#       pnpm other than the installed one      installed and runs the
+#                                              root lockfile's replay and
+#                                              regen
+#   (ab) no pnpm can be run, and the root  -> exit 0, the pinned pnpm is
+#       package.json pins one                  installed and runs the
+#                                              replay and the regen
+#   (ac) toolchain-versions.sh rejects     -> exit 1, error names the
+#       the root's pnpm pin                    root package.json, no pnpm
+#                                              installed or run
+#   (ad) toolchain-versions.sh fails       -> exit 1, error names the
+#                                              root package.json, no pnpm
+#                                              installed or run
+#   (ae) TOOLCHAIN_VERSIONS is unset       -> exit 2
+#   (af) npm lockfiles only, and           -> exit 0, the failing script
+#       toolchain-versions.sh fails            never ran
 #
 # Exit codes:
 #   0 -- all cases pass
@@ -105,6 +123,12 @@ if [ ! -f "$REGEN" ]; then
   echo "FAIL: regen script not found at $REGEN" >&2
   exit 1
 fi
+TOOLCHAIN_VERSIONS="$SCRIPT_DIR/toolchain-versions.sh"
+if [ ! -f "$TOOLCHAIN_VERSIONS" ]; then
+  echo "FAIL: toolchain-versions.sh not found at $TOOLCHAIN_VERSIONS" >&2
+  exit 1
+fi
+export TOOLCHAIN_VERSIONS
 
 TMP=$(mktemp -d 2>/dev/null || mktemp -d -t auto-rebase-lockfile-regen)
 trap 'rm -rf "$TMP"' EXIT
@@ -541,25 +565,23 @@ make_pnpm_manifest "$REPO_O" "apps/web" "insync" "pnpm@10.4.1+sha512.0123abcd"
 run_case "o: packageManager with an integrity hash" 3 "$REPO_O"
 
 # ---------------------------------------------------------------
-# Case (p): only the root's pnpm, ROOT_PNPM_VERSION, pins pnpm, and to
-# another version -> exit 3, the nested lockfile is replayed with the
-# root's pin, not the root package.json's packageManager
+# Case (p): only the root package.json pins pnpm, and to another version
+# -> exit 3, the nested lockfile is replayed with the root's pin, which
+# toolchain-versions.sh reports
 # ---------------------------------------------------------------
 REPO_P="$TMP/case-p"
 git_init_repo "$REPO_P"
-printf '{ "name": "root", "private": true, "packageManager": "pnpm@8.0.0" }\n' \
+printf '{ "name": "root", "private": true, "packageManager": "pnpm@9.15.0" }\n' \
   > "$REPO_P/package.json"
 git -C "$REPO_P" add package.json
 git -C "$REPO_P" commit -q -m "root package.json"
 make_pnpm_manifest "$REPO_P" "apps/web" "insync"
-ROOT_PNPM_VERSION="9.15.0" run_case "p: the root pins another pnpm" 3 "$REPO_P"
+run_case "p: the root pins another pnpm" 3 "$REPO_P"
 check "p: the nested lockfile was replayed with the root's pin" \
   grep -qF "$REPO_P/apps/web pnpm install --frozen-lockfile --ignore-scripts (version 9.15.0)" \
   "$FAKE_CALL_LOG"
 check_lacks "p: no pnpm install ran with the installed pnpm" \
   ' pnpm install .*(version 10\.4\.1)' "$FAKE_CALL_LOG"
-check_lacks "p: the root package.json's packageManager was not installed" \
-  'pnpm@8\.0\.0' "$FAKE_CALL_LOG"
 
 # ---------------------------------------------------------------
 # Case (q): the lockfile's own package.json pins the installed pnpm and
@@ -567,8 +589,12 @@ check_lacks "p: the root package.json's packageManager was not installed" \
 # ---------------------------------------------------------------
 REPO_Q="$TMP/case-q"
 git_init_repo "$REPO_Q"
+printf '{ "name": "root", "private": true, "packageManager": "pnpm@9.15.0" }\n' \
+  > "$REPO_Q/package.json"
+git -C "$REPO_Q" add package.json
+git -C "$REPO_Q" commit -q -m "root package.json"
 make_pnpm_manifest "$REPO_Q" "apps/web" "insync" "pnpm@10.4.1"
-ROOT_PNPM_VERSION="9.15.0" run_case "q: the nearest pin wins" 3 "$REPO_Q"
+run_case "q: the nearest pin wins" 3 "$REPO_Q"
 check_lacks "q: no pnpm was installed" ' npm install --global' "$FAKE_CALL_LOG"
 
 # ---------------------------------------------------------------
@@ -703,8 +729,8 @@ check "y: pnpm lockfile regenerated" \
 
 # ---------------------------------------------------------------
 # Case (z): the root package.json pins pnpm in devEngines.packageManager,
-# which toolchain-versions.sh reports as ROOT_PNPM_VERSION, and its
-# packageManager names `pnpm@latest`, which it passes over -> exit 0, the
+# which toolchain-versions.sh reports, and its packageManager names
+# `pnpm@latest`, which that script passes over -> exit 0, the
 # root lockfile is replayed and regenerated with the installed root pnpm
 # and nothing is installed
 # ---------------------------------------------------------------
@@ -716,7 +742,7 @@ printf '%s\n' '{ "name": "root", "private": true, "packageManager": "pnpm@latest
 printf "lockfileVersion: '9.0'\nsentinel: desync\n" > "$REPO_Z/pnpm-lock.yaml"
 git -C "$REPO_Z" add package.json pnpm-lock.yaml
 git -C "$REPO_Z" commit -q -m "root pnpm manifest"
-ROOT_PNPM_VERSION="10.4.1" run_case "z: the root's packageManager is passed over" 0 "$REPO_Z"
+run_case "z: the root's packageManager is passed over" 0 "$REPO_Z"
 check "z: the replay ran with the root's pnpm" \
   grep -qF "$REPO_Z pnpm install --frozen-lockfile --ignore-scripts (version 10.4.1)" "$FAKE_CALL_LOG"
 check "z: the regen ran with the root's pnpm" \
@@ -724,6 +750,98 @@ check "z: the regen ran with the root's pnpm" \
 check_lacks "z: no pnpm was installed" ' npm install --global' "$FAKE_CALL_LOG"
 check "z: pnpm lockfile regenerated" \
   grep -q '^sentinel: fixed$' "$REPO_Z/pnpm-lock.yaml"
+
+# make_root_pnpm_repo <repo> <packageManager>: a repo whose root
+# package.json has <packageManager> and whose root pnpm lockfile is
+# desynced.
+make_root_pnpm_repo() {
+  git_init_repo "$1"
+  make_pnpm_manifest "$1" "." "desync" "$2"
+}
+
+# ---------------------------------------------------------------
+# Case (aa): the root package.json pins a pnpm other than the installed
+# one -> exit 0, the pinned pnpm is installed and replays and
+# regenerates the root lockfile
+# ---------------------------------------------------------------
+REPO_AA="$TMP/case-aa"
+make_root_pnpm_repo "$REPO_AA" "pnpm@9.15.0"
+run_case "aa: the root pins another pnpm" 0 "$REPO_AA"
+check "aa: the pinned pnpm was installed, ignoring scripts" \
+  grep -qE '^/ npm install --global --prefix [^ ]+/9\.15\.0 pnpm@9\.15\.0 --ignore-scripts$' "$FAKE_CALL_LOG"
+check "aa: the replay ran with the root's pin" \
+  grep -qF "$REPO_AA pnpm install --frozen-lockfile --ignore-scripts (version 9.15.0)" "$FAKE_CALL_LOG"
+check "aa: the regen ran with the root's pin" \
+  grep -qF "$REPO_AA pnpm install --lockfile-only --ignore-scripts (version 9.15.0)" "$FAKE_CALL_LOG"
+check_lacks "aa: no pnpm install ran with the installed pnpm" \
+  ' pnpm install .*(version 10\.4\.1)' "$FAKE_CALL_LOG"
+check "aa: pnpm lockfile regenerated" \
+  grep -q '^sentinel: fixed$' "$REPO_AA/pnpm-lock.yaml"
+
+# ---------------------------------------------------------------
+# Case (ab): no pnpm can be run, and the root package.json pins one ->
+# exit 0, the pinned pnpm is installed and replays and regenerates
+# ---------------------------------------------------------------
+REPO_AB="$TMP/case-ab"
+make_root_pnpm_repo "$REPO_AB" "pnpm@9.15.0"
+FAKE_PNPM_VERSION="" run_case "ab: no pnpm can be run, and the root pins one" 0 "$REPO_AB"
+check "ab: the pinned pnpm was installed, ignoring scripts" \
+  grep -qE '^/ npm install --global --prefix [^ ]+/9\.15\.0 pnpm@9\.15\.0 --ignore-scripts$' "$FAKE_CALL_LOG"
+check "ab: the regen ran with the root's pin" \
+  grep -qF "$REPO_AB pnpm install --lockfile-only --ignore-scripts (version 9.15.0)" "$FAKE_CALL_LOG"
+check "ab: pnpm lockfile regenerated" \
+  grep -q '^sentinel: fixed$' "$REPO_AB/pnpm-lock.yaml"
+
+# ---------------------------------------------------------------
+# Case (ac): toolchain-versions.sh rejects the root's pnpm pin -> exit 1,
+# the error names the root package.json, no pnpm installed or run
+# ---------------------------------------------------------------
+REPO_AC="$TMP/case-ac"
+make_root_pnpm_repo "$REPO_AC" "pnpm@latest"
+run_case "ac: the root's pnpm pin is rejected" 1 "$REPO_AC"
+check "ac: the error names the root package.json" \
+  grep -qF '::error file=package.json::toolchain-versions.sh rejected the pnpm pin in the root package.json' \
+  <<< "$LAST_OUT"
+check_lacks "ac: no pnpm was installed" ' npm install --global' "$FAKE_CALL_LOG"
+check_lacks "ac: no pnpm install ran" ' pnpm install' "$FAKE_CALL_LOG"
+check "ac: pnpm lockfile not regenerated" \
+  grep -q '^sentinel: desync$' "$REPO_AC/pnpm-lock.yaml"
+
+# A toolchain-versions.sh that fails as one without python3 3.11 does.
+FAILING_TOOLCHAIN="$TMP/failing-toolchain-versions.sh"
+printf '%s\n' 'echo "toolchain-versions: error: no python3 3.11 or later" >&2' 'exit 2' \
+  > "$FAILING_TOOLCHAIN"
+
+# ---------------------------------------------------------------
+# Case (ad): toolchain-versions.sh fails -> exit 1, the error names the
+# root package.json, no pnpm installed or run
+# ---------------------------------------------------------------
+REPO_AD="$TMP/case-ad"
+make_root_pnpm_repo "$REPO_AD" "pnpm@10.4.1"
+TOOLCHAIN_VERSIONS="$FAILING_TOOLCHAIN" run_case "ad: toolchain-versions.sh fails" 1 "$REPO_AD"
+check "ad: the error names the root package.json and the exit" \
+  grep -qF "::error file=package.json::toolchain-versions.sh failed with exit 2 reading the root package.json's pnpm pin" \
+  <<< "$LAST_OUT"
+check_lacks "ad: no pnpm was installed" ' npm install --global' "$FAKE_CALL_LOG"
+check_lacks "ad: no pnpm install ran" ' pnpm install' "$FAKE_CALL_LOG"
+
+# ---------------------------------------------------------------
+# Case (ae): TOOLCHAIN_VERSIONS is unset -> exit 2
+# ---------------------------------------------------------------
+REPO_AE="$TMP/case-ae"
+make_root_pnpm_repo "$REPO_AE" "pnpm@10.4.1"
+TOOLCHAIN_VERSIONS="" run_case "ae: TOOLCHAIN_VERSIONS is unset" 2 "$REPO_AE"
+check_lacks "ae: no pnpm ran" ' pnpm ' "$FAKE_CALL_LOG"
+
+# ---------------------------------------------------------------
+# Case (af): npm lockfiles only, and toolchain-versions.sh fails -> exit
+# 0, the script never ran, since no pnpm lockfile needs the root's pnpm
+# ---------------------------------------------------------------
+REPO_AF="$TMP/case-af"
+git_init_repo "$REPO_AF"
+make_manifest "$REPO_AF" "apps/frontend" "desync"
+TOOLCHAIN_VERSIONS="$FAILING_TOOLCHAIN" run_case "af: npm only, toolchain-versions.sh fails" 0 "$REPO_AF"
+check_lacks "af: toolchain-versions.sh never ran" 'toolchain-versions' <(printf '%s\n' "$LAST_OUT")
 
 # ---------------------------------------------------------------
 # Summary

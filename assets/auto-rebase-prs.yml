@@ -219,7 +219,9 @@ on:
 #   (`npm install --package-lock-only --ignore-scripts`, or
 #   `pnpm install --lockfile-only --ignore-scripts`
 #   with the pnpm the lockfile's nearest `packageManager` below the repo
-#   root pins, else the root's, which this job installed)
+#   root pins, else the one the PR head's root package.json pins, as the
+#   default branch's copy of .github/scripts/toolchain-versions.sh reports
+#   it, run against the PR head)
 #   and verifies the result replays under
 #   `npm ci --ignore-scripts` or
 #   `pnpm install --frozen-lockfile --ignore-scripts`.
@@ -238,17 +240,20 @@ on:
 #   Dependabot; gate-red-from-lockfile-desync regen acts on every author.
 #   pip and yarn are out of scope (a pip gate failure is an unresolvable
 #   pin set, not a lockfile-only desync -- see the script header).
-#   The job takes the Node and pnpm versions from the default branch's
-#   .github/scripts/toolchain-versions.sh. Where the default branch
-#   tracks no Node lockfile, it runs no such read, sets up no Node, no
-#   pnpm and no CodeArtifact step, and the pass runs under the runner
-#   image's own Node. Where the script rejects a Node or pnpm pin, the
-#   job writes an error and skips this pass; the rebase and REST-merge
-#   passes still run. So they do where `Read the toolchain versions`,
-#   `Set up Node`, `Set up pnpm` or `Authenticate against CodeArtifact`
-#   fails: each continues on error, and a failure in any of them skips
-#   only this pass. So they do too where the default branch has no regen
-#   script: the job warns and skips this pass.
+#   The job sets up the Node and pnpm versions the default branch's
+#   .github/scripts/toolchain-versions.sh reports for the default-branch
+#   checkout; the regen script installs a PR's own root pnpm with npm
+#   where it differs. Where the default branch tracks no Node lockfile,
+#   the job runs no such read, sets up no Node, no pnpm and no
+#   CodeArtifact step, and the pass runs under the runner image's own
+#   Node, still reading each PR head's root pnpm. Where the script rejects
+#   a Node or pnpm pin on the default branch, the job writes an error and
+#   skips this pass; the rebase and REST-merge passes still run. So they
+#   do where `Read the toolchain versions`, `Set up Node`, `Set up pnpm`
+#   or `Authenticate against CodeArtifact` fails: each continues on
+#   error, and a failure in any of them skips only this pass. So they do
+#   too where the default branch has no regen script or no
+#   toolchain-versions.sh: the job warns and skips this pass.
 #
 # CodeArtifact, for the lockfile-regen pass: a regen resolves packages
 # as the install gate's replay does, so in a repo whose packages come
@@ -422,23 +427,30 @@ jobs:
           git config user.name "__BOT_SLUG__"
           git config user.email "__BOT_SLUG__@users.noreply.github.com"
 
-      # The lockfile-regen pass reads this copy, taken from the
+      # The lockfile-regen pass reads these copies, taken from the
       # default-branch checkout before any pass checks out a PR head, so
-      # a PR head that rewrites the script never changes what runs with
-      # the App token and the CodeArtifact configuration. Where the
-      # default branch has no such script, the step warns and reports no
-      # `path`, which skips only the lockfile-regen pass.
-      - name: Take the default branch's lockfile-regen script
+      # a PR head that rewrites either script never changes what runs with
+      # the App token and the CodeArtifact configuration: the regen script,
+      # and the toolchain-versions.sh it runs against each PR head to read
+      # that PR's root pnpm. Where the default branch lacks either script,
+      # the step warns and reports no `path`, which skips only the
+      # lockfile-regen pass.
+      - name: Take the default branch's lockfile-regen scripts
         id: regen-script
         run: |
           set -euo pipefail
-          script=.github/scripts/auto-rebase-lockfile-regen.sh
-          if [ ! -f "${script}" ]; then
-            echo "::warning::The default branch has no ${script}; skipping the lockfile-regen pass."
-            exit 0
-          fi
-          cp "${script}" "${RUNNER_TEMP}/auto-rebase-lockfile-regen.sh"
-          echo "path=${RUNNER_TEMP}/auto-rebase-lockfile-regen.sh" >> "$GITHUB_OUTPUT"
+          for script in .github/scripts/auto-rebase-lockfile-regen.sh .github/scripts/toolchain-versions.sh; do
+            if [ ! -f "${script}" ]; then
+              echo "::warning::The default branch has no ${script}; skipping the lockfile-regen pass."
+              exit 0
+            fi
+          done
+          cp .github/scripts/auto-rebase-lockfile-regen.sh "${RUNNER_TEMP}/auto-rebase-lockfile-regen.sh"
+          cp .github/scripts/toolchain-versions.sh "${RUNNER_TEMP}/toolchain-versions.sh"
+          {
+            echo "path=${RUNNER_TEMP}/auto-rebase-lockfile-regen.sh"
+            echo "toolchain=${RUNNER_TEMP}/toolchain-versions.sh"
+          } >> "$GITHUB_OUTPUT"
 
       # Arms the toolchain read and the CodeArtifact step. Reads the
       # default-branch checkout, before any pass checks out a PR head,
@@ -461,10 +473,11 @@ jobs:
       # toolchain-versions.sh prints becomes a step output. Read here, from
       # the default-branch checkout, before any pass checks out a PR head,
       # so neither the script that runs nor the files it reads come from a
-      # PR, and no PR chooses the Node this App-token job runs. Skipped
-      # where the default branch tracks no Node lockfile, so a version file
-      # never changes that repo's job. A failure here skips only the
-      # lockfile-regen pass.
+      # PR, and no PR chooses the Node this App-token job runs. Each PR's
+      # own root pnpm is read later, by the regen script, from the PR head.
+      # Skipped where the default branch tracks no Node lockfile, so a
+      # version file never changes that repo's job. A failure here skips
+      # only the lockfile-regen pass.
       - name: Read the toolchain versions
         id: toolchain
         if: ${{ steps.node-lockfile.outputs.present == 'true' }}
@@ -499,14 +512,15 @@ jobs:
           # finds no lockfile, and adds a cache restore to this App-token job.
           package-manager-cache: false
 
-      # The pnpm the lockfile-regen pass replays and regenerates with, at
-      # the version the default branch's root package.json pins; where it
-      # pins none, no pnpm is set up. The regen step passes this version to
-      # the regen script as the root's pnpm. The script installs, with npm,
-      # the pnpm a lockfile's nearest `packageManager` below the repo root
-      # pins where that differs from this one or no pnpm can be run, and
-      # leaves for a human a lockfile that nothing pins where no pnpm can
-      # be run. Like `Set up Node`, a failure here skips only the
+      # The pnpm on PATH for the lockfile-regen pass, at the version the
+      # default branch's root package.json pins; where it pins none, no
+      # pnpm is set up. The regen script takes each PR's root pnpm from the
+      # default branch's copy of toolchain-versions.sh, run against that
+      # PR's head, and installs, with npm, the pnpm a lockfile's nearest
+      # `packageManager` below the repo root, or failing that the PR's
+      # root, pins where that differs from this one or no pnpm can be run.
+      # It leaves for a human a lockfile that nothing pins where no pnpm
+      # can be run. Like `Set up Node`, a failure here skips only the
       # lockfile-regen pass.
       - name: Set up pnpm
         id: setup-pnpm
@@ -751,8 +765,9 @@ jobs:
       # on a DIFFERENT trigger (the dependency-install-gate's
       # `__INSTALL_GATE_CHECK__` check failing) and on a DIFFERENT
       # candidate set (any author, including Dependabot). See the header
-      # comment. Skipped where the default branch has no regen script,
-      # where toolchain-versions.sh rejected a Node or pnpm pin, or where
+      # comment. Skipped where the default branch has no regen script or
+      # no toolchain-versions.sh, where toolchain-versions.sh rejected a
+      # Node or pnpm pin on the default branch, or where
       # `Read the toolchain versions`, `Set up Node`, `Set up pnpm` or
       # `Authenticate against CodeArtifact` failed; the REST-merge pass
       # after it runs either way.
@@ -777,11 +792,10 @@ jobs:
           INSTALL_GATE_CHECK: __INSTALL_GATE_CHECK__
           # The default branch's copy of the regen script.
           REGEN: ${{ steps.regen-script.outputs.path }}
-          # The root's pnpm, as the default branch's toolchain-versions.sh
-          # reports it and `Set up pnpm` installed it; empty where the root
-          # pins none. The regen script takes the root's pin from here and
-          # never from a package.json.
-          ROOT_PNPM_VERSION: ${{ steps.toolchain.outputs.pnpm }}
+          # The default branch's copy of toolchain-versions.sh, which the
+          # regen script runs against each PR head to read that PR's root
+          # pnpm.
+          TOOLCHAIN: ${{ steps.regen-script.outputs.toolchain }}
         run: |
           set -euo pipefail
 
@@ -789,9 +803,11 @@ jobs:
           NAME="${REPO#*/}"
 
           # Read before the first regen runs: a PR head's pnpmfile hooks run
-          # as this user and can rewrite the copy, so every PR's regen runs
-          # this text, never the file.
+          # as this user and can rewrite either copy, so every PR's regen
+          # runs this text, never the file, and reads its root pnpm with a
+          # fresh file holding the toolchain script's text.
           REGEN_SCRIPT="$(cat "$REGEN")"
+          TOOLCHAIN_SCRIPT="$(cat "$TOOLCHAIN")"
 
           git fetch origin "$BASE_BRANCH"
 
@@ -904,6 +920,15 @@ jobs:
 
             echo "PR #$PR_NUMBER: $INSTALL_GATE_WORKFLOW $INSTALL_GATE_CHECK is red; checking for a lockfile-only desync on $HEAD_REF"
 
+            # This PR's toolchain-versions.sh: a file mktemp creates for it,
+            # holding the text read before any PR's regen ran.
+            if ! TOOLCHAIN_VERSIONS="$(mktemp "${RUNNER_TEMP}/toolchain-versions.XXXXXX")" ||
+              ! printf '%s\n' "$TOOLCHAIN_SCRIPT" > "$TOOLCHAIN_VERSIONS"; then
+              echo "PR #$PR_NUMBER: could not write the toolchain-versions.sh copy; skipping"
+              continue
+            fi
+            export TOOLCHAIN_VERSIONS
+
             git fetch origin "refs/heads/$HEAD_REF:refs/remotes/origin/$HEAD_REF"
             EXPECTED_SHA=$(git rev-parse "origin/$HEAD_REF")
 
@@ -919,11 +944,16 @@ jobs:
             #        the desync signature, its regen failed or left the
             #        replay red, no pnpm can be run and nothing pins one
             #        for it, a nested `packageManager` field cannot be
-            #        read, its pin names a pnpm version the script cannot
-            #        install, or its directory tracks both
-            #        package-lock.json and pnpm-lock.yaml; leave for a
+            #        read, toolchain-versions.sh rejected the PR head's
+            #        root pnpm pin or failed, its pin names a pnpm version
+            #        the script cannot install, or its directory tracks
+            #        both package-lock.json and pnpm-lock.yaml; leave for a
             #        human.
             #   3 -- nothing to do (no desync); leave alone.
+            #
+            # The script takes the PR's root pnpm from TOOLCHAIN_VERSIONS,
+            # run against the PR head checkout, and the pnpm a lockfile
+            # pins below the root from the nearest package.json.
             #
             # The script runs npm and pnpm over the PR head's manifests,
             # so it starts without the AWS session, the OIDC request
@@ -1012,6 +1042,7 @@ jobs:
             git reset --hard
             git checkout --detach
             git branch -D "auto-regen-$PR_NUMBER" || true
+            rm -f "$TOOLCHAIN_VERSIONS" || true
           done
 
       # ---------------------------------------------------------------
