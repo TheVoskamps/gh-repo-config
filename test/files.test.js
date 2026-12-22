@@ -324,8 +324,14 @@ test("the only rendered steps calling the dasel installer are the two `Install d
   }
   for (const path of callers) {
     const wf = files.find((f) => f.path === path).content;
-    // The `Install dasel` step's `run:` is the file's one mention.
-    assert.equal((wf.match(/install-dasel\.sh/g) ?? []).length, 1, path);
+    // The `Install dasel` step's `run:` is the file's one line running it.
+    // auto-rebase-prs.yml also copies it for the regen script, which runs
+    // the copy on demand, but no step of its own runs that copy.
+    assert.deepEqual(
+      wf.split("\n").filter((l) => !/^\s*#/.test(l) && /\bbash\b.*install-dasel/.test(l)),
+      ["        run: bash .github/scripts/install-dasel.sh"],
+      path,
+    );
     const install = stepBlock(wf, "Install dasel");
     assert.match(
       install,
@@ -1385,32 +1391,36 @@ test("the lockfile-regen pass runs the default branch's copies of its scripts, t
   assert.doesNotMatch(regen, /REGEN=/);
   assert.doesNotMatch(rebase, /GITHUB_WORKSPACE/);
 
-  // Run in a checkout, the step copies both scripts out of the working
-  // tree and reports the copies' paths; a later change to the working
-  // tree's scripts leaves the copies as they were.
+  // Run in a checkout, the step copies the three scripts out of the
+  // working tree and reports the copies' paths; a later change to the
+  // working tree's scripts leaves the copies as they were.
   const regenPath = ".github/scripts/auto-rebase-lockfile-regen.sh";
   const toolchainPath = ".github/scripts/toolchain-versions.sh";
+  const daselPath = ".github/scripts/install-dasel.sh";
+  const scripts = {
+    [regenPath]: "echo default-branch\n",
+    [toolchainPath]: "echo toolchain\n",
+    [daselPath]: "echo dasel\n",
+  };
   const runnerTemp = mkdtempSync(join(tmpdir(), "gh-repo-config-test-"));
   try {
-    const run = runStep(
-      stepScript(rebase, take),
-      { [regenPath]: "echo default-branch\n", [toolchainPath]: "echo toolchain\n" },
-      {
-        env: { RUNNER_TEMP: runnerTemp },
-      },
-    );
+    const run = runStep(stepScript(rebase, take), scripts, {
+      env: { RUNNER_TEMP: runnerTemp },
+    });
     assert.equal(run.status, 0, run.stdout + run.stderr);
     assert.equal(run.outputs.path, join(runnerTemp, "auto-rebase-lockfile-regen.sh"));
     assert.equal(readFileSync(run.outputs.path, "utf8"), "echo default-branch\n");
     assert.equal(run.outputs.toolchain, join(runnerTemp, "toolchain-versions.sh"));
     assert.equal(readFileSync(run.outputs.toolchain, "utf8"), "echo toolchain\n");
+    assert.equal(run.outputs.dasel, join(runnerTemp, "install-dasel.sh"));
+    assert.equal(readFileSync(run.outputs.dasel, "utf8"), "echo dasel\n");
 
-    // Where the default branch lacks either script, the step succeeds,
-    // warns naming it, and reports no path, which skips the regen alone.
-    for (const [tree, absent] of [
-      [{ [toolchainPath]: "echo toolchain\n" }, regenPath],
-      [{ [regenPath]: "echo default-branch\n" }, toolchainPath],
-    ]) {
+    // Where the default branch lacks any of the scripts, the step
+    // succeeds, warns naming it, and reports no path, which skips the
+    // regen alone.
+    for (const absent of [regenPath, toolchainPath, daselPath]) {
+      const tree = { ...scripts };
+      delete tree[absent];
       const missing = runStep(stepScript(rebase, take), tree, {
         env: { RUNNER_TEMP: runnerTemp },
       });
@@ -1423,6 +1433,7 @@ test("the lockfile-regen pass runs the default branch's copies of its scripts, t
       );
       assert.equal(missing.outputs.path, undefined);
       assert.equal(missing.outputs.toolchain, undefined);
+      assert.equal(missing.outputs.dasel, undefined);
     }
   } finally {
     rmSync(runnerTemp, { recursive: true, force: true });
@@ -1433,14 +1444,19 @@ test("the lockfile-regen pass runs the default branch's copies of its scripts, t
   // when the step began for every PR, though the first PR's regen
   // rewrites the copy, and hands each PR's regen a fresh file under
   // RUNNER_TEMP holding the toolchain copy's text as it stood then, though
-  // the first PR's regen rewrites the toolchain copy and its own file.
+  // the first PR's regen rewrites the toolchain copy and its own file; so
+  // too for the dasel installer's copy.
   const regenScript = [
     "echo regen: default-branch",
     'case "$TOOLCHAIN_VERSIONS" in "$RUNNER_TEMP"/*) echo "toolchain: in runner temp" ;; esac',
     'echo "toolchain: $(cat "$TOOLCHAIN_VERSIONS")"',
+    'case "$INSTALL_DASEL" in "$RUNNER_TEMP"/*) echo "dasel: in runner temp" ;; esac',
+    'echo "dasel: $(cat "$INSTALL_DASEL")"',
     `printf 'echo regen: rewritten\\nexit 3\\n' > "$REGEN"`,
     `printf 'rewritten\\n' > "$TOOLCHAIN"`,
     `printf 'rewritten\\n' > "$TOOLCHAIN_VERSIONS"`,
+    `printf 'rewritten\\n' > "$DASEL_INSTALLER"`,
+    `printf 'rewritten\\n' > "$INSTALL_DASEL"`,
     "exit 3",
     "",
   ].join("\n");
@@ -1486,6 +1502,7 @@ test("the lockfile-regen pass runs the default branch's copies of its scripts, t
     {
       "runner-temp/auto-rebase-lockfile-regen.sh": regenScript,
       "runner-temp/toolchain-versions.sh": "default-branch toolchain\n",
+      "runner-temp/install-dasel.sh": "default-branch dasel\n",
     },
     {
       setup: (dir) => {
@@ -1510,6 +1527,7 @@ test("the lockfile-regen pass runs the default branch's copies of its scripts, t
         INSTALL_GATE_CHECK: "check",
         REGEN: "runner-temp/auto-rebase-lockfile-regen.sh",
         TOOLCHAIN: "runner-temp/toolchain-versions.sh",
+        DASEL_INSTALLER: "runner-temp/install-dasel.sh",
         RUNNER_TEMP: "runner-temp",
       },
     },
@@ -1522,6 +1540,8 @@ test("the lockfile-regen pass runs the default branch's copies of its scripts, t
     2,
     run.stdout,
   );
+  assert.equal((run.stdout.match(/^dasel: in runner temp$/gm) ?? []).length, 2, run.stdout);
+  assert.equal((run.stdout.match(/^dasel: default-branch dasel$/gm) ?? []).length, 2, run.stdout);
   assert.doesNotMatch(run.stdout, /rewritten/);
   assert.equal((run.stdout.match(/: no lockfile desync to fix; leaving alone$/gm) ?? []).length, 2);
 });

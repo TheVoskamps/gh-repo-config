@@ -39,7 +39,11 @@
 # The fakes reach the regen script by their directory being prepended to
 # PATH; the regen script's `node` is the real one. Its TOOLCHAIN_VERSIONS
 # is the real toolchain-versions.sh beside this script, unless a case
-# names another.
+# names another, which runs the dasel on PATH. Its INSTALL_DASEL is a fake
+# that logs its call and fails, unless a case names another; the cases
+# with no dasel on PATH run under a PATH in which every directory holding
+# a dasel is replaced by one holding everything else it holds, and a fake
+# installer links the real dasel into an empty directory on that PATH.
 #
 # Cases:
 #   (a) lockfile already in sync          -> exit 3 (nothing to do)
@@ -109,6 +113,18 @@
 #   (ae) TOOLCHAIN_VERSIONS is unset       -> exit 2
 #   (af) npm lockfiles only, and           -> exit 0, the failing script
 #       toolchain-versions.sh fails            never ran
+#   (ag) no dasel on PATH, and the root    -> exit 0, dasel is installed,
+#       package.json pins a pnpm other         then the pinned pnpm, which
+#       than the installed one                 runs the replay and the
+#                                              regen
+#   (ah) as (ag), with dasel already       -> exit 0, no dasel installed
+#       installed by (ag)
+#   (ai) no dasel on PATH, and installing  -> exit 1, error says dasel
+#       it fails                               could not be installed, no
+#                                              pnpm installed or run
+#   (aj) no dasel on PATH, npm lockfiles   -> exit 0, no dasel installed
+#       only
+#   (ak) INSTALL_DASEL is unset            -> exit 2
 #
 # Exit codes:
 #   0 -- all cases pass
@@ -397,6 +413,14 @@ export FAKE_PNPM_VERSION
 FAKE_BIN="$TMP/fake/bin"
 make_fake_npm "$TMP/fake"
 make_fake_pnpm "$TMP/fake"
+
+# The dasel installer every case runs under but those naming another: it
+# logs its call and fails, so a case with dasel on PATH shows it never ran.
+INSTALL_DASEL="$TMP/failing-install-dasel.sh"
+printf '%s\n' "echo install-dasel >> \"\$FAKE_CALL_LOG\"" \
+  'echo "install-dasel: error: the download failed" >&2' 'exit 1' \
+  > "$INSTALL_DASEL"
+export INSTALL_DASEL
 
 # ---------------------------------------------------------------
 # Case (a): lockfile already in sync -> exit 3
@@ -777,6 +801,7 @@ check_lacks "aa: no pnpm install ran with the installed pnpm" \
   ' pnpm install .*(version 10\.4\.1)' "$FAKE_CALL_LOG"
 check "aa: pnpm lockfile regenerated" \
   grep -q '^sentinel: fixed$' "$REPO_AA/pnpm-lock.yaml"
+check_lacks "aa: with dasel on PATH, no dasel was installed" '^install-dasel' "$FAKE_CALL_LOG"
 
 # ---------------------------------------------------------------
 # Case (ab): no pnpm can be run, and the root package.json pins one ->
@@ -843,6 +868,106 @@ git_init_repo "$REPO_AF"
 make_manifest "$REPO_AF" "apps/frontend" "desync"
 TOOLCHAIN_VERSIONS="$FAILING_TOOLCHAIN" run_case "af: npm only, toolchain-versions.sh fails" 0 "$REPO_AF"
 check_lacks "af: toolchain-versions.sh never ran" 'toolchain-versions' <(printf '%s\n' "$LAST_OUT")
+
+# A PATH with no dasel on it: each directory of PATH holding a dasel is
+# replaced by one linking everything else it holds, and DASEL_BIN, empty
+# until a fake installer links the real dasel into it, comes first.
+REAL_DASEL="$(command -v dasel || true)"
+if [ -z "$REAL_DASEL" ]; then
+  echo "FAIL: no dasel is on PATH to install for the no-dasel cases" >&2
+  exit 1
+fi
+DASEL_BIN="$TMP/dasel-bin"
+mkdir -p "$DASEL_BIN"
+NO_DASEL_PATH="$DASEL_BIN"
+shadow=0
+IFS=: read -r -a path_dirs <<< "$PATH"
+for dir in "${path_dirs[@]}"; do
+  [ -n "$dir" ] || continue
+  if [ -e "$dir/dasel" ]; then
+    shadow=$((shadow + 1))
+    mkdir -p "$TMP/shadow-$shadow"
+    for entry in "$dir"/*; do
+      [ "${entry##*/}" = dasel ] || ln -sf "$entry" "$TMP/shadow-$shadow/${entry##*/}"
+    done
+    dir="$TMP/shadow-$shadow"
+  fi
+  NO_DASEL_PATH="$NO_DASEL_PATH:$dir"
+done
+
+# A dasel installer that logs its call and links the real dasel into
+# DASEL_BIN.
+LINKING_INSTALL_DASEL="$TMP/linking-install-dasel.sh"
+{
+  printf '%s\n' "echo install-dasel >> \"\$FAKE_CALL_LOG\""
+  printf 'ln -s %q %q\n' "$REAL_DASEL" "$DASEL_BIN/dasel"
+} > "$LINKING_INSTALL_DASEL"
+
+# ---------------------------------------------------------------
+# Case (ag): no dasel on PATH, and the root package.json pins a pnpm other
+# than the installed one -> exit 0, dasel is installed before the root's
+# pnpm is read, then the pinned pnpm, which replays and regenerates
+# ---------------------------------------------------------------
+REPO_AG="$TMP/case-ag"
+make_root_pnpm_repo "$REPO_AG" "pnpm@9.15.0"
+PATH="$NO_DASEL_PATH" INSTALL_DASEL="$LINKING_INSTALL_DASEL" \
+  run_case "ag: no dasel on PATH" 0 "$REPO_AG"
+check "ag: dasel was installed once" \
+  test "$(grep -c '^install-dasel$' "$FAKE_CALL_LOG")" = 1
+check "ag: the pinned pnpm was installed, ignoring scripts" \
+  grep -qE '^/ npm install --global --prefix [^ ]+/9\.15\.0 pnpm@9\.15\.0 --ignore-scripts$' "$FAKE_CALL_LOG"
+check "ag: the regen ran with the root's pin" \
+  grep -qF "$REPO_AG pnpm install --lockfile-only --ignore-scripts (version 9.15.0)" "$FAKE_CALL_LOG"
+check "ag: pnpm lockfile regenerated" \
+  grep -q '^sentinel: fixed$' "$REPO_AG/pnpm-lock.yaml"
+
+# ---------------------------------------------------------------
+# Case (ah): as (ag), with the dasel (ag) installed still on PATH, as for
+# a later PR in the same run -> exit 0, no dasel installed
+# ---------------------------------------------------------------
+REPO_AH="$TMP/case-ah"
+make_root_pnpm_repo "$REPO_AH" "pnpm@9.15.0"
+PATH="$NO_DASEL_PATH" INSTALL_DASEL="$LINKING_INSTALL_DASEL" \
+  run_case "ah: dasel installed by an earlier run" 0 "$REPO_AH"
+check_lacks "ah: no dasel was installed" '^install-dasel' "$FAKE_CALL_LOG"
+check "ah: the regen ran with the root's pin" \
+  grep -qF "$REPO_AH pnpm install --lockfile-only --ignore-scripts (version 9.15.0)" "$FAKE_CALL_LOG"
+rm -f "$DASEL_BIN/dasel"
+
+# ---------------------------------------------------------------
+# Case (ai): no dasel on PATH, and installing it fails -> exit 1, the error
+# says dasel could not be installed, no pnpm installed or run
+# ---------------------------------------------------------------
+REPO_AI="$TMP/case-ai"
+make_root_pnpm_repo "$REPO_AI" "pnpm@9.15.0"
+PATH="$NO_DASEL_PATH" run_case "ai: dasel cannot be installed" 1 "$REPO_AI"
+check "ai: the installer ran" grep -q '^install-dasel$' "$FAKE_CALL_LOG"
+check "ai: the error says dasel could not be installed" \
+  grep -qF '::error file=package.json::dasel could not be installed' <<< "$LAST_OUT"
+check_lacks "ai: no pnpm was installed" ' npm install --global' "$FAKE_CALL_LOG"
+check_lacks "ai: no pnpm install ran" ' pnpm install' "$FAKE_CALL_LOG"
+check "ai: pnpm lockfile not regenerated" \
+  grep -q '^sentinel: desync$' "$REPO_AI/pnpm-lock.yaml"
+
+# ---------------------------------------------------------------
+# Case (aj): no dasel on PATH, npm lockfiles only -> exit 0, no dasel
+# installed, since no pnpm lockfile needs the root's pnpm
+# ---------------------------------------------------------------
+REPO_AJ="$TMP/case-aj"
+git_init_repo "$REPO_AJ"
+make_manifest "$REPO_AJ" "apps/frontend" "desync"
+PATH="$NO_DASEL_PATH" INSTALL_DASEL="$LINKING_INSTALL_DASEL" \
+  run_case "aj: no dasel on PATH, npm only" 0 "$REPO_AJ"
+check_lacks "aj: no dasel was installed" '^install-dasel' "$FAKE_CALL_LOG"
+check "aj: DASEL_BIN holds no dasel" test ! -e "$DASEL_BIN/dasel"
+
+# ---------------------------------------------------------------
+# Case (ak): INSTALL_DASEL is unset -> exit 2
+# ---------------------------------------------------------------
+REPO_AK="$TMP/case-ak"
+make_root_pnpm_repo "$REPO_AK" "pnpm@10.4.1"
+INSTALL_DASEL="" run_case "ak: INSTALL_DASEL is unset" 2 "$REPO_AK"
+check_lacks "ak: no pnpm ran" ' pnpm ' "$FAKE_CALL_LOG"
 
 # ---------------------------------------------------------------
 # Summary

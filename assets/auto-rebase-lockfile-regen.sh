@@ -61,7 +61,10 @@
 #     `packageManager`, and no pnpm is installed for it. Where the
 #     TOOLCHAIN_VERSIONS script rejects the root's pnpm pin, or fails,
 #     every pnpm lockfile is UNFIXABLE, with an error naming the root
-#     package.json, and no pnpm install runs.
+#     package.json, and no pnpm install runs. So does every pnpm lockfile
+#     where no dasel is on PATH for the TOOLCHAIN_VERSIONS script and the
+#     INSTALL_DASEL script fails to install one, with an error saying dasel
+#     could not be installed.
 #   - A directory tracking both package-lock.json and pnpm-lock.yaml is
 #     UNFIXABLE and neither lockfile is regenerated: which one the
 #     project means is not this script's call.
@@ -78,13 +81,17 @@
 # script does not need to pre-prove its own output beyond the local
 # replay.
 #
-# Inputs: the current working tree / checkout, and TOOLCHAIN_VERSIONS, the
-# path of a toolchain-versions.sh, which the workflow takes from the
-# default branch. Where the tree tracks a pnpm lockfile, this script runs
-# it once against the working tree, before any pnpm runs, and takes the
-# root's pnpm from its `pnpm` and `pnpm_rejected` keys, which it reads
-# from the root package.json's `devEngines.packageManager` or
-# `packageManager`. The script never reads the root package.json itself.
+# Inputs: the current working tree / checkout; TOOLCHAIN_VERSIONS, the
+# path of a toolchain-versions.sh; and INSTALL_DASEL, the path of an
+# install-dasel.sh. The workflow takes both from the default branch.
+# Where the tree tracks a pnpm lockfile, this script runs
+# TOOLCHAIN_VERSIONS once against the working tree, before any pnpm runs,
+# and takes the root's pnpm from its `pnpm` and `pnpm_rejected` keys,
+# which it reads from the root package.json's `devEngines.packageManager`
+# or `packageManager`. That script needs dasel: where none is on PATH,
+# this script runs INSTALL_DASEL first. Where the tree tracks no pnpm
+# lockfile, neither runs. The script never reads the root package.json
+# itself.
 # `npm`, `pnpm`, and `node` run by name from PATH, but for a pnpm this
 # script installs, which runs by its own path; no environment
 # variable substitutes another binary for any of them.
@@ -99,14 +106,16 @@
 #   1 -- at least one lockfile is UNFIXABLE: its replay failed without
 #        the desync signature, its regen command failed, its regen did
 #        not make the replay pass, no pnpm can be run and nothing pins
-#        one for it, a nested `packageManager` field cannot be read, the
-#        TOOLCHAIN_VERSIONS script rejects the root's pnpm pin or fails,
+#        one for it, a nested `packageManager` field cannot be read, dasel
+#        could not be installed for the TOOLCHAIN_VERSIONS script, that
+#        script rejects the root's pnpm pin or fails,
 #        its pin names a pnpm version that this script cannot install, or
 #        its directory tracks both package-lock.json and pnpm-lock.yaml.
 #        The caller MUST NOT push; leave the PR for a human.
 #   3 -- nothing to do: every npm and pnpm manifest already replays
 #        cleanly (no desync). The caller should not commit or push.
-#   2 -- usage / environment error: TOOLCHAIN_VERSIONS is unset or empty.
+#   2 -- usage / environment error: TOOLCHAIN_VERSIONS or INSTALL_DASEL is
+#        unset or empty.
 #
 # Used by .github/workflows/auto-rebase-prs.yml. Self-tested by
 # .github/scripts/test-auto-rebase-lockfile-regen.sh.
@@ -115,6 +124,10 @@ set -uo pipefail
 
 if [ -z "${TOOLCHAIN_VERSIONS:-}" ]; then
   echo "::error::TOOLCHAIN_VERSIONS is unset; it names the toolchain-versions.sh that reports the root's pnpm." >&2
+  exit 2
+fi
+if [ -z "${INSTALL_DASEL:-}" ]; then
+  echo "::error::INSTALL_DASEL is unset; it names the install-dasel.sh that installs the dasel toolchain-versions.sh needs." >&2
   exit 2
 fi
 
@@ -210,21 +223,30 @@ fi
 # working tree: ROOT_PNPM is its `pnpm`, empty where the root pins none,
 # and ROOT_PNPM_FAILURE, when set, the error that leaves every pnpm
 # lockfile for a human. Read once, before any pnpm runs, so no pnpmfile
-# hook of this tree's has run when the script reads it.
+# hook of this tree's has run when the script reads it. The script needs
+# dasel, so where none is on PATH, INSTALL_DASEL installs it first.
 ROOT_PNPM=""
 ROOT_PNPM_FAILURE=""
 if [ "${#PNPM_LOCKFILES[@]}" -gt 0 ]; then
-  if toolchain_out="$(bash "$TOOLCHAIN_VERSIONS" .)"; then
-    while IFS= read -r line; do
-      case "$line" in
-        pnpm=*) ROOT_PNPM="${line#pnpm=}" ;;
-        pnpm_rejected=true)
-          ROOT_PNPM_FAILURE="toolchain-versions.sh rejected the pnpm pin in the root package.json; its warning names the field"
-          ;;
-      esac
-    done < <(printf '%s\n' "$toolchain_out")
-  else
-    ROOT_PNPM_FAILURE="toolchain-versions.sh failed with exit $? reading the root package.json's pnpm pin"
+  if ! command -v dasel >/dev/null 2>&1; then
+    echo "No dasel is on PATH for toolchain-versions.sh; installing it."
+    if ! bash "$INSTALL_DASEL"; then
+      ROOT_PNPM_FAILURE="dasel could not be installed, so toolchain-versions.sh cannot read the root package.json's pnpm pin"
+    fi
+  fi
+  if [ -z "$ROOT_PNPM_FAILURE" ]; then
+    if toolchain_out="$(bash "$TOOLCHAIN_VERSIONS" .)"; then
+      while IFS= read -r line; do
+        case "$line" in
+          pnpm=*) ROOT_PNPM="${line#pnpm=}" ;;
+          pnpm_rejected=true)
+            ROOT_PNPM_FAILURE="toolchain-versions.sh rejected the pnpm pin in the root package.json; its warning names the field"
+            ;;
+        esac
+      done < <(printf '%s\n' "$toolchain_out")
+    else
+      ROOT_PNPM_FAILURE="toolchain-versions.sh failed with exit $? reading the root package.json's pnpm pin"
+    fi
   fi
   if [ -n "$ROOT_PNPM_FAILURE" ]; then
     ROOT_PNPM=""

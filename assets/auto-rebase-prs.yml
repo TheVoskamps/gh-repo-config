@@ -246,9 +246,13 @@ on:
 #   where it differs. Where the default branch tracks no Node lockfile,
 #   the job installs no dasel, runs no such read, sets up no Node, no
 #   pnpm and no CodeArtifact step, and the pass runs under the runner
-#   image's own Node. With no dasel the regen script cannot read a PR
-#   head's root pnpm, which it reads only for a pnpm lockfile, so the
-#   pnpm lockfiles a PR adds there are left for a human. Where
+#   image's own Node. The regen script reads a PR head's root pnpm only
+#   for a pnpm lockfile, with toolchain-versions.sh, which needs dasel:
+#   the first time a PR head tracks a pnpm lockfile and no dasel is on
+#   PATH, it runs the default branch's install-dasel.sh, copied before
+#   any PR head is checked out, so a repo none of whose PRs tracks a pnpm
+#   lockfile downloads no dasel. Where that install fails, the PR's pnpm
+#   lockfiles are left for a human. Where
 #   toolchain-versions.sh rejects a Node or pnpm pin on the default
 #   branch, the job writes an error and skips this pass; the rebase and
 #   REST-merge passes still run. So they do where `Install dasel`,
@@ -256,8 +260,9 @@ on:
 #   `Authenticate against CodeArtifact` fails: each continues on error,
 #   and a failure in any of the last four skips only this pass, as does
 #   a failed `Install dasel` that leaves the read no dasel. So they do
-#   too where the default branch has no regen script or no
-#   toolchain-versions.sh: the job warns and skips this pass.
+#   too where the default branch has no regen script, no
+#   toolchain-versions.sh or no install-dasel.sh: the job warns and skips
+#   this pass.
 #
 # CodeArtifact, for the lockfile-regen pass: a regen resolves packages
 # as the install gate's replay does, so in a repo whose packages come
@@ -433,17 +438,18 @@ jobs:
 
       # The lockfile-regen pass reads these copies, taken from the
       # default-branch checkout before any pass checks out a PR head, so
-      # a PR head that rewrites either script never changes what runs with
-      # the App token and the CodeArtifact configuration: the regen script,
-      # and the toolchain-versions.sh it runs against each PR head to read
-      # that PR's root pnpm. Where the default branch lacks either script,
-      # the step warns and reports no `path`, which skips only the
-      # lockfile-regen pass.
+      # a PR head that rewrites any of these scripts never changes what runs
+      # with the App token and the CodeArtifact configuration: the regen
+      # script, the toolchain-versions.sh it runs against each PR head to
+      # read that PR's root pnpm, and the install-dasel.sh it runs where
+      # that read finds no dasel on PATH. Where the default branch lacks
+      # any of them, the step warns and reports no `path`, which skips only
+      # the lockfile-regen pass.
       - name: Take the default branch's lockfile-regen scripts
         id: regen-script
         run: |
           set -euo pipefail
-          for script in .github/scripts/auto-rebase-lockfile-regen.sh .github/scripts/toolchain-versions.sh; do
+          for script in .github/scripts/auto-rebase-lockfile-regen.sh .github/scripts/toolchain-versions.sh .github/scripts/install-dasel.sh; do
             if [ ! -f "${script}" ]; then
               echo "::warning::The default branch has no ${script}; skipping the lockfile-regen pass."
               exit 0
@@ -451,9 +457,11 @@ jobs:
           done
           cp .github/scripts/auto-rebase-lockfile-regen.sh "${RUNNER_TEMP}/auto-rebase-lockfile-regen.sh"
           cp .github/scripts/toolchain-versions.sh "${RUNNER_TEMP}/toolchain-versions.sh"
+          cp .github/scripts/install-dasel.sh "${RUNNER_TEMP}/install-dasel.sh"
           {
             echo "path=${RUNNER_TEMP}/auto-rebase-lockfile-regen.sh"
             echo "toolchain=${RUNNER_TEMP}/toolchain-versions.sh"
+            echo "dasel=${RUNNER_TEMP}/install-dasel.sh"
           } >> "$GITHUB_OUTPUT"
 
       # Arms the dasel install, the toolchain read and the CodeArtifact
@@ -477,9 +485,12 @@ jobs:
       # runner image does not ship: both the read below and the regen
       # script's read of each PR head's root pnpm need it on PATH. The
       # installer is the default-branch checkout's copy, run before any
-      # pass checks out a PR head, and only where the read below runs. A
-      # failure here stops no pass: where it leaves no dasel on PATH, the
-      # read below fails, which skips only the lockfile-regen pass.
+      # pass checks out a PR head, and only where the read below runs;
+      # where it does not, the regen script runs the copy taken above the
+      # first time a PR head tracks a pnpm lockfile and no dasel is on
+      # PATH. A failure here stops no pass: where it leaves no dasel on
+      # PATH, the read below fails, which skips only the lockfile-regen
+      # pass.
       - name: Install dasel
         if: ${{ steps.node-lockfile.outputs.present == 'true' }}
         continue-on-error: true
@@ -781,8 +792,8 @@ jobs:
       # on a DIFFERENT trigger (the dependency-install-gate's
       # `__INSTALL_GATE_CHECK__` check failing) and on a DIFFERENT
       # candidate set (any author, including Dependabot). See the header
-      # comment. Skipped where the default branch has no regen script or
-      # no toolchain-versions.sh, where toolchain-versions.sh rejected a
+      # comment. Skipped where the default branch has no regen script, no
+      # toolchain-versions.sh or no install-dasel.sh, where toolchain-versions.sh rejected a
       # Node or pnpm pin on the default branch, or where
       # `Read the toolchain versions`, `Set up Node`, `Set up pnpm` or
       # `Authenticate against CodeArtifact` failed; the REST-merge pass
@@ -812,6 +823,10 @@ jobs:
           # regen script runs against each PR head to read that PR's root
           # pnpm.
           TOOLCHAIN: ${{ steps.regen-script.outputs.toolchain }}
+          # The default branch's copy of install-dasel.sh, which the regen
+          # script runs where a PR head tracks a pnpm lockfile and no dasel
+          # is on PATH.
+          DASEL_INSTALLER: ${{ steps.regen-script.outputs.dasel }}
         run: |
           set -euo pipefail
 
@@ -819,11 +834,13 @@ jobs:
           NAME="${REPO#*/}"
 
           # Read before the first regen runs: a PR head's pnpmfile hooks run
-          # as this user and can rewrite either copy, so every PR's regen
-          # runs this text, never the file, and reads its root pnpm with a
-          # fresh file holding the toolchain script's text.
+          # as this user and can rewrite any copy, so every PR's regen runs
+          # this text, never the file, and reads its root pnpm, and installs
+          # dasel, with fresh files holding the toolchain script's and the
+          # installer's text.
           REGEN_SCRIPT="$(cat "$REGEN")"
           TOOLCHAIN_SCRIPT="$(cat "$TOOLCHAIN")"
+          DASEL_INSTALLER_SCRIPT="$(cat "$DASEL_INSTALLER")"
 
           git fetch origin "$BASE_BRANCH"
 
@@ -936,14 +953,20 @@ jobs:
 
             echo "PR #$PR_NUMBER: $INSTALL_GATE_WORKFLOW $INSTALL_GATE_CHECK is red; checking for a lockfile-only desync on $HEAD_REF"
 
-            # This PR's toolchain-versions.sh: a file mktemp creates for it,
-            # holding the text read before any PR's regen ran.
+            # This PR's toolchain-versions.sh and install-dasel.sh: files
+            # mktemp creates for it, holding the text read before any PR's
+            # regen ran.
             if ! TOOLCHAIN_VERSIONS="$(mktemp "${RUNNER_TEMP}/toolchain-versions.XXXXXX")" ||
               ! printf '%s\n' "$TOOLCHAIN_SCRIPT" > "$TOOLCHAIN_VERSIONS"; then
               echo "PR #$PR_NUMBER: could not write the toolchain-versions.sh copy; skipping"
               continue
             fi
-            export TOOLCHAIN_VERSIONS
+            if ! INSTALL_DASEL="$(mktemp "${RUNNER_TEMP}/install-dasel.XXXXXX")" ||
+              ! printf '%s\n' "$DASEL_INSTALLER_SCRIPT" > "$INSTALL_DASEL"; then
+              echo "PR #$PR_NUMBER: could not write the install-dasel.sh copy; skipping"
+              continue
+            fi
+            export TOOLCHAIN_VERSIONS INSTALL_DASEL
 
             git fetch origin "refs/heads/$HEAD_REF:refs/remotes/origin/$HEAD_REF"
             EXPECTED_SHA=$(git rev-parse "origin/$HEAD_REF")
@@ -960,6 +983,7 @@ jobs:
             #        the desync signature, its regen failed or left the
             #        replay red, no pnpm can be run and nothing pins one
             #        for it, a nested `packageManager` field cannot be
+            #        read, dasel could not be installed for the root pnpm
             #        read, toolchain-versions.sh rejected the PR head's
             #        root pnpm pin or failed, its pin names a pnpm version
             #        the script cannot install, or its directory tracks
@@ -968,8 +992,10 @@ jobs:
             #   3 -- nothing to do (no desync); leave alone.
             #
             # The script takes the PR's root pnpm from TOOLCHAIN_VERSIONS,
-            # run against the PR head checkout, and the pnpm a lockfile
-            # pins below the root from the nearest package.json.
+            # run against the PR head checkout, first running INSTALL_DASEL
+            # where the head tracks a pnpm lockfile and no dasel is on PATH,
+            # and the pnpm a lockfile pins below the root from the nearest
+            # package.json.
             #
             # The script runs npm and pnpm over the PR head's manifests,
             # so it starts without the AWS session, the OIDC request
