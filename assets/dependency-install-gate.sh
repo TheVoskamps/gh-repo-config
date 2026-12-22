@@ -27,8 +27,9 @@
 #   is actually present in the tracked tree (e.g. ["npm","pip"]), read by
 #   the workflow's detect STEP. Its output decides which PMs the single
 #   `install-gate-required` job's install LOOP runs this script for, and
-#   arms that job's conditional toolchain steps (`Read the toolchain
-#   versions`, `Set up Corepack`, `Set up Python`, CodeArtifact auth).
+#   arms that job's conditional toolchain steps (`Install dasel`, `Read
+#   the toolchain versions`, `Set up Corepack`, `Set up Python`,
+#   CodeArtifact auth).
 #   It reuses the SAME discovery predicate the run loop uses, so what
 #   the detect step reports cannot drift from what the gate checks.
 #   Emits `[]` (valid JSON, not an empty string) when none are present.
