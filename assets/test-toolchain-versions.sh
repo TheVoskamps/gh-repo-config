@@ -685,8 +685,8 @@ fake_dasel() {
 }
 fake_dasel dasel-v2 2.8.1 0
 fake_dasel dasel-dev development 0
-fake_dasel dasel-fails 3.12.1 1
-fake_dasel dasel-silent 3.12.1 0
+fake_dasel dasel-fails 3.0.0 1
+fake_dasel dasel-silent 3.0.0 0
 mkdir -p "$TMP/no-dasel"
 
 fixture usage-no-dasel

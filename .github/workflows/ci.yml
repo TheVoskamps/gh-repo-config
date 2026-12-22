@@ -65,20 +65,10 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
 
-      # toolchain-versions.sh needs dasel v3 on PATH. Installs the pinned
-      # release binary and fails unless it matches the pinned SHA-256.
+      # toolchain-versions.sh needs dasel v3 on PATH. The installer puts its
+      # pinned, checksum-verified dasel in /usr/local/bin.
       - name: Install dasel
-        env:
-          DASEL_VERSION: v3.12.1
-          DASEL_SHA256: faa0c23edcd91c400a9ce401a0b2ab0840a969b0c287fef6a79db498e0724001
-        run: |
-          set -euo pipefail
-          mkdir -p "${RUNNER_TEMP}/dasel-bin"
-          curl -fsSL -o "${RUNNER_TEMP}/dasel-bin/dasel" \
-            "https://github.com/TomWright/dasel/releases/download/${DASEL_VERSION}/dasel_linux_amd64"
-          echo "${DASEL_SHA256}  ${RUNNER_TEMP}/dasel-bin/dasel" | sha256sum --check --strict
-          chmod +x "${RUNNER_TEMP}/dasel-bin/dasel"
-          echo "${RUNNER_TEMP}/dasel-bin" >> "${GITHUB_PATH}"
+        run: bash assets/install-dasel.sh
 
       # Each assets/test-*.sh and scripts/test-*.sh is a hermetic
       # self-test of its sibling *.sh script (no GitHub runner state or
