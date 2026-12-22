@@ -53,6 +53,9 @@ fi
 dasel_minor=${BASH_REMATCH[1]}
 dasel_patch=${BASH_REMATCH[3]}
 dasel_rest=${BASH_REMATCH[4]}
+# Before 3.12.0 dasel reads some invalid TOML or JSON as an empty document,
+# which would pass for a file that pins nothing. A 3.12.0 prerelease precedes
+# 3.12.0, so it is refused too.
 if [[ $dasel_minor =~ ^0*([0-9]|1[01])$ ]] \
   || { [[ $dasel_minor =~ ^0*12$ && $dasel_patch =~ ^0*$ ]] && [[ $dasel_rest == -* ]]; }; then
   die "dasel 3.12.0 or later is required, and the dasel on PATH is older"
@@ -80,6 +83,10 @@ readable() {
 }
 
 # query <format> <path> <query> -- dasel's JSON result, past any UTF-8 BOM.
+# `-c /dev/null` keeps dasel from loading ~/dasel.yaml, which fails every
+# query when it does not parse. stderr is discarded because dasel's parse
+# errors quote the input, and no file content may reach a build log. LC_ALL=C
+# makes `read -n 3` count bytes, not characters.
 query() {
   local LC_ALL=C mark=''
   IFS= read -r -d '' -n 3 mark < "$dir/$2" || true
@@ -218,6 +225,7 @@ node_from() {
       warn "$1: the file could not be read as TOML; accepted: $3"
       ;;
     unusable)
+      # The package.json read has already warned.
       node_rejected=true
       ;;
     *)
@@ -227,6 +235,9 @@ node_from() {
   esac
 }
 
+# A dasel run that fails, or prints anything but one of its query's results,
+# makes package.json unusable, never a file that pins nothing: a broken parser
+# must not pass for a missing pin, which installs nothing and says nothing.
 runtime_result=none
 pnpm_result='"none"'
 if readable package.json; then
