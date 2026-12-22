@@ -105,9 +105,7 @@ readable() {
 }
 
 # query <format> <path> <query> -- dasel's JSON result, past any UTF-8 BOM.
-# `-c /dev/null` keeps dasel from loading ~/dasel.yaml, which fails every
-# query when it does not parse. dasel's stderr is discarded because its parse
-# errors quote the input. LC_ALL=C makes `read -n 3` count bytes.
+# LC_ALL=C makes `read -n 3` count bytes.
 query() {
   local LC_ALL=C mark=''
   IFS= read -r -d '' -n 3 mark < "$dir/$2" || true
@@ -274,7 +272,7 @@ if readable package.json; then
     runtime=
   fi
   # A query that fails, prints nothing or prints a shape its query never
-  # yields makes package.json unusable, never a file that pins nothing.
+  # yields makes package.json unusable.
   if [ -z "$runtime" ] || [[ ! $pnpm_result =~ ^\"(none|(rejected\ )?(devEngines[.])?packageManager[\ \"]) ]]; then
     warn "package.json could not be read as a JSON object, so neither Node nor pnpm is taken from it; accepted: a JSON object"
     runtime_result=unusable
