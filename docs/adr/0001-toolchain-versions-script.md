@@ -84,6 +84,12 @@ removes the mark itself before `dasel` reads the rest, so such a file
 is read the same way whatever the `dasel` on `PATH` does with a leading
 mark.
 
+The mark is three bytes, and the script finds it with `read -n 3`,
+which bash documents as counting characters, not bytes. The function
+that runs `dasel` therefore sets `LC_ALL=C`, where a character is a
+byte, so the read takes exactly the mark's bytes whatever locale the
+caller runs in.
+
 A `dasel` run that fails on a file that exists is never read as a file
 that pins nothing: a mise file is rejected, and a `package.json`
 rejects pnpm, and Node too when no earlier candidate specified it. A
@@ -91,6 +97,11 @@ broken parser must not pass for a missing pin, because a missing pin
 installs nothing and says nothing. An earlier candidate that specifies
 Node has already decided it, so a `package.json` the script cannot read
 changes nothing there.
+
+A `package.json` the script cannot read gets one warning, written where
+the file is read, and it covers both tools. Rejecting Node for that
+file writes no warning of its own: a second line would report the same
+file and the same cause twice.
 
 ## A bash read loop for `.tool-versions`
 
@@ -190,3 +201,13 @@ form that is not one exact version.
   build until it pins one version.
 - A repo that pins nothing gets nothing installed, so the environment's
   own Node runs as it did before.
+- A workflow that passes `pnpm` to `pnpm/action-setup` fails in a repo
+  whose `devEngines.packageManager` pins one pnpm version and whose
+  `packageManager` names another. The script prints the first, and the
+  action compares its `version` input with the second and stops with
+  `Multiple versions of pnpm specified` (`readTargetVersion` in
+  `src/install-pnpm/run.ts` at v6.1.1). The fix is in the repo: make
+  the two fields agree, or drop one.
+- A buildspec that reads the output with `.` needs `version: 0.2`,
+  which runs every command in one shell, so the variables `.` sets are
+  still set in the commands after it.

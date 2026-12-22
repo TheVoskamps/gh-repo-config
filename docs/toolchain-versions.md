@@ -1,48 +1,13 @@
 # toolchain-versions.sh: the Node and pnpm versions a repo pins
 
-The converger writes one script to every managed repo that reads the
-repo's own version files and prints the Node and pnpm versions to set
-up:
+The converger writes `.github/scripts/toolchain-versions.sh` to every
+managed repo. The script reads the repo's own version files and prints
+the Node and pnpm versions to set up. It installs nothing, and no
+fanned-out workflow runs it: a workflow or buildspec adopts it with one
+of the recipes below.
 
-| Path in the target repo | Kind |
-| --- | --- |
-| `.github/scripts/toolchain-versions.sh` | verbatim script |
-| `.github/scripts/test-toolchain-versions.sh` | its self-test |
-
-A GitHub workflow, an AWS CodeBuild buildspec and a developer's shell
-all run the same script. The script only reports. It installs nothing,
-and no fanned-out workflow runs it: a workflow or buildspec adopts it
-with one of the recipes below.
-
-## Invocation
-
-```bash
-bash .github/scripts/toolchain-versions.sh [DIR]
-```
-
-`DIR` is the directory to read, `.` when omitted.
-
-The script opens only the version files this page names, under `DIR`.
-It never executes, sources or installs anything from `DIR`, and never
-touches the network.
-
-A version file that does not exist, or is not a file the script can
-read, is treated as absent.
-
-A UTF-8 byte-order mark at the start of `package.json` or a mise file
-is removed before the file is parsed, so the file reads as it would
-without the mark.
-
-## Requirements
-
-The script needs bash and `dasel` v3 on `PATH`, and runs no other
-program. The `dasel` must be release 3.12.0 or later: before it reads
-anything, the script checks that `dasel version` reports major version
-3 and a release no older than 3.12.0. A 3.12.0 prerelease, such as
-`3.12.0-rc.1`, counts as older.
-
-The script runs `dasel` with an empty config, so no `dasel` config file
-is read, `~/dasel.yaml` included.
+The reason for each choice in the script's design is recorded in
+`docs/adr/0001-toolchain-versions-script.md`.
 
 ## Output
 
@@ -51,248 +16,14 @@ order of this table, and nothing else:
 
 | Key | Printed when | Value |
 | --- | --- | --- |
-| `node` | the first candidate that specifies Node does so in an accepted form | `MAJOR`, `MAJOR.MINOR` or `MAJOR.MINOR.PATCH` in decimal digits, without a `v` |
-| `node_source` | `node` is printed | the file `node` came from, relative to `DIR` |
-| `node_rejected` | the first candidate that specifies Node does so in a form the script does not accept, or no candidate before `package.json` specifies Node and the root `package.json` is unusable | `true` |
-| `pnpm` | the root `package.json` pins a pnpm release | the release version, `X.Y.Z` with an optional `-prerelease` |
-| `pnpm_rejected` | the root `package.json` names pnpm in a form other than one exact release, or is unusable | `true` |
+| `node` | the first of `.mise.toml`, `mise.toml`, `.tool-versions` and `package.json`'s `devEngines.runtime` that specifies Node pins one exact version | that version |
+| `node_source` | `node` is printed | the file `node` came from, relative to the directory read |
+| `node_rejected` | that first file does not pin one exact version, or no file specifies Node before the script reaches a mise file that does not parse as TOML or a `package.json` that does not parse as a JSON object | `true` |
+| `pnpm` | the root `package.json`'s `devEngines.packageManager`, or else its `packageManager`, pins one exact pnpm release | that release's version |
+| `pnpm_rejected` | the one of those fields that decides pnpm does not pin one exact release, or `package.json` does not parse as a JSON object | `true` |
 
 A key whose condition does not hold is not printed, so no value is ever
-empty. Every value is checked against its form in the table before it
-is printed, so the output can be appended to `$GITHUB_OUTPUT` or read
-by a POSIX shell with `.` as it stands, with no quoting. The script
-writes nothing to `$GITHUB_OUTPUT` itself.
-
-`node` and `node_rejected` never appear together, and neither do `pnpm`
-and `pnpm_rejected`.
-
-A repo that pins Node in `mise.toml` and pnpm in `packageManager`
-prints:
-
-```text
-node=22.14.0
-node_source=mise.toml
-pnpm=10.4.1
-```
-
-## Node
-
-### Candidates
-
-The script reads these candidates at `DIR`'s root in this order and
-stops at the first that specifies Node:
-
-| Candidate | Specifies Node when | Accepted when |
-| --- | --- | --- |
-| `.mise.toml`, then `mise.toml` | its `tools` table has a `node`, `nodejs` or `core:node` key | the table has exactly one of those keys, and its value is a string that is a version |
-| `.tool-versions` | a line, after any `#` comment is removed, has `node` or `nodejs` as its first word | exactly one line names `node` or `nodejs`, and it holds that word and one version |
-| `package.json`'s `devEngines.runtime`, an object or an array of objects | an entry whose `name` is `node` has a `version`, or more than one entry is named `node` | exactly one entry is named `node`, and its `version` is a version string |
-
-A lone `devEngines.runtime` node entry with no `version` pins nothing.
-It is the last candidate, so the script then prints no `node` line.
-
-No other file is a candidate. `package.json`'s `engines.node` is not
-one, and neither is any mise config path other than `.mise.toml` and
-`mise.toml` at `DIR`'s root.
-
-### Accepted versions
-
-A version is `MAJOR`, `MAJOR.MINOR` or `MAJOR.MINOR.PATCH` in decimal
-digits, each component `0` or a number with no leading zero, optionally
-prefixed `v`. `node` is the version without the `v`.
-
-Anything else is rejected: a range such as `>=22` or `^22`, any `lts/`
-alias, `lts`, `latest`, `node`, a version with a leading zero such as
-`022` or `22.04.0`, more than one version.
-
-### mise files
-
-A mise file is parsed as TOML, and only its `tools` table is read. The
-table and its Node key count in any TOML spelling, each of which pins
-the same version:
-
-```toml
-[tools]
-node = "22.14.0"
-```
-
-```toml
-tools.node = "22.14.0"
-```
-
-```toml
-tools = { "nodejs" = "22.14.0" }
-```
-
-A `tools` table that specifies Node in any other form rejects the
-file:
-
-- more than one of `node`, `nodejs` and `core:node`;
-- a Node key whose value is not a string: a number such as
-  `node = 22`, an array, an inline table, a `[tools.node]` table, or a
-  dotted key such as `node.version`;
-- a Node key whose string is not a version.
-
-Node named anywhere outside the `tools` table's own keys is ignored, so
-the file does not specify Node and the next candidate is read. That
-covers a `node` key under `[settings]` or any other table, a table
-header such as `[tasks."build:node"]`, a task's `run` string, a `tools`
-key that only contains the name, such as `"npm:@types/node"`, and a
-`tools` that is not a table, `[[tools]]` included.
-
-A mise file that exists and that `dasel` cannot read as TOML is
-rejected, with a warning of its own. A file that sets `tools.node`
-twice, as a key and as a `[tools.node]` table, is one.
-
-### No minimum version
-
-The script applies no minimum Node version. An accepted version is
-printed as pinned whatever its `MAJOR`, and the script writes no
-warning for the version's age, so `.tool-versions` holding `node 16`
-prints `node=16`. A caller that needs a minimum Node checks `node`
-itself.
-
-### `node_rejected`
-
-When the first candidate that specifies Node is not accepted, the
-script prints `node_rejected=true`, prints no `node` or `node_source`,
-writes a warning, and reads no later candidate. A rejected `.mise.toml`
-is therefore never rescued by a valid `mise.toml` beside it, nor a
-rejected `mise.toml` by a valid `.tool-versions` behind it.
-
-A mise file that could not be read as TOML is rejected the same way,
-whether or not it pins Node.
-
-An unusable root `package.json` prints `node_rejected=true` too, when
-no candidate before it specifies Node.
-
-A caller treats `node_rejected` as a failure, not as "no Node pinned".
-
-### No Node pinned
-
-When no candidate specifies Node and the root `package.json` is not
-unusable, the script prints no `node` line and
-writes no warning for the missing pin. A caller that reads no `node`
-installs no Node, so the environment's own Node runs. When that is the
-wrong Node, the fix is in the repo: pin the version in one of the
-candidates.
-
-## pnpm
-
-pnpm is read from the root `package.json` and nowhere else, from
-`devEngines.packageManager` first and `packageManager` second.
-
-A pnpm release version is `X.Y.Z` with an optional `-prerelease`, each
-of `X`, `Y` and `Z` `0` or a number with no leading zero, so `010.4.1`
-is not one.
-
-An unusable `package.json` prints `pnpm_rejected=true` and no `pnpm`,
-and neither field is read.
-
-### `devEngines.packageManager`
-
-The field is an object or an array of objects, and its pnpm entries are
-those whose `name` is `pnpm`. It decides the pnpm result in these
-cases, and `packageManager` is then not read:
-
-- **One pnpm entry whose `version` is a pnpm release version** prints
-  `pnpm=<version>`.
-- **One pnpm entry with any other `version`**, such as the range `>=10`
-  or `^10.0.0`, prints `pnpm_rejected=true` and no `pnpm`, with a
-  warning.
-- **More than one pnpm entry** is rejected the same way, whatever
-  versions the entries carry.
-
-With no pnpm entry, or one pnpm entry that has no `version`, the field
-decides nothing and the script reads `packageManager`.
-
-### `packageManager`
-
-When `devEngines.packageManager` does not decide the result:
-
-- **Pinned.** `pnpm@<version>` or `pnpm@<version>+<suffix>`, where
-  `<version>` is a pnpm release version, prints `pnpm=<version>`. The
-  suffix is ignored.
-- **Rejected.** A `packageManager` starting `pnpm@` whose version is not
-  a release version, such as `pnpm@`, `pnpm@9`, `pnpm@latest` or
-  `pnpm@file:../x`, prints `pnpm_rejected=true` and no `pnpm`, with a
-  warning.
-
-### No pnpm pinned
-
-In every other case the script prints no pnpm line and writes no
-warning for the missing pin. That covers a `package.json` whose
-`devEngines.packageManager` decides nothing and whose `packageManager`
-does not start `pnpm@`, and no `package.json` at all.
-
-A caller that reads no `pnpm` installs no pnpm, so a repo that uses
-pnpm and pins none gets none. The fix is in the repo: pin the version
-in `devEngines.packageManager` or `packageManager`.
-
-## An unusable `package.json`
-
-A root `package.json` is unusable when it exists and `dasel` cannot
-read it as one JSON object: a file that does not parse, an empty file,
-JSON whose top level is not an object, such as an array, or an object
-holding a number anywhere in it that `dasel` cannot decode, such as
-`1e999` or a 30-digit integer.
-
-The script writes one warning for it and takes neither Node nor pnpm
-from it:
-
-- It prints `pnpm_rejected=true` and no `pnpm`.
-- It prints `node_rejected=true` when no candidate before it specifies
-  Node. A mise file or `.tool-versions` that specifies Node decides the
-  Node result as usual, so an accepted pin there still prints `node`
-  and `node_source`.
-
-With `.tool-versions` holding `node 22.14.0` beside an unusable
-`package.json`, stdout is:
-
-```text
-node=22.14.0
-node_source=.tool-versions
-pnpm_rejected=true
-```
-
-## Warnings
-
-Each warning is one line on stderr:
-
-| `GITHUB_ACTIONS` | Line |
-| --- | --- |
-| `true` | `::warning::<message>`, a workflow command, so it surfaces as an annotation on the run |
-| anything else, or unset | `toolchain-versions: warning: <message>` |
-
-Each message names the file it concerns, and a rejection's message ends
-with the form the script accepts there. No warning quotes anything read
-from a file:
-
-```text
-toolchain-versions: warning: mise.toml: Node is not pinned in an accepted form; accepted: a tools table with exactly one of node, nodejs and core:node, set to a string that is MAJOR, MAJOR.MINOR or MAJOR.MINOR.PATCH, optionally prefixed v, no component with a leading zero
-toolchain-versions: warning: mise.toml: the file could not be read as TOML; accepted: a tools table with exactly one of node, nodejs and core:node, set to a string that is MAJOR, MAJOR.MINOR or MAJOR.MINOR.PATCH, optionally prefixed v, no component with a leading zero
-toolchain-versions: warning: package.json packageManager: pnpm is not pinned in an accepted form; accepted: pnpm@X.Y.Z with an optional -prerelease, no component of X.Y.Z with a leading zero, then an optional +suffix
-toolchain-versions: warning: package.json could not be read as a JSON object, so neither Node nor pnpm is taken from it; accepted: a JSON object
-```
-
-## Exit statuses
-
-| Exit | Meaning |
-| --- | --- |
-| 0 | the versions were reported, warnings and rejections included |
-| 2 | more than one argument, a `DIR` that is not a directory, no `dasel` on `PATH`, or a `dasel` on `PATH` whose major version is not 3 or that is older than 3.12.0. Stderr carries a `toolchain-versions: error:` line and stdout is empty |
-
-A rejection is not an exit status. `node_rejected` and `pnpm_rejected`
-arrive on stdout with exit 0, so a caller that only checks the exit
-status installs nothing for a repo whose pin it could not read, and
-carries on. Both recipes below fail on either key.
-
-## Installing dasel
-
-Both recipes below install `dasel` before they run the script, by
-running `.github/scripts/install-dasel.sh`. It installs `dasel` into
-`/usr/local/bin`, or into the directory `DASEL_INSTALL_DIR` names, and
-that directory has to be on `PATH` for the script to find `dasel`.
+empty.
 
 ## GitHub workflow recipe
 
@@ -322,20 +53,6 @@ steps:
       node-version: ${{ steps.toolchain.outputs.node }}
 ```
 
-A non-zero exit of the script fails the `toolchain` step itself. An
-unset key reads as the empty string, which is what the `!= ''` guards
-test.
-
-`pnpm/action-setup` compares its `version` input with the root
-`package.json`'s `packageManager` and fails the step with
-`Multiple versions of pnpm specified` when that field names a different
-pnpm version (`readTargetVersion` in `src/install-pnpm/run.ts` at
-v6.1.1). The recipe meets that only in a repo whose
-`devEngines.packageManager` pins one pnpm version and whose
-`packageManager` names another, since the script prints the first and
-the action reads the second. The fix is in the repo: make the two
-fields agree, or drop one.
-
 ## CodeBuild recipe
 
 An install phase installs `dasel` by running
@@ -360,22 +77,4 @@ phases:
         fi
       - if [ -n "${node:-}" ]; then n "$node"; fi
       - if [ -n "${pnpm:-}" ]; then npm install --global "pnpm@$pnpm"; fi
-```
-
-The recipe needs buildspec `version: 0.2`, which runs every command in
-one shell, so the variables `.` sets are still set in the commands
-after it. It also needs `n` and `npm` on the build image's `PATH`, and
-whatever `install-dasel.sh` needs there to download and install
-`dasel`.
-
-## Verifying
-
-`.github/scripts/test-toolchain-versions.sh` runs each case against a
-throwaway fixture directory and asserts the exit status, the
-exact stdout, that reading that stdout with `.` sets exactly the
-variables it names, and the warning lines. It needs the `dasel` the
-script needs on `PATH` too:
-
-```bash
-bash .github/scripts/test-toolchain-versions.sh
 ```
