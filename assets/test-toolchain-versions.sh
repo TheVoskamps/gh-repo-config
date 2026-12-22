@@ -578,10 +578,14 @@ expect "an unusable package.json quotes nothing the file holds" 1 "!secret-conte
 # a UTF-8 byte-order mark is read as if it were absent
 # =====================================================================
 # The cases run under a stand-in dasel that fails on input starting with
-# the mark and otherwise runs the dasel on PATH. The pinned dasel 3.12.1
-# accepts a leading mark, so run on it directly these cases would pass
-# whether or not the script removes the mark; under the stand-in they pass
-# only when it does.
+# the mark and otherwise runs the dasel on PATH; `dasel version` it passes
+# straight through. The pinned dasel 3.12.1 accepts a leading mark, so run
+# on it directly no case here would show whether the script removes the
+# mark. Under the stand-in, the two cases whose file parses after the mark
+# pass only when the script removes it. The case whose file is not JSON
+# after the mark passes whether or not the script removes it: it shows
+# only that such a file is still rejected as unusable, with the warning
+# and the rejected flags any unparsable package.json gets.
 REAL_DASEL=$(command -v dasel)
 mkdir -p "$TMP/dasel-rejects-bom"
 printf '%s\n' '#!/bin/sh' \
