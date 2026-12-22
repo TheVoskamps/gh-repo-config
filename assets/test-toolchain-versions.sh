@@ -575,6 +575,40 @@ expect "an unusable package.json quotes nothing the file holds" 1 "!secret-conte
   node_rejected=true pnpm_rejected=true
 
 # =====================================================================
+# a UTF-8 byte-order mark is read as if it were absent
+# =====================================================================
+# The cases run under a dasel that fails on input starting with the mark,
+# as some dasel builds do, and otherwise runs the dasel on PATH, so they
+# pass only when the script removes the mark before dasel reads the file.
+REAL_DASEL=$(command -v dasel)
+mkdir -p "$TMP/dasel-rejects-bom"
+printf '%s\n' '#!/bin/sh' \
+  'PATH=/usr/bin:/bin' \
+  "if [ \"\$1\" = version ]; then exec \"$REAL_DASEL\" \"\$@\"; fi" \
+  "input=\"$TMP/dasel-rejects-bom/input\"" \
+  "cat > \"\$input\"" \
+  "if [ \"\$(head -c 3 \"\$input\" | od -An -tx1 | tr -d ' \\n')\" = efbbbf ]; then exit 1; fi" \
+  "exec \"$REAL_DASEL\" \"\$@\" < \"\$input\"" > "$TMP/dasel-rejects-bom/dasel"
+chmod +x "$TMP/dasel-rejects-bom/dasel"
+TV_PATH="$TMP/dasel-rejects-bom"
+
+fixture bom-package
+printf '\357\273\277%s\n' '{"devEngines": {"runtime": {"name": "node", "version": "22"}}, "packageManager": "pnpm@9.15.0"}' \
+  > "$F/package.json"
+expect "package.json starting with a byte-order mark" 0 "" node=22 node_source=package.json pnpm=9.15.0
+
+fixture bom-mise
+printf '\357\273\277%s\n%s\n' '[tools]' 'node = "22"' > "$F/.mise.toml"
+put .tool-versions 'node 20'
+expect ".mise.toml starting with a byte-order mark" 0 "" node=22 node_source=.mise.toml
+
+fixture bom-package-not-json
+printf '\357\273\277%s\n' '{"packageManager": "pnpm@9.15.0",' > "$F/package.json"
+expect "package.json starting with a byte-order mark that is not JSON" 1 \
+  "package.json could not be read as a JSON object" node_rejected=true pnpm_rejected=true
+TV_PATH=
+
+# =====================================================================
 # pnpm
 # =====================================================================
 fixture pnpm-pinned
@@ -684,9 +718,12 @@ fake_dasel() {
   chmod +x "$TMP/$1/dasel"
 }
 fake_dasel dasel-v2 2.8.1 0
+fake_dasel dasel-v4 4.0.0 0
 fake_dasel dasel-dev development 0
-fake_dasel dasel-fails 3.0.0 1
-fake_dasel dasel-silent 3.0.0 0
+fake_dasel dasel-3-11 3.11.2 0
+fake_dasel dasel-3-0 v3.0.0 0
+fake_dasel dasel-fails 3.12.0 1
+fake_dasel dasel-silent v3.12.0 0
 mkdir -p "$TMP/no-dasel"
 
 fixture usage-no-dasel
@@ -695,9 +732,20 @@ expect_usage "no dasel on PATH" "$TMP/no-dasel" "dasel v3 is required, and no da
 fixture usage-dasel-v2
 expect_usage "dasel v2 on PATH" "$TMP/dasel-v2" "dasel v3 is required, and the dasel on PATH is not version 3" "$F"
 
+fixture usage-dasel-v4
+expect_usage "dasel v4 on PATH" "$TMP/dasel-v4" "dasel v3 is required, and the dasel on PATH is not version 3" "$F"
+
 fixture usage-dasel-dev
 expect_usage "a dasel with no version on PATH" "$TMP/dasel-dev" \
   "dasel v3 is required, and the dasel on PATH is not version 3" "$F"
+
+fixture usage-dasel-3-11
+expect_usage "dasel 3.11.2 on PATH" "$TMP/dasel-3-11" \
+  "dasel 3.12.0 or later is required, and the dasel on PATH is older" "$F"
+
+fixture usage-dasel-3-0
+expect_usage "dasel v3.0.0 on PATH" "$TMP/dasel-3-0" \
+  "dasel 3.12.0 or later is required, and the dasel on PATH is older" "$F"
 
 # =====================================================================
 # a dasel that fails or prints nothing is never a silent absence
@@ -742,7 +790,6 @@ TV_PATH=
 # ~/dasel.yaml that does not parse, and otherwise runs the dasel on PATH.
 # dasel finds ~/dasel.yaml through the account's passwd entry rather than
 # HOME, so no HOME fixture stands in for this.
-REAL_DASEL=$(command -v dasel)
 mkdir -p "$TMP/dasel-bad-config"
 printf '%s\n' '#!/bin/sh' \
   "if [ \"\$1\" != version ]; then" \

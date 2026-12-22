@@ -16,8 +16,9 @@
 # version files it names under DIR, following a symlink among them wherever
 # it leads, and never executes, sources or installs anything from DIR or
 # touches the network. The mise files and package.json are parsed with
-# dasel v3, which must be on PATH; .tool-versions is read with a bash read
-# loop.
+# dasel v3, 3.12.0 or later, which must be on PATH, after any UTF-8
+# byte-order mark at their start is removed; .tool-versions is read with a
+# bash read loop.
 #
 # Output: zero or more key=value lines on stdout, in this order, each value
 # validated before it is printed and never empty, so the output can be
@@ -45,8 +46,8 @@
 #
 # Exit codes:
 #   0 -- the versions were reported, warnings included
-#   2 -- more than one argument, DIR is not a directory, or no dasel v3 on
-#        PATH
+#   2 -- more than one argument, DIR is not a directory, or no dasel on PATH
+#        that is major version 3 and 3.12.0 or later
 
 set -euo pipefail
 
@@ -65,9 +66,15 @@ fi
 if ! command -v dasel >/dev/null 2>&1; then
   die "dasel v3 is required, and no dasel is on PATH"
 fi
+# The queries below need features added within 3.x, and before 3.12.0 dasel
+# reads some invalid TOML or JSON as an empty or partial document instead of
+# failing, which would pass for a file that pins nothing.
 dasel_version=$(dasel version 2>/dev/null) || dasel_version=
-if [[ ! $dasel_version =~ ^v?3[.] ]]; then
+if [[ ! $dasel_version =~ ^v?3[.]([0-9]+)([.-]|$) ]]; then
   die "dasel v3 is required, and the dasel on PATH is not version 3"
+fi
+if [[ ${BASH_REMATCH[1]} =~ ^0*([0-9]|1[01])$ ]]; then
+  die "dasel 3.12.0 or later is required, and the dasel on PATH is older"
 fi
 
 # A Node version, optionally prefixed v, and a pnpm release, unanchored.
@@ -100,9 +107,18 @@ readable() {
 # parse errors quote the input. -c /dev/null names an empty config, since
 # without -c a query loads ~/dasel.yaml from the account's home directory,
 # whatever HOME says, and fails on every query when that file does not
-# parse.
+# parse. A UTF-8 byte-order mark at the start of the file, which npm and
+# mise accept and dasel rejects, is read off before dasel reads the rest:
+# read in the C locale counts bytes, and leaves the shared stdin right
+# after the bytes it consumed, so dasel's stdin starts right after the mark.
 query() {
-  dasel -c /dev/null -i "$1" -o json --compact "$3" < "$dir/$2" 2>/dev/null
+  local LC_ALL=C mark=''
+  IFS= read -r -d '' -n 3 mark < "$dir/$2" || true
+  if [ "$mark" = $'\xef\xbb\xbf' ]; then
+    { IFS= read -r -d '' -n 3 mark && dasel -c /dev/null -i "$1" -o json --compact "$3"; } < "$dir/$2" 2>/dev/null
+  else
+    dasel -c /dev/null -i "$1" -o json --compact "$3" < "$dir/$2" 2>/dev/null
+  fi
 }
 
 # append <var> -- appends its stdin to the variable <var>. Each query below
