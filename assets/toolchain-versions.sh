@@ -1,48 +1,28 @@
 #!/usr/bin/env bash
 #
-# toolchain-versions.sh
-#
-# Reports the Node and pnpm versions a repo pins, read from the repo's own
-# version files, so GitHub workflows, CodeBuild buildspecs and developers
-# all set up the same toolchain.
-#
-# Installed at <repo-root>/.github/scripts/toolchain-versions.sh by the
-# converger (VERBATIM_SCRIPTS in src/converge/files.ts), alongside its
-# self-test test-toolchain-versions.sh.
+# toolchain-versions.sh -- reports the Node and pnpm versions a repo pins.
 #
 # Usage: toolchain-versions.sh [DIR]
 #
-# DIR is the directory to read, `.` when omitted. The script opens only the
-# version files it names under DIR, following a symlink among them wherever
-# it leads, and never executes, sources or installs anything from DIR or
-# touches the network. The mise files and package.json are parsed with
-# dasel v3, 3.12.0 or later, which must be on PATH, after any UTF-8
-# byte-order mark at their start is removed; .tool-versions is read with a
-# bash read loop.
+# DIR is the directory to read, `.` when omitted. Needs dasel 3.12.0 or a
+# later 3.x on PATH.
 #
-# Output: zero or more key=value lines on stdout, in this order, each value
-# validated before it is printed and never empty, so the output can be
-# appended to $GITHUB_OUTPUT or read with `.` as it stands:
+# Output: zero or more key=value lines on stdout, in this order, none empty:
 #
-#   node           MAJOR, MAJOR.MINOR or MAJOR.MINOR.PATCH, from the first
-#                  of .mise.toml, mise.toml, .tool-versions and package.json
-#                  devEngines.runtime that specifies Node: the order a
-#                  developer's shell activates them in, since mise or an
-#                  asdf-style tool starts Node before its package manager
-#                  reads devEngines
+#   node           MAJOR, MAJOR.MINOR or MAJOR.MINOR.PATCH, from the first of
+#                  .mise.toml, mise.toml, .tool-versions and package.json
+#                  devEngines.runtime that specifies Node
 #   node_source    the file `node` came from, relative to DIR
-#   node_rejected  true: that first candidate is not a single exact version,
-#                  or is a mise file dasel could not read; or no earlier
-#                  candidate specifies Node and package.json is unusable
-#   pnpm           the pnpm release package.json pins, in
+#   node_rejected  true: that first candidate is not one exact version, or is
+#                  a mise file dasel cannot read; or no earlier candidate
+#                  specifies Node and package.json is unusable
+#   pnpm           the X.Y.Z[-prerelease] release package.json pins, in
 #                  devEngines.packageManager or else packageManager
 #   pnpm_rejected  true: the field that decides pnpm is not a release, or
-#                  package.json is unusable -- one that exists but that
-#                  dasel cannot read as a JSON object
+#                  package.json exists and dasel cannot read it as an object
 #
-# Warnings go to stderr, one line each: `::warning::<message>` when
-# GITHUB_ACTIONS is `true`, `toolchain-versions: warning: <message>`
-# otherwise. No warning quotes what a file holds.
+# Warnings: one stderr line each, `::warning::<message>` when GITHUB_ACTIONS
+# is `true`, else `toolchain-versions: warning: <message>`.
 #
 # Exit codes:
 #   0 -- the versions were reported, warnings included
@@ -66,10 +46,6 @@ fi
 if ! command -v dasel >/dev/null 2>&1; then
   die "dasel v3 is required, and no dasel is on PATH"
 fi
-# The queries below need features added within 3.x, and before 3.12.0 dasel
-# reads some invalid TOML or JSON as an empty or partial document instead of
-# failing, which would pass for a file that pins nothing. A 3.12.0
-# prerelease, such as 3.12.0-rc.1, precedes 3.12.0 and is older too.
 dasel_version=$(dasel version 2>/dev/null) || dasel_version=
 if [[ ! $dasel_version =~ ^v?3[.]([0-9]+)([.]([0-9]+))?([.-].*)?$ ]]; then
   die "dasel v3 is required, and the dasel on PATH is not version 3"
@@ -82,8 +58,6 @@ if [[ $dasel_minor =~ ^0*([0-9]|1[01])$ ]] \
   die "dasel 3.12.0 or later is required, and the dasel on PATH is older"
 fi
 
-# A Node version, optionally prefixed v, and a pnpm release, unanchored.
-# Each numeric component is 0 or has no leading zero.
 NUM_ERE='(0|[1-9][0-9]*)'
 VERSION_ERE="${NUM_ERE}([.]${NUM_ERE})?([.]${NUM_ERE})?"
 NODE_ERE="v?(${VERSION_ERE})"
@@ -100,23 +74,12 @@ warn() {
   fi
 }
 
-# readable <path> -- whether DIR/<path> is a file the script can read,
-# through any symlink.
+# readable <path> -- whether DIR/<path> is a readable file, via any symlink.
 readable() {
   [ -f "$dir/$1" ] && [ -r "$dir/$1" ]
 }
 
-# query <format> <path> <query> -- runs the dasel query on DIR/<path> read
-# as <format> and prints its result as compact JSON, a string in double
-# quotes, and fails when dasel does. dasel's stderr goes nowhere, since its
-# parse errors quote the input. -c /dev/null names an empty config, since
-# without -c a query loads ~/dasel.yaml from the account's home directory,
-# whatever HOME says, and fails on every query when that file does not
-# parse. A UTF-8 byte-order mark at the start of the file, which npm and
-# mise accept, is read off before dasel reads the rest, so the file is read
-# as if the mark were absent whatever the dasel on PATH does with one:
-# read in the C locale counts bytes, and leaves the shared stdin right
-# after the bytes it consumed, so dasel's stdin starts right after the mark.
+# query <format> <path> <query> -- dasel's JSON result, past any UTF-8 BOM.
 query() {
   local LC_ALL=C mark=''
   IFS= read -r -d '' -n 3 mark < "$dir/$2" || true
@@ -127,20 +90,14 @@ query() {
   fi
 }
 
-# append <var> -- appends its stdin to the variable <var>. Each query below
-# is fed in from a quoted heredoc, so its $names stay dasel variables rather
-# than shell expansions, and is read with the read builtin, since the
-# script runs no program but dasel.
+# append <var> -- appends its stdin, a quoted dasel heredoc, to <var>.
 append() {
   local text
   IFS= read -r -d '' text || true
   printf -v "$1" '%s%s' "${!1-}" "$text"
 }
 
-# A query's `entries` prelude sets $entries to the objects named $name in
-# devEngines.<$field>, an object or an array of them, skipping every value
-# that is not an object with a string name, and $one to the single such
-# entry, or to an empty object when there is not exactly one.
+# Sets $entries to devEngines.<$field>'s $name objects, $one to the lone one.
 append ENTRIES <<'DASEL'
 $de = $root.has("devEngines") ? $root.devEngines : null;
 $f = typeOf($de) == "map" ? ($de.has($field) ? $de.get($field) : null) : null;
@@ -154,9 +111,7 @@ append PACKAGE_QUERY <<'DASEL'
 typeOf($root)
 DASEL
 
-# Prints "none" when devEngines.runtime has no node entry, or one with no
-# version; "ok <version>" when its one node entry has a string version; and
-# "rejected" otherwise. <version> is not yet validated.
+# Prints "none", "ok <version>" or "rejected" for devEngines.runtime's node.
 append RUNTIME_QUERY <<'DASEL'
 $field = "runtime"; $name = "node";
 DASEL
@@ -169,12 +124,7 @@ elseif (typeOf($one.version) == "string") { "ok " + $one.version }
 else { "rejected" }
 DASEL
 
-# Prints "<field> <version>" for the field that decides pnpm;
-# "rejected devEngines.packageManager" when that field has more than one
-# pnpm entry, or its one pnpm entry has a version that is not a string; and
-# "none" when neither field decides it: no pnpm entry, or one with no
-# version, and a packageManager naming no pnpm. A packageManager that is
-# not a string names no pnpm. <version> is not yet validated.
+# Prints "<deciding field> <version>", "rejected <that field>" or "none".
 append PNPM_QUERY <<'DASEL'
 $field = "packageManager"; $name = "pnpm";
 DASEL
@@ -191,10 +141,7 @@ elseif ($named) { "packageManager " + $parts[0] }
 else { "none" }
 DASEL
 
-# Prints "none" when the tools table has no node, nodejs or core:node key;
-# "ok <version>" when it has exactly one and its value is a string; and
-# "rejected" otherwise. <version> is not yet validated. Keys outside tools
-# are never read, as mise reads none of them for a tool.
+# Prints "none", "ok <version>" or "rejected" for the tools table's Node key.
 append MISE_QUERY <<'DASEL'
 $tools = typeOf($root) == "map" ? ($root.has("tools") ? $root.tools : null) : null;
 $keys = typeOf($tools) == "map" ? $tools.keys().filter($this == "node" || $this == "nodejs" || $this == "core:node") : [];
@@ -205,9 +152,7 @@ elseif (typeOf($value) == "string") { "ok " + $value }
 else { "rejected" }
 DASEL
 
-# mise_result <path> -- prints the Node result of the mise file DIR/<path>:
-# `none`, `ok <version>` with any v removed, `rejected`, or `unreadable`
-# when dasel fails on it or prints anything else.
+# mise_result <path> -- `none`, `ok <version>`, `rejected` or `unreadable`.
 mise_result() {
   local result
   result=$(query toml "$1" "$MISE_QUERY") || result=
@@ -222,17 +167,11 @@ mise_result() {
   fi
 }
 
-# tool_versions_result <path> -- reads DIR/<path> as a .tool-versions file
-# and prints `none` when no line names node or nodejs, `ok <version>` with
-# any v removed when exactly one does and holds one version, and `rejected`
-# otherwise. Reads in the C locale, so bytes that are not valid in the
-# caller's locale are read as any other.
+# tool_versions_result <path> -- `none`, `ok <version>` or `rejected`.
 tool_versions_result() {
   local LC_ALL=C line word version extra lines=0 found='' bad=''
   while IFS= read -r line || [ -n "$line" ]; do
     line=${line%%#*}
-    # Splits the line into its first word, its second, and the rest, each
-    # with the blanks and any carriage return around it removed.
     line=${line//[[:space:]]/ }
     line=${line#"${line%%[! ]*}"}
     word=${line%% *}
@@ -266,8 +205,7 @@ node_rejected=
 pnpm=
 pnpm_rejected=
 
-# node_from <path> <result> <accepted form> -- applies a candidate's
-# result, and fails when the candidate does not specify Node.
+# node_from <path> <result> <accepted form> -- applies a result; fails on none.
 node_from() {
   case $2 in
     none) return 1 ;;
@@ -280,7 +218,6 @@ node_from() {
       warn "$1: the file could not be read as TOML; accepted: $3"
       ;;
     unusable)
-      # An unusable package.json was already warned about where it was read.
       node_rejected=true
       ;;
     *)
@@ -290,10 +227,6 @@ node_from() {
   esac
 }
 
-# package.json is read first, since an unusable one decides pnpm too; it is
-# applied as a Node candidate only after the others. An unusable one sets
-# both results to `unusable`, which rejects pnpm always and Node when no
-# earlier candidate specifies it.
 runtime_result=none
 pnpm_result='"none"'
 if readable package.json; then
@@ -312,8 +245,6 @@ if readable package.json; then
   else
     runtime=
   fi
-  # A query that fails, or prints a result in no form its query can print,
-  # makes package.json unusable, as dasel failing to read it as JSON does.
   if [ -z "$runtime" ] || [[ ! $pnpm_result =~ ^\"(none|(rejected\ )?(devEngines[.])?packageManager[\ \"]) ]]; then
     warn "package.json could not be read as a JSON object, so neither Node nor pnpm is taken from it; accepted: a JSON object"
     runtime_result=unusable
