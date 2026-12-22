@@ -105,6 +105,9 @@ readable() {
 }
 
 # query <format> <path> <query> -- dasel's JSON result, past any UTF-8 BOM.
+# `-c /dev/null` keeps dasel from loading ~/dasel.yaml, which fails every
+# query when it does not parse. dasel's stderr is discarded because its parse
+# errors quote the input. LC_ALL=C makes `read -n 3` count bytes.
 query() {
   local LC_ALL=C mark=''
   IFS= read -r -d '' -n 3 mark < "$dir/$2" || true
