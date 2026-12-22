@@ -312,6 +312,8 @@ if readable package.json; then
   else
     runtime=
   fi
+  # A query that fails, or prints a result in no form its query can print,
+  # makes package.json unusable, as dasel failing to read it as JSON does.
   if [ -z "$runtime" ] || [[ ! $pnpm_result =~ ^\"(none|(rejected\ )?(devEngines[.])?packageManager[\ \"]) ]]; then
     warn "package.json could not be read as a JSON object, so neither Node nor pnpm is taken from it; accepted: a JSON object"
     runtime_result=unusable
