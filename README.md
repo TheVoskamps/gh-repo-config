@@ -346,18 +346,27 @@ installs no download whose checksum differs from the pinned one, and
 moving to another dasel release is a change to the script, which
 reaches a repo only through a release of this repo.
 
-The script makes sure a bare `dasel` resolves to the one in the install
-directory. Only a `dasel` in the install directory counts as already
-installed: a matching version elsewhere on `PATH` would skip the
-install and leave that directory without one. The SHA-256 is checked
-only on a download: a binary already in the install directory is
-trusted on the version it reports. The script then fails when `PATH`
-resolves `dasel` to any other file, since a bare `dasel` would run that
-one in place of the one in the install directory. A runner whose own
-dasel comes before the install directory on `PATH` therefore fails the
-step until that copy is removed or the install directory precedes it. A
-`PATH` that resolves no `dasel` passes, so a caller may install into a
-directory outside `PATH` and run the binary by its path.
+The install directory alone decides whether the script downloads. An
+executable `dasel` there whose `dasel version` prints the pinned version
+is kept: nothing is downloaded and no SHA-256 is checked, so a binary
+already in the install directory is trusted on the version it reports.
+Otherwise the script downloads the release binary, checks it, and
+installs it as `dasel` in that directory. A `dasel` elsewhere on `PATH`
+never counts, whatever version it reports, since counting it would skip
+the install and leave the install directory without one.
+
+Whether it kept a binary or installed one, the script then checks what
+a bare `dasel` would run: if `PATH` finds a `dasel` at all, it must be
+the file in the install directory or a link to it. A `PATH` that finds
+no `dasel` passes, so a caller may install into a directory outside
+`PATH` and run the binary by its path. A `PATH` that finds any other
+file fails the script, whatever version that file reports, since a bare
+`dasel` would run it in place of the installed one. That covers a
+runner whose own dasel comes before the install directory on `PATH`,
+and one whose own dasel is on a `PATH` the install directory is not on
+at all. The failure comes after the install directory already holds the
+pinned dasel, and the step keeps failing until the other copy is
+removed or the install directory precedes it on `PATH`.
 
 ## Contributing
 
