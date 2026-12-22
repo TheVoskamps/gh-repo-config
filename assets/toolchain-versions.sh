@@ -48,6 +48,7 @@
 
 set -euo pipefail
 
+# die <message> -- prints the error line on stderr and exits 2.
 die() {
   printf 'toolchain-versions: error: %s\n' "$1" >&2
   exit 2
@@ -70,6 +71,7 @@ fi
 dasel_minor=${BASH_REMATCH[1]}
 dasel_patch=${BASH_REMATCH[3]}
 dasel_rest=${BASH_REMATCH[4]}
+# A 3.12.0 prerelease precedes 3.12.0, so it is refused as older.
 if [[ $dasel_minor =~ ^0*([0-9]|1[01])$ ]] \
   || { [[ $dasel_minor =~ ^0*12$ && $dasel_patch =~ ^0*$ ]] && [[ $dasel_rest == -* ]]; }; then
   die "dasel 3.12.0 or later is required, and the dasel on PATH is older"
@@ -77,12 +79,16 @@ fi
 
 NUM_ERE='(0|[1-9][0-9]*)'
 VERSION_ERE="${NUM_ERE}([.]${NUM_ERE})?([.]${NUM_ERE})?"
+# In a pattern with no group before NODE_ERE, BASH_REMATCH[1] is the
+# matched version without its v.
 NODE_ERE="v?(${VERSION_ERE})"
 PNPM_ERE="${NUM_ERE}[.]${NUM_ERE}[.]${NUM_ERE}(-[0-9A-Za-z-]+([.][0-9A-Za-z-]+)*)?"
 
 NODE_FORM='MAJOR, MAJOR.MINOR or MAJOR.MINOR.PATCH, optionally prefixed v, no component with a leading zero'
 PNPM_FORM='X.Y.Z with an optional -prerelease, no component of X.Y.Z with a leading zero'
 
+# warn <message> -- prints one warning line on stderr, in the form
+# GITHUB_ACTIONS selects.
 warn() {
   if [ "${GITHUB_ACTIONS-}" = true ]; then
     printf '::warning::%s\n' "$1" >&2
@@ -262,6 +268,8 @@ if readable package.json; then
   else
     runtime=
   fi
+  # A query that fails, prints nothing or prints a shape its query never
+  # yields makes package.json unusable, never a file that pins nothing.
   if [ -z "$runtime" ] || [[ ! $pnpm_result =~ ^\"(none|(rejected\ )?(devEngines[.])?packageManager[\ \"]) ]]; then
     warn "package.json could not be read as a JSON object, so neither Node nor pnpm is taken from it; accepted: a JSON object"
     runtime_result=unusable
