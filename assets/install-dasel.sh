@@ -135,7 +135,10 @@ nearest_existing() {
 }
 
 # Runs the command after $1 directly when the caller is root or can write
-# the directory $1, and through sudo otherwise.
+# the directory $1, and through sudo otherwise, returning the command's
+# status. It calls `fatal` when sudo is needed and not on PATH, so a
+# caller runs it outside any command substitution for that exit to end
+# the script.
 as_writer_of() {
   local dir="$1"
   shift
