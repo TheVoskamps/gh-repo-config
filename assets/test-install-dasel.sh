@@ -33,7 +33,7 @@
 #   (h) checksum mismatch                 -- fail, nothing installed
 #   (i) no sha256sum                      -- verifies with shasum -a 256
 #   (j) neither sha256sum nor shasum      -- fail, nothing installed
-#   (k) DASEL_INSTALL_DIR unset           -- installs into /usr/local/bin
+#   (k) DASEL_INSTALL_DIR unset           -- targets /usr/local/bin
 #   (l) root, unwritable dir              -- installs without sudo
 #   (m) not root, unwritable dir          -- installs through sudo
 #   (n) not root, unwritable dir, no sudo -- fail, nothing installed

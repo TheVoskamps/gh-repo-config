@@ -84,7 +84,10 @@ pinned_sha256() {
   esac
 }
 
-# The SHA-256 of a file, as lowercase hex.
+# The SHA-256 of a file, as lowercase hex. With neither sha256sum nor
+# shasum on PATH it calls `fatal`, which inside the caller's command
+# substitution exits only the subshell: the caller must assign the
+# result apart from any `local`, so that `set -e` sees the failure.
 sha256_of() {
   local out hash
   if command -v sha256sum > /dev/null 2>&1; then
