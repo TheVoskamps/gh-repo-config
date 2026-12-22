@@ -827,6 +827,21 @@ const stepScript = (wf, name) => {
     .join("\n");
 };
 
+// The `with:` inputs of the step `- name: <name>` in a rendered workflow,
+// as an object of their one-line values; `{}` when it has none.
+const stepInputs = (wf, name) => {
+  const block = stepBlock(wf, name);
+  const at = block.search(/^ {8}with:\n/m);
+  if (at === -1) return {};
+  const inputs = {};
+  for (const line of block.slice(at).split("\n").slice(1)) {
+    const input = /^ {10}([\w-]+): (.*)$/.exec(line);
+    if (!input) break;
+    inputs[input[1]] = input[2];
+  }
+  return inputs;
+};
+
 // Runs `script` with bash in a fresh directory holding `tree`, after
 // `setup(dir)`, with `env` over the test's environment, and returns its
 // exit status, stdout, stderr, and its $GITHUB_OUTPUT as an object of
@@ -882,10 +897,12 @@ test("the install gate and the lockfile regen set up the pnpm toolchain-versions
         `^ {6}- name: Set up pnpm\\n${id ? ` {8}id: ${id}\\n` : ""}` +
           " {8}if: \\$\\{\\{ steps\\.toolchain\\.outputs\\.pnpm != '' \\}\\}\\n" +
           (id ? " {8}continue-on-error: true\\n" : "") +
-          " {8}uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6\\.1\\.1\\n" +
-          " {8}with:\\n {10}version: \\$\\{\\{ steps\\.toolchain\\.outputs\\.pnpm \\}\\}\\n",
+          " {8}uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6\\.1\\.1\\n",
       ),
     );
+    // The action is given no inputs, `version` among them: it reads the
+    // root package.json itself.
+    assert.deepEqual(stepInputs(wf, "Set up pnpm"), {});
     // It is the one pnpm setup, and no workflow installs the latest pnpm.
     assert.equal((wf.match(/uses: pnpm\/action-setup@/g) ?? []).length, 1);
     assert.doesNotMatch(wf, /pnpm_latest|Set up the latest pnpm|PNPM_ROOT_UNREADABLE/);
@@ -918,6 +935,70 @@ test("the install gate and the lockfile regen set up the pnpm toolchain-versions
 
   // The regen job never provisions pnpm through Corepack.
   assert.doesNotMatch(rebase, /corepack/i);
+});
+
+test("`Set up pnpm` installs the pnpm toolchain-versions.sh reports for a root whose devEngines.packageManager and packageManager disagree", () => {
+  const files = buildDesiredFiles(CTX);
+  const content = (path) => files.find((f) => f.path === path).content;
+  const gate = content(".github/workflows/dependency-install-gate.yml");
+  const rebase = content(".github/workflows/auto-rebase-prs.yml");
+
+  // pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115's choice of
+  // pnpm (src/install-pnpm/run.ts, readTargetVersion), given its `version`
+  // input and the root package.json: it throws where `version` is set and
+  // `packageManager` names another pnpm, and otherwise takes `version`,
+  // then devEngines.packageManager's version, then packageManager's.
+  const actionTarget = (version, manifest) => {
+    const pm = manifest.packageManager;
+    const pmVersion =
+      typeof pm === "string" && pm.startsWith("pnpm@") ? pm.slice(5).split("+")[0] : undefined;
+    if (version) {
+      if (pmVersion && pmVersion !== version) {
+        throw new Error("Multiple versions of pnpm specified");
+      }
+      return version;
+    }
+    const de = manifest.devEngines?.packageManager;
+    if (de?.name === "pnpm" && de.version) return de.version;
+    if (pmVersion) return pmVersion;
+    throw new Error("No pnpm version is specified");
+  };
+
+  const manifest = {
+    devEngines: { packageManager: { name: "pnpm", version: "10.1.0" } },
+    packageManager: "pnpm@latest",
+  };
+  const command = /\n {8}run: (bash .+)\n/.exec(stepBlock(gate, "Read the toolchain versions"))[1];
+  const run = runStep(command, {
+    "package.json": JSON.stringify(manifest),
+    ".github/scripts/toolchain-versions.sh": readAssetText("toolchain-versions.sh"),
+  });
+  assert.equal(run.status, 0, run.stdout + run.stderr);
+  const outputs = run.outputs;
+  assert.equal(outputs.pnpm, "10.1.0");
+  assert.equal(outputs.pnpm_rejected, undefined);
+
+  // A step input, with each `steps.toolchain.outputs.<key>` expression
+  // replaced by the script's output.
+  const evaluate = (value) =>
+    value?.replace(/\$\{\{ steps\.toolchain\.outputs\.(\w+) \}\}/g, (_, key) => outputs[key] ?? "");
+
+  for (const wf of [gate, rebase]) {
+    // The step runs, and installs the devEngines.packageManager version,
+    // the one the script reports and the gate passes as the root's pnpm.
+    assert.match(
+      stepBlock(wf, "Set up pnpm"),
+      /if: \$\{\{ steps\.toolchain\.outputs\.pnpm != '' \}\}/,
+    );
+    const inputs = stepInputs(wf, "Set up pnpm");
+    assert.equal(actionTarget(evaluate(inputs.version), manifest), outputs.pnpm);
+  }
+
+  // Passing the script's version as `version` is what failed the step.
+  assert.throws(
+    () => actionTarget(evaluate("${{ steps.toolchain.outputs.pnpm }}"), manifest),
+    /Multiple versions of pnpm specified/,
+  );
 });
 
 test("the install gate installs each pnpm manifest with the pnpm its nearest packageManager pins, installing that pnpm with npm where it differs or none can be run", () => {

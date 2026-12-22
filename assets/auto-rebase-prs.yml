@@ -540,9 +540,13 @@ jobs:
 
       # The pnpm on PATH for the lockfile-regen pass, at the version the
       # default branch's root package.json pins; where it pins none, no
-      # pnpm is set up. The regen script takes each PR's root pnpm from the
-      # default branch's copy of toolchain-versions.sh, run against that
-      # PR's head, and installs, with npm, the pnpm a lockfile's nearest
+      # pnpm is set up. The action is given no `version`: it reads the root
+      # package.json's pnpm pin itself, in toolchain-versions.sh's order,
+      # and a `version` input would make it fail wherever that file's two
+      # pnpm fields name different versions. The regen script takes each
+      # PR's root pnpm from the default branch's copy of
+      # toolchain-versions.sh, run against that PR's head, and installs,
+      # with npm, the pnpm a lockfile's nearest
       # `packageManager` below the repo root, or failing that the PR's
       # root, pins where that differs from this one or no pnpm can be run.
       # It leaves for a human a lockfile that nothing pins where no pnpm
@@ -553,8 +557,6 @@ jobs:
         if: ${{ steps.toolchain.outputs.pnpm != '' }}
         continue-on-error: true
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-        with:
-          version: ${{ steps.toolchain.outputs.pnpm }}
 
       # The lockfile-regen pass's credential for a CodeArtifact-backed
       # registry; no-ops where `CODEARTIFACT_ROLE` is unset. Runs after

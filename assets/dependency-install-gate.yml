@@ -299,9 +299,13 @@ jobs:
           package-manager-cache: false
 
       # The pnpm the root package.json pins; where it pins none, no pnpm is
-      # set up. The install step passes this version to the gate script as
-      # the root's pnpm. The script installs, with npm, the pnpm a
-      # manifest's nearest `packageManager` below the repo root pins where
+      # set up. The action is given no `version`: it reads the root
+      # package.json's pnpm pin itself, in toolchain-versions.sh's order,
+      # and a `version` input would make it fail wherever that file's two
+      # pnpm fields name different versions. The install step passes the
+      # script's `pnpm` output to the gate script as the root's pnpm. The
+      # gate script installs, with npm, the pnpm a manifest's nearest
+      # `packageManager` below the repo root pins where
       # that differs from this one or no pnpm can be run, and fails a
       # manifest that nothing pins where no pnpm can be run. Runs BEFORE the
       # CodeArtifact auth step, so the action's own bootstrap install
@@ -309,8 +313,6 @@ jobs:
       - name: Set up pnpm
         if: ${{ steps.toolchain.outputs.pnpm != '' }}
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-        with:
-          version: ${{ steps.toolchain.outputs.pnpm }}
 
       # The gate script's yarn mode runs `corepack enable` before every
       # yarn install, and Node 25 and later ship without Corepack. Where

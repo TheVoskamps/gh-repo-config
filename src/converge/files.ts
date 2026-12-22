@@ -125,12 +125,14 @@ const SCRIPTS: readonly string[] = [
   // `$GITHUB_ACTION_PATH/../../scripts/`.
   "codeartifact-auth.sh",
   "test-codeartifact-auth.sh",
-  // Pinned dasel installer + its self-test. No rendered workflow or
-  // action calls it; a repo's own CI runs it on demand.
+  // Pinned dasel installer + its self-test. The install gate and the
+  // PR-automation workflow run it ahead of toolchain-versions.sh, and a
+  // repo's own CI may run it too.
   "install-dasel.sh",
   "test-install-dasel.sh",
   // Reporter of the Node and pnpm versions a repo pins, for workflows,
-  // buildspecs and developers alike, + its self-test. No payload runs it.
+  // buildspecs and developers alike, + its self-test. The install gate
+  // and the PR-automation workflow run it.
   "toolchain-versions.sh",
   "test-toolchain-versions.sh",
 ];
