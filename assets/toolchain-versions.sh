@@ -68,12 +68,17 @@ if ! command -v dasel >/dev/null 2>&1; then
 fi
 # The queries below need features added within 3.x, and before 3.12.0 dasel
 # reads some invalid TOML or JSON as an empty or partial document instead of
-# failing, which would pass for a file that pins nothing.
+# failing, which would pass for a file that pins nothing. A 3.12.0
+# prerelease, such as 3.12.0-rc.1, precedes 3.12.0 and is older too.
 dasel_version=$(dasel version 2>/dev/null) || dasel_version=
-if [[ ! $dasel_version =~ ^v?3[.]([0-9]+)([.-]|$) ]]; then
+if [[ ! $dasel_version =~ ^v?3[.]([0-9]+)([.]([0-9]+))?([.-].*)?$ ]]; then
   die "dasel v3 is required, and the dasel on PATH is not version 3"
 fi
-if [[ ${BASH_REMATCH[1]} =~ ^0*([0-9]|1[01])$ ]]; then
+dasel_minor=${BASH_REMATCH[1]}
+dasel_patch=${BASH_REMATCH[3]}
+dasel_rest=${BASH_REMATCH[4]}
+if [[ $dasel_minor =~ ^0*([0-9]|1[01])$ ]] \
+  || { [[ $dasel_minor =~ ^0*12$ && $dasel_patch =~ ^0*$ ]] && [[ $dasel_rest == -* ]]; }; then
   die "dasel 3.12.0 or later is required, and the dasel on PATH is older"
 fi
 
@@ -108,7 +113,8 @@ readable() {
 # without -c a query loads ~/dasel.yaml from the account's home directory,
 # whatever HOME says, and fails on every query when that file does not
 # parse. A UTF-8 byte-order mark at the start of the file, which npm and
-# mise accept and dasel rejects, is read off before dasel reads the rest:
+# mise accept, is read off before dasel reads the rest, so the file is read
+# as if the mark were absent whatever the dasel on PATH does with one:
 # read in the C locale counts bytes, and leaves the shared stdin right
 # after the bytes it consumed, so dasel's stdin starts right after the mark.
 query() {

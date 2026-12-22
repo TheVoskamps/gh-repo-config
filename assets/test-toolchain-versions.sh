@@ -577,9 +577,11 @@ expect "an unusable package.json quotes nothing the file holds" 1 "!secret-conte
 # =====================================================================
 # a UTF-8 byte-order mark is read as if it were absent
 # =====================================================================
-# The cases run under a dasel that fails on input starting with the mark,
-# as some dasel builds do, and otherwise runs the dasel on PATH, so they
-# pass only when the script removes the mark before dasel reads the file.
+# The cases run under a stand-in dasel that fails on input starting with
+# the mark and otherwise runs the dasel on PATH. The pinned dasel 3.12.1
+# accepts a leading mark, so run on it directly these cases would pass
+# whether or not the script removes the mark; under the stand-in they pass
+# only when it does.
 REAL_DASEL=$(command -v dasel)
 mkdir -p "$TMP/dasel-rejects-bom"
 printf '%s\n' '#!/bin/sh' \
@@ -722,6 +724,7 @@ fake_dasel dasel-v4 4.0.0 0
 fake_dasel dasel-dev development 0
 fake_dasel dasel-3-11 3.11.2 0
 fake_dasel dasel-3-0 v3.0.0 0
+fake_dasel dasel-3-12-rc 3.12.0-rc.1 0
 fake_dasel dasel-fails 3.12.0 1
 fake_dasel dasel-silent v3.12.0 0
 mkdir -p "$TMP/no-dasel"
@@ -745,6 +748,10 @@ expect_usage "dasel 3.11.2 on PATH" "$TMP/dasel-3-11" \
 
 fixture usage-dasel-3-0
 expect_usage "dasel v3.0.0 on PATH" "$TMP/dasel-3-0" \
+  "dasel 3.12.0 or later is required, and the dasel on PATH is older" "$F"
+
+fixture usage-dasel-3-12-rc
+expect_usage "dasel 3.12.0-rc.1 on PATH" "$TMP/dasel-3-12-rc" \
   "dasel 3.12.0 or later is required, and the dasel on PATH is older" "$F"
 
 # =====================================================================
