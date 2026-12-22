@@ -29,11 +29,17 @@ touches the network.
 A version file that does not exist, or is not a file the script can
 read, is treated as absent.
 
+A UTF-8 byte-order mark at the start of `package.json` or a mise file
+is removed before the file is parsed, so the file reads as it would
+without the mark.
+
 ## Requirements
 
 The script needs bash and `dasel` v3 on `PATH`, and runs no other
-program. It checks that `dasel version` reports major version 3 before
-it reads anything.
+program. The `dasel` must be release 3.12.0 or later: before it reads
+anything, the script checks that `dasel version` reports major version
+3 and a release no older than 3.12.0. A 3.12.0 prerelease, such as
+`3.12.0-rc.1`, counts as older.
 
 The script runs `dasel` with an empty config, so no `dasel` config file
 is read, `~/dasel.yaml` included.
@@ -274,7 +280,7 @@ toolchain-versions: warning: package.json could not be read as a JSON object, so
 | Exit | Meaning |
 | --- | --- |
 | 0 | the versions were reported, warnings and rejections included |
-| 2 | more than one argument, a `DIR` that is not a directory, no `dasel` on `PATH`, or a `dasel` on `PATH` whose major version is not 3. Stderr carries a `toolchain-versions: error:` line and stdout is empty |
+| 2 | more than one argument, a `DIR` that is not a directory, no `dasel` on `PATH`, or a `dasel` on `PATH` whose major version is not 3 or that is older than 3.12.0. Stderr carries a `toolchain-versions: error:` line and stdout is empty |
 
 A rejection is not an exit status. `node_rejected` and `pnpm_rejected`
 arrive on stdout with exit 0, so a caller that only checks the exit
@@ -283,35 +289,23 @@ carries on. Both recipes below fail on either key.
 
 ## Installing dasel
 
-Both recipes below install `dasel` before they run the script: they
-download the `dasel_linux_amd64` binary of release v3.12.1 from
-`github.com/TomWright/dasel` and stop unless it matches that binary's
-SHA-256. Another release or another architecture is a different binary
-with a checksum of its own, so the version, the asset name and the
-checksum change together.
+Both recipes below install `dasel` before they run the script, by
+running `.github/scripts/install-dasel.sh`. It installs `dasel` into
+`/usr/local/bin`, or into the directory `DASEL_INSTALL_DIR` names, and
+that directory has to be on `PATH` for the script to find `dasel`.
 
 ## GitHub workflow recipe
 
-A step installs `dasel` and puts it on `PATH`. The next appends the
-script's stdout to `$GITHUB_OUTPUT`, which makes each key a step
-output. The job fails when either `_rejected` output is set, and each
-setup step runs only when its version is:
+A step installs `dasel` by running `.github/scripts/install-dasel.sh`.
+The next appends the script's stdout to `$GITHUB_OUTPUT`, which makes
+each key a step output. The job fails when either `_rejected` output is
+set, and each setup step runs only when its version is:
 
 ```yaml
 steps:
   - uses: actions/checkout@<sha> # vX.Y.Z
   - name: Install dasel
-    env:
-      DASEL_VERSION: v3.12.1
-      DASEL_SHA256: faa0c23edcd91c400a9ce401a0b2ab0840a969b0c287fef6a79db498e0724001
-    run: |
-      set -euo pipefail
-      mkdir -p "${RUNNER_TEMP}/dasel-bin"
-      curl -fsSL -o "${RUNNER_TEMP}/dasel-bin/dasel" \
-        "https://github.com/TomWright/dasel/releases/download/${DASEL_VERSION}/dasel_linux_amd64"
-      echo "${DASEL_SHA256}  ${RUNNER_TEMP}/dasel-bin/dasel" | sha256sum --check --strict
-      chmod +x "${RUNNER_TEMP}/dasel-bin/dasel"
-      echo "${RUNNER_TEMP}/dasel-bin" >> "${GITHUB_PATH}"
+    run: bash .github/scripts/install-dasel.sh
   - id: toolchain
     run: bash .github/scripts/toolchain-versions.sh >> "$GITHUB_OUTPUT"
   - if: steps.toolchain.outputs.node_rejected == 'true' || steps.toolchain.outputs.pnpm_rejected == 'true'
@@ -344,7 +338,8 @@ fields agree, or drop one.
 
 ## CodeBuild recipe
 
-An install phase installs `dasel`, runs the script to a file, reads the
+An install phase installs `dasel` by running
+`.github/scripts/install-dasel.sh`, runs the script to a file, reads the
 file with `.`, fails when either `_rejected` variable is set, and
 installs each version that is set: Node with `n`, pnpm with
 `npm install --global`.
@@ -355,9 +350,7 @@ version: 0.2
 phases:
   install:
     commands:
-      - curl -fsSL -o /tmp/dasel "https://github.com/TomWright/dasel/releases/download/v3.12.1/dasel_linux_amd64"
-      - echo "faa0c23edcd91c400a9ce401a0b2ab0840a969b0c287fef6a79db498e0724001  /tmp/dasel" | sha256sum --check --strict
-      - install -m 0755 /tmp/dasel /usr/local/bin/dasel
+      - bash .github/scripts/install-dasel.sh
       - bash .github/scripts/toolchain-versions.sh > /tmp/toolchain-versions
       - . /tmp/toolchain-versions
       - |
@@ -371,17 +364,17 @@ phases:
 
 The recipe needs buildspec `version: 0.2`, which runs every command in
 one shell, so the variables `.` sets are still set in the commands
-after it. It also needs `curl`, `sha256sum`, `install`, `n` and `npm`
-on the build image's `PATH`, and a `/usr/local/bin` that is on `PATH`
-and that the build can write to.
+after it. It also needs `n` and `npm` on the build image's `PATH`, and
+whatever `install-dasel.sh` needs there to download and install
+`dasel`.
 
 ## Verifying
 
 `.github/scripts/test-toolchain-versions.sh` runs each case against a
 throwaway fixture directory and asserts the exit status, the
 exact stdout, that reading that stdout with `.` sets exactly the
-variables it names, and the warning lines. It needs `dasel` v3 on
-`PATH` too:
+variables it names, and the warning lines. It needs the `dasel` the
+script needs on `PATH` too:
 
 ```bash
 bash .github/scripts/test-toolchain-versions.sh

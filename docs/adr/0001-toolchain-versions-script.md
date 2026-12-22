@@ -51,16 +51,25 @@ rejects:
   sequence was missed.
 
 `dasel` reads both formats with a real parser, from one binary. Its
-cost is that an environment has to provide it: this repo's CI downloads
-a pinned release binary and verifies it against a pinned SHA-256 before
-the self-test runs, and an adopting workflow or buildspec does the
-same.
+cost is that an environment has to provide it. Every environment does
+so the same way, by running `install-dasel.sh` before the script: this
+repo's CI before the self-test, and an adopting workflow or buildspec
+before its own run. That installer holds the one pinned `dasel` version
+and its checksums, so no workflow, buildspec or recipe pins a second
+copy that could fall out of step with it.
 
 The queries are written in `dasel` v3's query language, so the script
 checks the major version up front and exits 2 on any other, rather than
 failing one query at a time.
 
-Two properties of `dasel` shaped how the script runs it:
+The same check exits 2 on a 3.x release older than 3.12.0. The queries
+use features added within 3.x, and before 3.12.0 `dasel` reads some
+invalid TOML or JSON as an empty or partial document instead of
+failing. Such a file would then pass for one that pins nothing, which
+is the silent absence the rejection rule below exists to prevent. A
+3.12.0 prerelease precedes 3.12.0, so it is refused as older.
+
+These properties of `dasel` shaped how the script runs it:
 
 - `dasel` loads `~/dasel.yaml` on every query and fails when that file
   does not parse, so the script passes an empty config and a machine's
@@ -68,6 +77,12 @@ Two properties of `dasel` shaped how the script runs it:
 - `dasel`'s parse errors quote the input, so the script discards its
   stderr and writes a warning of its own. No warning quotes what a file
   holds, which keeps a version file's content out of a build log.
+
+npm and mise accept a `package.json` or a mise file that starts with a
+UTF-8 byte-order mark, so a repo can carry one and build. The script
+removes the mark itself before `dasel` reads the rest, so such a file
+is read the same way whatever the `dasel` on `PATH` does with a leading
+mark.
 
 A `dasel` run that fails on a file that exists is never read as a file
 that pins nothing: a mise file is rejected, and a `package.json`
@@ -167,9 +182,9 @@ form that is not one exact version.
 
 ## Consequences
 
-- Every environment that runs the script installs `dasel` v3 first, and
-  a `dasel` upgrade changes a pinned version and its checksum wherever
-  the binary is installed.
+- Every environment that runs the script installs `dasel` first, with
+  `install-dasel.sh`, and a `dasel` upgrade is a change to that
+  installer's pinned version and checksums and to nothing else.
 - A repo that pins Node or pnpm as a range or an alias is reported as
   rejected, so a caller that fails on a rejection fails that repo's
   build until it pins one version.
