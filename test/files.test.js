@@ -994,7 +994,8 @@ test("`Set up pnpm` installs the pnpm toolchain-versions.sh reports for a root w
     assert.equal(actionTarget(evaluate(inputs.version), manifest), outputs.pnpm);
   }
 
-  // Passing the script's version as `version` is what failed the step.
+  // Passing the script's version as `version` makes the action throw for
+  // this root.
   assert.throws(
     () => actionTarget(evaluate("${{ steps.toolchain.outputs.pnpm }}"), manifest),
     /Multiple versions of pnpm specified/,
