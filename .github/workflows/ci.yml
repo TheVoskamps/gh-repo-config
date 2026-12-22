@@ -66,9 +66,19 @@ jobs:
           persist-credentials: false
 
       # toolchain-versions.sh needs dasel v3 on PATH. The installer puts its
-      # pinned, checksum-verified dasel in /usr/local/bin.
+      # pinned, checksum-verified dasel in a directory of the runner's temp
+      # space, which later steps get on PATH. Installing it anywhere but
+      # /usr/local/bin keeps that directory without a dasel, so the
+      # installer self-test's case (k) exercises the default-directory
+      # install rather than keeping the dasel this step put there.
       - name: Install dasel
-        run: bash assets/install-dasel.sh
+        env:
+          DASEL_INSTALL_DIR: ${{ runner.temp }}/dasel-bin
+        run: |
+          set -euo pipefail
+          mkdir -p "$DASEL_INSTALL_DIR"
+          bash assets/install-dasel.sh
+          echo "$DASEL_INSTALL_DIR" >> "$GITHUB_PATH"
 
       # Each assets/test-*.sh and scripts/test-*.sh is a self-test of its
       # sibling *.sh script that needs no network, and from the runner
