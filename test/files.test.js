@@ -599,10 +599,16 @@ test("the install gate and the lockfile regen take Node from toolchain-versions.
     assert.equal(run.status, 0, run.stdout + run.stderr);
     return run.outputs;
   };
-  assert.deepEqual(read({ ".nvmrc": "20\n" }), { node: "20", node_source: ".nvmrc" });
-  assert.deepEqual(read({ ".nvmrc": "24.11.0\n" }), { node: "24.11.0", node_source: ".nvmrc" });
+  assert.deepEqual(read({ ".tool-versions": "node 20\n" }), {
+    node: "20",
+    node_source: ".tool-versions",
+  });
+  assert.deepEqual(read({ ".tool-versions": "node 24.11.0\n" }), {
+    node: "24.11.0",
+    node_source: ".tool-versions",
+  });
   assert.deepEqual(read({}), {});
-  assert.deepEqual(read({ ".nvmrc": ">=22\n" }), { node_rejected: "true" });
+  assert.deepEqual(read({ ".tool-versions": "node >=22\n" }), { node_rejected: "true" });
 
   // The regen job reads the default-branch checkout: after Checkout and
   // the lockfile detection, and before any pass checks out a PR head.
