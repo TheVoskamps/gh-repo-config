@@ -294,9 +294,8 @@ on:
 #     resolve from CodeArtifact while their environment holds no other
 #     credential.
 #   - The CHECKOUT CREDENTIAL. The App token actions/checkout persists in
-#     .git/config stays readable to the regen process. That exposure
-#     predates the CodeArtifact step and is unchanged by it. Every regen
-#     and replay runs with --ignore-scripts, so no package script runs to
+#     .git/config stays readable to the regen process. Every regen and
+#     replay runs with --ignore-scripts, so no package script runs to
 #     read it or the CodeArtifact token. A PR head's .pnpmfile.cjs still
 #     runs under --ignore-scripts: pnpm loads its hooks in the regen
 #     process, where they can read the persisted App token and the
@@ -941,6 +940,25 @@ jobs:
             exit 0
           fi
 
+          # Removes the current PR's toolchain-versions.sh and
+          # install-dasel.sh copies, whichever exist. Each iteration that
+          # creates one runs it before moving on, and the EXIT trap runs it
+          # when a step fails under `set -e` and ends the sweep
+          # mid-iteration.
+          remove_pr_copies() {
+            local copy
+            for copy in "$TOOLCHAIN_VERSIONS" "$INSTALL_DASEL"; do
+              if [ -n "$copy" ] && ! rm -f -- "$copy"; then
+                echo "::warning::could not remove the per-PR copy $copy"
+              fi
+            done
+            TOOLCHAIN_VERSIONS=""
+            INSTALL_DASEL=""
+          }
+          TOOLCHAIN_VERSIONS=""
+          INSTALL_DASEL=""
+          trap remove_pr_copies EXIT
+
           for line in "${CANDIDATES[@]}"; do
             PR_NUMBER=$(echo "$line" | cut -f1)
             HEAD_REF=$(echo "$line" | cut -f2)
@@ -959,11 +977,13 @@ jobs:
             if ! TOOLCHAIN_VERSIONS="$(mktemp "${RUNNER_TEMP}/toolchain-versions.XXXXXX")" ||
               ! printf '%s\n' "$TOOLCHAIN_SCRIPT" > "$TOOLCHAIN_VERSIONS"; then
               echo "PR #$PR_NUMBER: could not write the toolchain-versions.sh copy; skipping"
+              remove_pr_copies
               continue
             fi
             if ! INSTALL_DASEL="$(mktemp "${RUNNER_TEMP}/install-dasel.XXXXXX")" ||
               ! printf '%s\n' "$DASEL_INSTALLER_SCRIPT" > "$INSTALL_DASEL"; then
               echo "PR #$PR_NUMBER: could not write the install-dasel.sh copy; skipping"
+              remove_pr_copies
               continue
             fi
             export TOOLCHAIN_VERSIONS INSTALL_DASEL
@@ -1084,7 +1104,7 @@ jobs:
             git reset --hard
             git checkout --detach
             git branch -D "auto-regen-$PR_NUMBER" || true
-            rm -f "$TOOLCHAIN_VERSIONS" || true
+            remove_pr_copies
           done
 
       # ---------------------------------------------------------------

@@ -332,9 +332,7 @@ jobs:
           python-version: "3.11"
 
       # Skipped when no Node package manager is present, mirroring
-      # `Read the toolchain versions` above and preserving the per-leg
-      # `if: matrix.pm != 'pip'` guard the matrix shape carried: the
-      # action configures npm, pnpm, and, when `CODEARTIFACT_ROLE` names
+      # `Read the toolchain versions` above: the action configures npm, pnpm, and, when `CODEARTIFACT_ROLE` names
       # no scope, yarn Berry, none of which pip reads, and an unguarded
       # run would perform a real `AssumeRoleWithWebIdentity` on a repo
       # with no role for it. Must run BEFORE the install loop below,
