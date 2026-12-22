@@ -346,6 +346,17 @@ installs no download whose checksum differs from the pinned one, and
 moving to another dasel release is a change to the script, which
 reaches a repo only through a release of this repo.
 
+The pin covers the dasel a caller runs, not only the one the script
+installs. Only a `dasel` in the install directory counts as already
+installed: a matching version elsewhere on `PATH` would skip the
+install and leave that directory without one. The script then fails
+when `PATH` resolves `dasel` to any other file, since a bare `dasel`
+would run that one in place of the pinned binary. A runner that already
+carries its own dasel therefore fails the step until that copy is
+removed or the install directory precedes it on `PATH`. A `PATH` that
+resolves no `dasel` passes, so a caller may install into a directory
+outside `PATH` and run the binary by its path.
+
 ## Contributing
 
 This is a public repository. Contributions are welcome:
