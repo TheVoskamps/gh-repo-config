@@ -227,7 +227,9 @@ in `devEngines.packageManager` or `packageManager`.
 
 A root `package.json` is unusable when it exists and `dasel` cannot
 read it as one JSON object: a file that does not parse, an empty file,
-or JSON whose top level is not an object, such as an array.
+JSON whose top level is not an object, such as an array, or an object
+holding a number anywhere in it that `dasel` cannot decode, such as
+`1e999` or a 30-digit integer.
 
 The script writes one warning for it and takes neither Node nor pnpm
 from it:
