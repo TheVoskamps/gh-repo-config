@@ -330,6 +330,44 @@ own. Each is seeded only where the repo has no copy of its own at any
 location GitHub honors for that file, and an existing copy is never
 overwritten.
 
+### dasel ships as a pinned installer a repo runs itself
+
+A CI script that reads TOML, YAML or JSON needs a parser, and one
+hand-rolled in shell is long and fragile, so every managed repo
+receives `.github/scripts/install-dasel.sh`, which installs dasel. As a
+script rather than an action, it runs the same from a GitHub Actions
+step, an AWS CodeBuild buildspec and an AWS CodeDeploy hook. No
+workflow or action the converger renders calls it: a repo's own CI runs
+it where it needs dasel, and a repo that never does downloads nothing.
+
+The dasel version and the SHA-256 of each release binary are constants
+in the script, and no environment variable overrides either. The script
+installs no download whose checksum differs from the pinned one, and
+moving to another dasel release is a change to the script, which
+reaches a repo only through a release of this repo.
+
+The install directory alone decides whether the script downloads. An
+executable `dasel` there whose `dasel version` prints the pinned version
+is kept: nothing is downloaded and no SHA-256 is checked, so a binary
+already in the install directory is trusted on the version it reports.
+Otherwise the script downloads the release binary, checks it, and
+installs it as `dasel` in that directory. A `dasel` elsewhere on `PATH`
+never counts, whatever version it reports, since counting it would skip
+the install and leave the install directory without one.
+
+Whether it kept a binary or installed one, the script then checks what
+a bare `dasel` would run: if `PATH` finds a `dasel` at all, it must be
+the file in the install directory or a link to it. A `PATH` that finds
+no `dasel` passes, so a caller may install into a directory outside
+`PATH` and run the binary by its path. A `PATH` that finds any other
+file fails the script, whatever version that file reports, since a bare
+`dasel` would run it in place of the installed one. That covers a
+runner whose own dasel comes before the install directory on `PATH`,
+and one whose own dasel is on a `PATH` the install directory is not on
+at all. The failure comes after the install directory already holds the
+pinned dasel, and the step keeps failing until the other copy is
+removed or the install directory precedes it on `PATH`.
+
 ## Contributing
 
 This is a public repository. Contributions are welcome:
