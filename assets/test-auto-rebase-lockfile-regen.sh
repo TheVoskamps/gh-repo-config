@@ -22,8 +22,9 @@
 #     the nearest `packageManager` pins a pnpm version other than the
 #     installed one that cannot be installed; OR no pnpm can be run and
 #     no `packageManager` pins one; OR toolchain-versions.sh rejects the
-#     root's pnpm pin or fails; OR one directory tracks both
-#     package-lock.json and pnpm-lock.yaml.
+#     root's pnpm pin or fails; OR no dasel is on PATH and installing one
+#     fails; OR one directory tracks both package-lock.json and
+#     pnpm-lock.yaml.
 #
 # Each fake keys its behavior off a sentinel string in its lockfile so
 # each case is deterministic. The regen step writes a "fixed" sentinel

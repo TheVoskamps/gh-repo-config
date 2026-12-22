@@ -234,9 +234,10 @@ jobs:
           echo "Present package managers: ${present}"
 
           # `node` arms `Install dasel`, `Read the toolchain versions` AND
-          # the CodeArtifact auth step; `yarn` arms `Set up Corepack`; `pip` arms
-          # `Set up Python`. Computed here rather than in the steps' own
-          # `if:` expressions because only a shell can split the array.
+          # the CodeArtifact auth step; `yarn` arms `Set up Corepack`;
+          # `pip` arms `Set up Python`. Computed here rather than in the
+          # steps' own `if:` expressions because only a shell can split
+          # the array.
           node=false
           yarn=false
           pip=false
@@ -332,11 +333,12 @@ jobs:
           python-version: "3.11"
 
       # Skipped when no Node package manager is present, mirroring
-      # `Read the toolchain versions` above: the action configures npm, pnpm, and, when `CODEARTIFACT_ROLE` names
-      # no scope, yarn Berry, none of which pip reads, and an unguarded
-      # run would perform a real `AssumeRoleWithWebIdentity` on a repo
-      # with no role for it. Must run BEFORE the install loop below,
-      # which is what consumes the credential it writes.
+      # `Read the toolchain versions` above: the action configures npm,
+      # pnpm, and, when `CODEARTIFACT_ROLE` names no scope, yarn Berry,
+      # none of which pip reads, and an unguarded run would perform a real
+      # `AssumeRoleWithWebIdentity` on a repo with no role for it. Must run
+      # BEFORE the install loop below, which is what consumes the
+      # credential it writes.
       - name: Authenticate against CodeArtifact
         if: ${{ steps.detect.outputs.node == 'true' }}
         uses: ./.github/actions/codeartifact-auth

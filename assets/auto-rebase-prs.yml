@@ -792,8 +792,9 @@ jobs:
       # `__INSTALL_GATE_CHECK__` check failing) and on a DIFFERENT
       # candidate set (any author, including Dependabot). See the header
       # comment. Skipped where the default branch has no regen script, no
-      # toolchain-versions.sh or no install-dasel.sh, where toolchain-versions.sh rejected a
-      # Node or pnpm pin on the default branch, or where
+      # toolchain-versions.sh or no install-dasel.sh, where
+      # toolchain-versions.sh rejected a Node or pnpm pin on the default
+      # branch, or where
       # `Read the toolchain versions`, `Set up Node`, `Set up pnpm` or
       # `Authenticate against CodeArtifact` failed; the REST-merge pass
       # after it runs either way.
