@@ -447,8 +447,10 @@ reject_mise 'mise [tools] node and nodejs keys' '[tools]' 'node = "22"' 'nodejs 
 reject_mise 'mise [tools] node and core:node keys' '[tools]' 'node = "22"' '"core:node" = "22"'
 reject_mise 'mise [tools] node date value' '[tools]' 'node = 2024-01-01'
 
-# A mise file that dasel cannot parse as TOML is rejected, with a warning of
-# its own that quotes nothing the file holds.
+# unreadable_mise <name> <line>... -- writes the lines, which dasel cannot
+# parse as TOML, to mise.toml beside a valid .tool-versions and asserts that
+# Node is rejected with one warning saying mise.toml could not be read as
+# TOML, and that the .tool-versions is not read.
 i=0
 unreadable_mise() {
   local name="$1"
