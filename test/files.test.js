@@ -312,12 +312,42 @@ test("with no repo settings, scripts ship byte-for-byte verbatim (no token subst
   }
 });
 
-test("no rendered workflow or action calls the dasel installer, which callers run on demand", () => {
+test("the only rendered steps calling the dasel installer are the two `Install dasel` steps, each immediately before the toolchain read", () => {
   const files = buildDesiredFiles(CTX, SWEEPER_OPTIONS);
+  const callers = [
+    ".github/workflows/dependency-install-gate.yml",
+    ".github/workflows/auto-rebase-prs.yml",
+  ];
   for (const f of files) {
-    if (f.path.endsWith(".sh")) continue;
+    if (f.path.endsWith(".sh") || callers.includes(f.path)) continue;
     assert.doesNotMatch(f.content, /install-dasel\.sh/, f.path);
   }
+  for (const path of callers) {
+    const wf = files.find((f) => f.path === path).content;
+    // The `Install dasel` step's `run:` is the file's one mention.
+    assert.equal((wf.match(/install-dasel\.sh/g) ?? []).length, 1, path);
+    const install = stepBlock(wf, "Install dasel");
+    assert.match(
+      install,
+      /^ {6}- name: Install dasel\n {8}if: .+\n(?: {8}continue-on-error: true\n)? {8}run: bash \.github\/scripts\/install-dasel\.sh\n/,
+      path,
+    );
+    // It runs under the toolchain read's own condition, as the step right
+    // before it.
+    const guard = (block) => /\n {8}if: (.+)\n/.exec(block)[1];
+    assert.equal(guard(install), guard(stepBlock(wf, "Read the toolchain versions")), path);
+    const names = wf
+      .split(/\n(?= {6}- name: )/)
+      .slice(1)
+      .map((s) => /^ {6}- name: (.+)\n/.exec(s)[1]);
+    assert.equal(names[names.indexOf("Install dasel") + 1], "Read the toolchain versions", path);
+  }
+  // The regen job installs dasel from the default-branch checkout, before
+  // any pass checks out a PR head.
+  const rebase = files.find((f) => f.path === callers[1]).content;
+  const at = (name) => rebase.indexOf(`      - name: ${name}\n`);
+  assert.ok(at("Checkout") < at("Install dasel"));
+  assert.ok(at("Install dasel") < at("Rebase eligible PRs"));
 });
 
 test("every rendered .yml file has zero unresolved tokens", () => {
@@ -1291,8 +1321,9 @@ test("the lockfile-regen pass authenticates against CodeArtifact and starts the 
     rebase,
     /- name: Authenticate against CodeArtifact\n\s+id: codeartifact-auth\n\s+if: \$\{\{ steps\.node-lockfile\.outputs\.present == 'true' \}\}\n\s+continue-on-error: true\n\s+uses: \.\/\.github\/actions\/codeartifact-auth\n\s+with:\n\s+role: \$\{\{ vars\.CODEARTIFACT_ROLE \}\}\n\n/,
   );
-  // Only the toolchain read and the Node, pnpm and CodeArtifact steps
-  // continue on error, each skipping just the regen pass.
+  // Only the dasel install, the toolchain read and the Node, pnpm and
+  // CodeArtifact steps continue on error, each skipping at most the regen
+  // pass.
   assert.deepEqual(
     rebase
       .split(/\n(?= {6}- name: )/)
@@ -1300,6 +1331,7 @@ test("the lockfile-regen pass authenticates against CodeArtifact and starts the 
       .filter((s) => /^\s*continue-on-error:/m.test(s))
       .map((s) => /^ {6}- name: (.+)$/m.exec(s)[1]),
     [
+      "Install dasel",
       "Read the toolchain versions",
       "Set up Node",
       "Set up pnpm",

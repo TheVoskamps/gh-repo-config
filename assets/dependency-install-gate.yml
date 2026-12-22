@@ -89,8 +89,9 @@
 # `if: matrix.pm != 'pip'`. There is no `matrix.pm` in a single job, so
 # those guards are now STEP-LEVEL conditions computed by the detect
 # step: `node` is true when any of npm/pnpm/yarn is present, `yarn` when
-# yarn is, `pip` when pip is. `node` arms `Read the toolchain versions`,
-# which runs .github/scripts/toolchain-versions.sh over the PR head, and
+# yarn is, `pip` when pip is. `node` arms `Install dasel` and
+# `Read the toolchain versions`, which runs
+# .github/scripts/toolchain-versions.sh over the PR head, and
 # `Set up Node` and `Set up pnpm` each run only when that script reports
 # the version the repo pins for them. This is load-bearing, not
 # tidiness — see the CodeArtifact note below.
@@ -232,8 +233,8 @@ jobs:
           csv="$(printf '%s' "${present}" | tr -d '[]" ')"
           echo "Present package managers: ${present}"
 
-          # `node` arms `Read the toolchain versions` AND the CodeArtifact
-          # auth step; `yarn` arms `Set up Corepack`; `pip` arms
+          # `node` arms `Install dasel`, `Read the toolchain versions` AND
+          # the CodeArtifact auth step; `yarn` arms `Set up Corepack`; `pip` arms
           # `Set up Python`. Computed here rather than in the steps' own
           # `if:` expressions because only a shell can split the array.
           node=false
@@ -259,6 +260,13 @@ jobs:
             echo "yarn=${yarn}"
             echo "pip=${pip}"
           } >> "${GITHUB_OUTPUT}"
+
+      # toolchain-versions.sh reads version files with dasel, which the
+      # runner image does not ship. Installed only where the toolchain read
+      # below runs, so a repo with no Node package manager downloads none.
+      - name: Install dasel
+        if: ${{ steps.detect.outputs.node == 'true' }}
+        run: bash .github/scripts/install-dasel.sh
 
       # The Node and pnpm versions the PR head pins: each key
       # toolchain-versions.sh prints becomes a step output. Skipped where

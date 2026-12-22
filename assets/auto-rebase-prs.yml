@@ -244,14 +244,18 @@ on:
 #   .github/scripts/toolchain-versions.sh reports for the default-branch
 #   checkout; the regen script installs a PR's own root pnpm with npm
 #   where it differs. Where the default branch tracks no Node lockfile,
-#   the job runs no such read, sets up no Node, no pnpm and no
-#   CodeArtifact step, and the pass runs under the runner image's own
-#   Node, still reading each PR head's root pnpm. Where the script rejects
-#   a Node or pnpm pin on the default branch, the job writes an error and
-#   skips this pass; the rebase and REST-merge passes still run. So they
-#   do where `Read the toolchain versions`, `Set up Node`, `Set up pnpm`
-#   or `Authenticate against CodeArtifact` fails: each continues on
-#   error, and a failure in any of them skips only this pass. So they do
+#   the job installs no dasel, runs no such read, sets up no Node, no
+#   pnpm and no CodeArtifact step, and the pass runs under the runner
+#   image's own Node. With no dasel the regen script cannot read a PR
+#   head's root pnpm, which it reads only for a pnpm lockfile, so the
+#   pnpm lockfiles a PR adds there are left for a human. Where
+#   toolchain-versions.sh rejects a Node or pnpm pin on the default
+#   branch, the job writes an error and skips this pass; the rebase and
+#   REST-merge passes still run. So they do where `Install dasel`,
+#   `Read the toolchain versions`, `Set up Node`, `Set up pnpm` or
+#   `Authenticate against CodeArtifact` fails: each continues on error,
+#   and a failure in any of the last four skips only this pass, as does
+#   a failed `Install dasel` that leaves the read no dasel. So they do
 #   too where the default branch has no regen script or no
 #   toolchain-versions.sh: the job warns and skips this pass.
 #
@@ -452,11 +456,11 @@ jobs:
             echo "toolchain=${RUNNER_TEMP}/toolchain-versions.sh"
           } >> "$GITHUB_OUTPUT"
 
-      # Arms the toolchain read and the CodeArtifact step. Reads the
-      # default-branch checkout, before any pass checks out a PR head,
-      # skipping the trees the install gate's own lockfile discovery
-      # skips. Paths are NUL-terminated, so git quotes none and the
-      # exclusion's `^` anchors at the path's first character.
+      # Arms the dasel install, the toolchain read and the CodeArtifact
+      # step. Reads the default-branch checkout, before any pass checks
+      # out a PR head, skipping the trees the install gate's own lockfile
+      # discovery skips. Paths are NUL-terminated, so git quotes none and
+      # the exclusion's `^` anchors at the path's first character.
       - name: Detect a tracked Node lockfile
         id: node-lockfile
         run: |
@@ -468,6 +472,18 @@ jobs:
           else
             echo "present=false" >> "$GITHUB_OUTPUT"
           fi
+
+      # toolchain-versions.sh reads version files with dasel, which the
+      # runner image does not ship: both the read below and the regen
+      # script's read of each PR head's root pnpm need it on PATH. The
+      # installer is the default-branch checkout's copy, run before any
+      # pass checks out a PR head, and only where the read below runs. A
+      # failure here stops no pass: where it leaves no dasel on PATH, the
+      # read below fails, which skips only the lockfile-regen pass.
+      - name: Install dasel
+        if: ${{ steps.node-lockfile.outputs.present == 'true' }}
+        continue-on-error: true
+        run: bash .github/scripts/install-dasel.sh
 
       # The Node and pnpm versions the default branch pins: each key
       # toolchain-versions.sh prints becomes a step output. Read here, from

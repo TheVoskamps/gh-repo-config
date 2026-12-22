@@ -807,9 +807,10 @@ check_lacks "ac: no pnpm install ran" ' pnpm install' "$FAKE_CALL_LOG"
 check "ac: pnpm lockfile not regenerated" \
   grep -q '^sentinel: desync$' "$REPO_AC/pnpm-lock.yaml"
 
-# A toolchain-versions.sh that fails as one without python3 3.11 does.
+# A toolchain-versions.sh that fails as the real one does with no dasel
+# on PATH.
 FAILING_TOOLCHAIN="$TMP/failing-toolchain-versions.sh"
-printf '%s\n' 'echo "toolchain-versions: error: no python3 3.11 or later" >&2' 'exit 2' \
+printf '%s\n' 'echo "toolchain-versions: error: dasel v3 is required, and no dasel is on PATH" >&2' 'exit 2' \
   > "$FAILING_TOOLCHAIN"
 
 # ---------------------------------------------------------------
