@@ -574,6 +574,11 @@ put package.json '{"secret-content": '
 expect "an unusable package.json quotes nothing the file holds" 1 "!secret-content" \
   node_rejected=true pnpm_rejected=true
 
+fixture bom-package-not-json
+printf '\357\273\277%s\n' '{"packageManager": "pnpm@9.15.0",' > "$F/package.json"
+expect "package.json starting with a byte-order mark that is not JSON" 1 \
+  "package.json could not be read as a JSON object" node_rejected=true pnpm_rejected=true
+
 # =====================================================================
 # a UTF-8 byte-order mark is read as if it were absent
 # =====================================================================
@@ -581,11 +586,8 @@ expect "an unusable package.json quotes nothing the file holds" 1 "!secret-conte
 # the mark and otherwise runs the dasel on PATH; `dasel version` it passes
 # straight through. The pinned dasel 3.12.1 accepts a leading mark, so run
 # on it directly no case here would show whether the script removes the
-# mark. Under the stand-in, the two cases whose file parses after the mark
-# pass only when the script removes it. The case whose file is not JSON
-# after the mark passes whether or not the script removes it: it shows
-# only that such a file is still rejected as unusable, with the warning
-# and the rejected flags any unparsable package.json gets.
+# mark. Under the stand-in, each case passes only when the script removes
+# it.
 REAL_DASEL=$(command -v dasel)
 mkdir -p "$TMP/dasel-rejects-bom"
 printf '%s\n' '#!/bin/sh' \
@@ -608,10 +610,6 @@ printf '\357\273\277%s\n%s\n' '[tools]' 'node = "22"' > "$F/.mise.toml"
 put .tool-versions 'node 20'
 expect ".mise.toml starting with a byte-order mark" 0 "" node=22 node_source=.mise.toml
 
-fixture bom-package-not-json
-printf '\357\273\277%s\n' '{"packageManager": "pnpm@9.15.0",' > "$F/package.json"
-expect "package.json starting with a byte-order mark that is not JSON" 1 \
-  "package.json could not be read as a JSON object" node_rejected=true pnpm_rejected=true
 TV_PATH=
 
 # =====================================================================
