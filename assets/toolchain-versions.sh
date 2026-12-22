@@ -35,8 +35,12 @@
 #                              a release
 #   packageManager             pnpm@<release>, then an optional +suffix
 #
-# A source that specifies Node or pnpm in any other form yields that tool's
-# _rejected key and a warning.
+# Node is named by a node, nodejs or core:node key in a mise tools table, a
+# node or nodejs line, or a devEngines.runtime node entry that has a version
+# or is one of several; pnpm by a devEngines.packageManager pnpm entry that
+# has a version or is one of several, else a packageManager starting pnpm@.
+# When the first source that names a tool does so in a form the accepted
+# forms above exclude, it yields that tool's _rejected key and a warning.
 #
 # Warnings: one stderr line each, `::warning::<message>` when GITHUB_ACTIONS
 # is `true`, else `toolchain-versions: warning: <message>`.
@@ -71,7 +75,6 @@ fi
 dasel_minor=${BASH_REMATCH[1]}
 dasel_patch=${BASH_REMATCH[3]}
 dasel_rest=${BASH_REMATCH[4]}
-# A 3.12.0 prerelease precedes 3.12.0, so it is refused as older.
 if [[ $dasel_minor =~ ^0*([0-9]|1[01])$ ]] \
   || { [[ $dasel_minor =~ ^0*12$ && $dasel_patch =~ ^0*$ ]] && [[ $dasel_rest == -* ]]; }; then
   die "dasel 3.12.0 or later is required, and the dasel on PATH is older"
@@ -87,8 +90,7 @@ PNPM_ERE="${NUM_ERE}[.]${NUM_ERE}[.]${NUM_ERE}(-[0-9A-Za-z-]+([.][0-9A-Za-z-]+)*
 NODE_FORM='MAJOR, MAJOR.MINOR or MAJOR.MINOR.PATCH, optionally prefixed v, no component with a leading zero'
 PNPM_FORM='X.Y.Z with an optional -prerelease, no component of X.Y.Z with a leading zero'
 
-# warn <message> -- prints one warning line on stderr, in the form
-# GITHUB_ACTIONS selects.
+# warn <message> -- prints one warning line on stderr, as GITHUB_ACTIONS selects.
 warn() {
   if [ "${GITHUB_ACTIONS-}" = true ]; then
     printf '::warning::%s\n' "$1" >&2
