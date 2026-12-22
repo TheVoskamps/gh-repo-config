@@ -316,7 +316,11 @@ run_install "$C" "$C/bin" PATH="$C/bin:$C/dest" DASEL_INSTALL_DIR="$C/dest" \
   STUB_DASEL_VERSION=3.11.0
 expect_status "f: other version" 0 "$RUN_STATUS"
 expect_match "f: other version" "$RUN_CALLS" "$RELEASE_URL/dasel_linux_amd64"
+expect_match "f: other version" "$RUN_CALLS" "install -m 0755 "
+expect_match "f: other version" "$RUN_CALLS" "/dasel $C/dest/dasel"
 expect_installed "f: other version" "$C/dest/dasel"
+# The seeded stub is replaced by the content the curl stub downloads.
+expect_match "f: other version" "$(cat "$C/dest/dasel")" "placeholder dasel binary"
 
 # ---------------------------------------------------------------
 # (p) install dir holds 3.12.1 and PATH resolves no dasel
