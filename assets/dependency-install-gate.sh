@@ -39,9 +39,14 @@
 #
 #   ROOT_PNPM_VERSION -- the root's pnpm: the version
 #   toolchain-versions.sh reports, from the root package.json's
-#   `devEngines.packageManager` or `packageManager`, and the workflow sets
-#   up. Empty or unset where the root pins none. The pnpm mode never reads
-#   the root package.json's `packageManager` itself.
+#   `devEngines.packageManager` or `packageManager`. The pnpm the
+#   workflow's `Set up pnpm` installs is not always it: for an array
+#   `devEngines.packageManager` that step installs the `packageManager`
+#   pin, or fails where there is none, and for a root package.json opening
+#   with a byte order mark it fails. Empty or unset where the root pins
+#   none.
+#   The pnpm mode never reads the root package.json's `packageManager`
+#   itself.
 #
 # Behavior:
 #   - Discovers every relevant manifest via `git ls-files` (tracked
@@ -59,8 +64,8 @@
 #     (--frozen-lockfile fails on any package.json/pnpm-lock.yaml drift;
 #     a PR head's `.pnpmfile.cjs` still runs, and can read the
 #     CodeArtifact token)
-#     with the pnpm the workflow installed, ROOT_PNPM_VERSION, or none
-#     where the root pins none. A manifest whose nearest `packageManager`
+#     with the pnpm the workflow installed, or none where the root pins
+#     none. A manifest whose nearest `packageManager`
 #     below the root, or failing that ROOT_PNPM_VERSION, pins a different
 #     pnpm version than the installed one, or pins one where no pnpm can
 #     be run, is installed with the pinned version, which this script
@@ -300,8 +305,8 @@ install_pinned_pnpm() {
 # <manifest>. The pin is the nearest `packageManager` below the repo root
 # for <dir> when a package.json there declares one, and otherwise the
 # root's pnpm, ROOT_PNPM_VERSION, which the workflow takes from
-# toolchain-versions.sh and sets up, and which is empty where the root
-# pins none. The installed pnpm is used when the pin names it or names no
+# toolchain-versions.sh, and which is empty where the root pins none. The
+# installed pnpm is used when the pin names it or names no
 # pnpm, and otherwise the pinned version, which install_pinned_pnpm
 # installs, so a nested package that pins another version is never
 # checked by a pnpm the project does not use. When a nested field cannot

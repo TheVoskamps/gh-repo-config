@@ -240,10 +240,12 @@ on:
 #   Dependabot; gate-red-from-lockfile-desync regen acts on every author.
 #   pip and yarn are out of scope (a pip gate failure is an unresolvable
 #   pin set, not a lockfile-only desync -- see the script header).
-#   The job sets up the Node and pnpm versions the default branch's
+#   The job sets up the Node version the default branch's
 #   .github/scripts/toolchain-versions.sh reports for the default-branch
-#   checkout; the regen script installs a PR's own root pnpm with npm
-#   where it differs. Where the default branch tracks no Node lockfile,
+#   checkout, and the pnpm pnpm/action-setup reads from that checkout's
+#   root package.json, where that script reports one; the regen script
+#   installs a PR's own root pnpm with npm where it differs from the one
+#   set up. Where the default branch tracks no Node lockfile,
 #   the job installs no dasel, runs no such read, sets up no Node, no
 #   pnpm and no CodeArtifact step, and the pass runs under the runner
 #   image's own Node. The regen script reads a PR head's root pnpm only

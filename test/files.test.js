@@ -884,7 +884,7 @@ const gitTrack = (dir) => {
   execFileSync("git", ["add", "-A"], { cwd: dir });
 };
 
-test("the install gate and the lockfile regen set up the pnpm toolchain-versions.sh reports, with a SHA-pinned pnpm/action-setup", () => {
+test("the install gate and the lockfile regen set up the root's pnpm with a SHA-pinned pnpm/action-setup, run when toolchain-versions.sh reports a pnpm", () => {
   const files = buildDesiredFiles(CTX);
   const content = (path) => files.find((f) => f.path === path).content;
   const gate = content(".github/workflows/dependency-install-gate.yml");
