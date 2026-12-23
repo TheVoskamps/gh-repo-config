@@ -756,8 +756,9 @@ test("the regen job reads the toolchain only where the default branch tracks a N
         " {10}steps\\.codeartifact-auth\\.outcome != 'failure'\\n {8}env:\\n",
     ),
   );
-  // No other step reads a read, setup or auth step's outcome, or a
-  // rejection, so neither ever stops the rebase and REST-merge passes.
+  // No other step reads a read, setup or auth step's outcome, and only
+  // the report step above also reads a rejection, so neither ever stops
+  // the rebase and REST-merge passes.
   assert.equal(
     (rebase.match(/steps\.(?:toolchain|setup-[\w-]+|codeartifact-auth)\.outcome/g) ?? []).length,
     4,
