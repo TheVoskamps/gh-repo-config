@@ -614,7 +614,12 @@ test("the install gate and the lockfile regen take Node from toolchain-versions.
     assert.equal((wf.match(/uses: actions\/setup-node@/g) ?? []).length, 1);
     assert.doesNotMatch(wf, /node-version-file/);
     assert.doesNotMatch(wf, /^\s+node-version: 22$/m);
-    assert.doesNotMatch(wf, /\.nvmrc|\.node-version|\.tool-versions|\bmise\b|devEngines/);
+    // Comment lines are left out: `Set up pnpm`'s comment names the
+    // `devEngines` field pnpm/action-setup reads, which no step reads.
+    assert.doesNotMatch(
+      wf.replace(/^\s*#.*$/gm, ""),
+      /\.nvmrc|\.node-version|\.tool-versions|\bmise\b|devEngines/,
+    );
     assert.doesNotMatch(wf, /node -e|python3 -c/);
     const at = (name) => wf.indexOf(`      - name: ${name}\n`);
     assert.ok(at("Read the toolchain versions") < at("Set up Node"));
