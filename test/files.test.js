@@ -615,7 +615,8 @@ test("the install gate and the lockfile regen take Node from toolchain-versions.
     assert.doesNotMatch(wf, /node-version-file/);
     assert.doesNotMatch(wf, /^\s+node-version: 22$/m);
     // Comment lines are left out: `Set up pnpm`'s comment names the
-    // `devEngines` field pnpm/action-setup reads, which no step reads.
+    // `devEngines` field pnpm/action-setup reads its pnpm pin from, not a
+    // field any step reads Node from.
     assert.doesNotMatch(
       wf.replace(/^\s*#.*$/gm, ""),
       /\.nvmrc|\.node-version|\.tool-versions|\bmise\b|devEngines/,
