@@ -334,14 +334,20 @@ The action and its script run while the default-branch checkout is in
 place. The job takes the default branch's copy of
 `auto-rebase-lockfile-regen.sh` before any PR head is checked out, and
 the regen runs that copy, so a PR head that rewrites the script does
-not change what the job invokes. It reads the script into memory before
-the first regen, so nothing a regen runs can rewrite the script a later
-PR's regen runs.
+not change what the job invokes. The job takes the scripts the regen
+script itself runs the same way: `toolchain-versions.sh`, which reads a
+PR head's root pnpm pin, and `install-dasel.sh`, which installs the
+dasel that read needs where none is on `PATH`.
 
-Where the default branch has no
-`.github/scripts/auto-rebase-lockfile-regen.sh`, the job writes a
-warning naming the missing script and skips only the lockfile-regen
-pass. The rebase and REST-merge passes run.
+The job reads all of these into memory before the first regen. Each
+PR's regen runs the regen script from that text and gets the other
+scripts as files written fresh for it, so nothing a regen runs can
+rewrite a script a later PR's regen runs.
+
+Where the default branch lacks any of these scripts under
+`.github/scripts/`, the job writes a warning naming the missing script
+and skips only the lockfile-regen pass. The rebase and REST-merge passes
+run.
 
 Where the default branch tracks none of those lockfiles, the job skips
 the action and the lockfile-regen pass still runs. A PR that adds the
@@ -350,19 +356,19 @@ credential, and a private package in it leaves the PR for a human.
 
 ### A pnpm the regen or the gate installs resolves through CodeArtifact
 
-The regen replays and regenerates a pnpm lockfile, and the install gate
-installs a pnpm manifest, with the pnpm its nearest `packageManager`
-pins. Each installs that pnpm with npm when the job set up a different
-version, or when no pnpm can be run.
+In both jobs the `Set up pnpm` step runs before the action, so the pnpm
+it sets up never resolves through the registry the action configures.
 
-Where no pnpm can be run and no `packageManager` pins one for a
-lockfile, the regen installs the latest pnpm with npm and regenerates
-with that. The gate installs none in that case and fails the manifest.
+The regen and the install gate each install a pnpm of their own, with
+npm, for a lockfile or manifest pinned to a pnpm version other than the
+one that step set up, or pinned to one where no pnpm can be run.
 
 Each of these installs runs after the action, so with an unscoped
 `CODEARTIFACT_ROLE` (§4) it resolves `pnpm` from CodeArtifact, and the
-CodeArtifact repository must be able to serve the version asked for:
-the pinned one, or for the regen's unpinned case the latest release.
+CodeArtifact repository must be able to serve the pinned version.
+
+Where no pnpm can be run and nothing pins one, neither installs any: the
+gate fails the manifest and the regen leaves the lockfile for a human.
 
 ### What the regen and gate processes start without
 
