@@ -919,8 +919,8 @@ test("the install gate and the lockfile regen set up the pnpm toolchain-versions
     assert.ok(at("Set up pnpm") < at("Authenticate against CodeArtifact"));
   }
 
-  // The install gate passes its script the PR head's root pnpm, the
-  // version `Set up pnpm` installed. The regen passes its script no root
+  // The install gate passes its script the PR head's root pnpm as
+  // toolchain-versions.sh reports it. The regen passes its script no root
   // pnpm: the script reads each PR head's with the default branch's copy
   // of toolchain-versions.sh.
   assert.match(

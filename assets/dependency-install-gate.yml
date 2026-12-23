@@ -357,10 +357,9 @@ jobs:
           # the script body, so the detect step's output is data to the
           # shell and never shell syntax.
           PM_CSV: ${{ steps.detect.outputs.pm_csv }}
-          # The root's pnpm, as toolchain-versions.sh reports it and
-          # `Set up pnpm` installed it; empty where the root pins none. The
-          # gate script takes the root's pin from here and never from a
-          # package.json.
+          # The root's pnpm, as toolchain-versions.sh reports it; empty
+          # where the root pins none. The gate script takes the root's pin
+          # from here and never from a package.json.
           ROOT_PNPM_VERSION: ${{ steps.toolchain.outputs.pnpm }}
         run: |
           set -euo pipefail
