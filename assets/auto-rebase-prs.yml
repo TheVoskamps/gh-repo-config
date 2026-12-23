@@ -514,8 +514,9 @@ jobs:
 
       # A pin the script rejects is a failure, not a missing pin, but only
       # the lockfile regen needs the repo's toolchain: the error is
-      # written, no Node or pnpm is set up, the regen pass is skipped, and
-      # the rebase and REST-merge passes run.
+      # written, the regen pass is skipped, and the rebase and REST-merge
+      # passes run. The rejected tool is not set up, since the script
+      # prints no version for it; the other tool's valid pin still is.
       - name: Report a rejected version pin
         if: ${{ steps.toolchain.outputs.node_rejected == 'true' || steps.toolchain.outputs.pnpm_rejected == 'true' }}
         run: echo "::error::toolchain-versions.sh rejected a version pin; its warning names the file"
