@@ -307,11 +307,14 @@ on:
 #     .pnpmfile.cjs still runs under --ignore-scripts: pnpm loads its
 #     hooks in the regen process, where they can read the CodeArtifact
 #     token. They reach no App token, and cannot reach a later command
-#     through a git hook, the checkout's git configuration, or the
-#     runner's environment, path or output variables: the regen runs npm
+#     through a git hook, the checkout's or the user's git
+#     configuration, or the runner's environment, path or output
+#     variables: the regen runs npm
 #     and pnpm in a copy of the tree with no .git, every git command in
 #     the regen step and the steps after it passes
-#     `-c core.hooksPath=/dev/null`, so no hook they write runs, the regen
+#     `-c core.hooksPath=/dev/null` and runs with
+#     GIT_CONFIG_GLOBAL=/dev/null and GIT_CONFIG_NOSYSTEM=1, so no hook
+#     and no user, XDG or system git config they write applies, the regen
 #     script writes the checkout's .git/config back byte for byte after
 #     each PR's regen, so no `core.fsmonitor`, filter driver or
 #     `url.*.insteadOf` they add there applies later, and the regen
@@ -882,9 +885,10 @@ jobs:
           NAME="${REPO#*/}"
 
           # A PR head's pnpmfile runs in the regen and can write a hook into
-          # .git/hooks, so every git command here and in the steps after
-          # this one ignores hooks.
-          git() { command git -c core.hooksPath=/dev/null "$@"; }
+          # .git/hooks or a user, XDG or system git config, so every git
+          # command here and in the steps after this one ignores all of
+          # them.
+          git() { GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 command git -c core.hooksPath=/dev/null "$@"; }
           # The App token reaches only `gh` and, through remote_git, the
           # git commands that reach origin, each in that command's own
           # environment; no other command here has it. Its credential
@@ -1286,9 +1290,9 @@ jobs:
           NAME="${REPO#*/}"
 
           # A PR head's pnpmfile, run by the lockfile regen before this
-          # step, can write a hook into .git/hooks, so every git command
-          # here ignores hooks.
-          git() { command git -c core.hooksPath=/dev/null "$@"; }
+          # step, can write a hook into .git/hooks or a user, XDG or system
+          # git config, so every git command here ignores all of them.
+          git() { GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 command git -c core.hooksPath=/dev/null "$@"; }
           # The App token reaches only `gh` and, through remote_git, the
           # git commands that reach origin, each in that command's own
           # environment; no other command here has it. Its credential

@@ -23,11 +23,12 @@
 # Every npm and pnpm command against the PR head runs in a copy of the
 # checkout's tracked files with no .git, and only a regenerated lockfile
 # is copied back into the checkout. Every git command this script runs
-# passes `-c core.hooksPath=/dev/null`, and it points GITHUB_ENV,
-# GITHUB_PATH and GITHUB_OUTPUT at /dev/null before any npm or pnpm runs,
-# so code a PR head's pnpmfile runs here can neither plant a hook a later
-# git command runs nor add a variable, a PATH entry or an output to a
-# later step. It reads the checkout's git config into memory before any
+# passes `-c core.hooksPath=/dev/null` and runs with
+# GIT_CONFIG_GLOBAL=/dev/null and GIT_CONFIG_NOSYSTEM=1, and it points
+# GITHUB_ENV, GITHUB_PATH and GITHUB_OUTPUT at /dev/null before any npm or
+# pnpm runs, so code a PR head's pnpmfile runs here can neither plant a
+# hook or a user, XDG or system git config a later git command applies nor
+# add a variable, a PATH entry or an output to a later step. It reads the checkout's git config into memory before any
 # npm or pnpm runs and writes it back byte for byte on exit, so a
 # `core.fsmonitor`, a filter driver or a `url.*.insteadOf` that code
 # writes there never applies to a later git command.
@@ -152,6 +153,13 @@ fi
 
 export GITHUB_ENV=/dev/null GITHUB_PATH=/dev/null GITHUB_OUTPUT=/dev/null
 
+# A previous PR's pnpmfile, run by an earlier regen in the same job, can
+# have written a hook or a user, XDG or system git config, so every git
+# command here ignores all of them.
+git() {
+  GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 command git -c core.hooksPath=/dev/null "$@"
+}
+
 # The matchers below feed `grep -q` through a process substitution, never
 # a pipe: `grep -q` exits on its first match, a `printf` still writing
 # into the pipe then dies of SIGPIPE, and pipefail turns a match into a
@@ -167,7 +175,7 @@ export GITHUB_ENV=/dev/null GITHUB_PATH=/dev/null GITHUB_OUTPUT=/dev/null
 # force-added. Paths are NUL-terminated (`-z`), so git never quotes one
 # and the grep's `^` anchors at the path's first character.
 discover() {
-  git -c core.hooksPath=/dev/null ls-files -z ":(glob)**/$1" \
+  git ls-files -z ":(glob)**/$1" \
     | grep -zvE '(^|/)(node_modules|cdk\.out|\.build)/' || true
 }
 
@@ -268,7 +276,7 @@ fi
 
 # Read with a trailing sentinel, since command substitution strips
 # trailing newlines, and compared with the file, since it drops NUL bytes.
-if ! config_file="$(git -c core.hooksPath=/dev/null rev-parse --path-format=absolute --git-path config)" ||
+if ! config_file="$(git rev-parse --path-format=absolute --git-path config)" ||
   ! config_bytes="$(cat -- "$config_file" && printf x)" ||
   ! cmp -s "$config_file" <(printf '%s' "${config_bytes%x}"); then
   echo "::error::Could not read the checkout's git config to restore after the regen; regenerating nothing."
@@ -280,7 +288,7 @@ GIT_CONFIG_FILE="$config_file"
 # The copy of the tracked tree every npm and pnpm command runs in. Paths
 # are NUL-terminated, so git quotes none.
 if ! TREE="$(mktemp -d "${TMPDIR:-/tmp}/lockfile-regen.XXXXXX")" ||
-  ! git -c core.hooksPath=/dev/null ls-files -z | tar --null -T - -cf - | tar -xf - -C "$TREE"; then
+  ! git ls-files -z | tar --null -T - -cf - | tar -xf - -C "$TREE"; then
   echo "::error::Could not copy the tracked tree to run npm and pnpm in; regenerating nothing."
   exit 2
 fi

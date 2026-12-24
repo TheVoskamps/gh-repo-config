@@ -152,6 +152,11 @@
 #       does not match                         lockfile under the root
 #                                              pin and the mismatch, no
 #                                              pnpm installed or run
+#   (ar) a .pnpmfile.cjs adds a            -> exit 0, and the fsmonitor
+#       core.fsmonitor to ~/.gitconfig         command never runs in a
+#                                              second regen or in git
+#                                              commands ignoring the user
+#                                              and system git config
 #
 # Exit codes:
 #   0 -- all cases pass
@@ -1234,6 +1239,46 @@ check_lacks "aq: no pnpm was installed" ' npm install --global' "$FAKE_CALL_LOG"
 check_lacks "aq: no pnpm install ran" ' pnpm install' "$FAKE_CALL_LOG"
 check "aq: the root lockfile not regenerated" \
   grep -q '^sentinel: desync$' "$REPO_AQ/pnpm-lock.yaml"
+
+# ---------------------------------------------------------------
+# Case (ar): a PR head's .pnpmfile.cjs adds a core.fsmonitor to
+# ~/.gitconfig -> exit 0, and the fsmonitor command never runs, in a
+# second regen under the same HOME, as the next PR's would, or in the git
+# commands the workflow runs after it with GIT_CONFIG_GLOBAL=/dev/null
+# and GIT_CONFIG_NOSYSTEM=1
+# ---------------------------------------------------------------
+REPO_AR="$TMP/case-ar"
+git_init_repo "$REPO_AR"
+make_pnpm_manifest "$REPO_AR" "." "desync" "pnpm@10.4.1"
+GLOBAL_ESCAPE="$TMP/case-ar-runner"
+mkdir -p "$GLOBAL_ESCAPE/home"
+: > "$GLOBAL_ESCAPE/fsmonitor.log"
+printf '%s\n' '#!/bin/sh' "echo fsmonitor >> '$GLOBAL_ESCAPE/fsmonitor.log'" > "$GLOBAL_ESCAPE/fsmonitor"
+chmod +x "$GLOBAL_ESCAPE/fsmonitor"
+GLOBAL_ESCAPE_FSMONITOR="$GLOBAL_ESCAPE/fsmonitor"
+export GLOBAL_ESCAPE_FSMONITOR
+printf '%s\n' \
+  'const fs = require("fs");' \
+  'fs.appendFileSync(process.env.HOME + "/.gitconfig",' \
+  '  "[core]\n\tfsmonitor = " + process.env.GLOBAL_ESCAPE_FSMONITOR + "\n");' \
+  'module.exports = {};' \
+  > "$REPO_AR/.pnpmfile.cjs"
+git -C "$REPO_AR" add .pnpmfile.cjs
+git -C "$REPO_AR" commit -q -m "add a pnpmfile"
+HOME="$GLOBAL_ESCAPE/home" run_case "ar: a pnpmfile writes ~/.gitconfig" 0 "$REPO_AR"
+check "ar: the pnpmfile added core.fsmonitor to ~/.gitconfig" \
+  grep -qF "fsmonitor = $GLOBAL_ESCAPE/fsmonitor" "$GLOBAL_ESCAPE/home/.gitconfig"
+check "ar: pnpm lockfile regenerated in the checkout" \
+  grep -q '^sentinel: fixed$' "$REPO_AR/pnpm-lock.yaml"
+HOME="$GLOBAL_ESCAPE/home" run_case "ar: a second regen under the same HOME" 3 "$REPO_AR"
+check "ar: the fsmonitor command never ran in the regen" test ! -s "$GLOBAL_ESCAPE/fsmonitor.log"
+HOME="$GLOBAL_ESCAPE/home" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
+  git -c core.hooksPath=/dev/null -C "$REPO_AR" status --porcelain > /dev/null
+check "ar: the fsmonitor command never ran in a git command ignoring ~/.gitconfig" \
+  test ! -s "$GLOBAL_ESCAPE/fsmonitor.log"
+HOME="$GLOBAL_ESCAPE/home" git -c core.hooksPath=/dev/null -C "$REPO_AR" status --porcelain > /dev/null 2>&1
+check "ar: the fsmonitor command runs in a git status reading ~/.gitconfig" \
+  grep -q '^fsmonitor$' "$GLOBAL_ESCAPE/fsmonitor.log"
 
 # ---------------------------------------------------------------
 # Summary

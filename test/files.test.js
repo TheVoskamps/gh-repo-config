@@ -1701,7 +1701,7 @@ test("the lockfile-regen pass runs the default branch's copies of its scripts, t
   assert.equal((run.stdout.match(/: no lockfile desync to fix; leaving alone$/gm) ?? []).length, 2);
 });
 
-test("the rebase job persists no App token, hands it only to gh and to git's fetch and push, and runs git without hooks from the regen on", () => {
+test("the rebase job persists no App token, hands it only to gh and to git's fetch and push, and runs git without hooks or user and system config from the regen on", () => {
   const files = buildDesiredFiles(CTX);
   const rebase = files.find((f) => f.path === ".github/workflows/auto-rebase-prs.yml").content;
 
@@ -1721,11 +1721,12 @@ test("the rebase job persists no App token, hands it only to gh and to git's fet
     // Every fetch and push goes through remote_git.
     assert.doesNotMatch(code, /(?<!remote_)git (fetch|push)\b/, name);
   }
-  // From the regen on, every git command ignores hooks.
+  // From the regen on, every git command ignores hooks and the user,
+  // XDG and system git config.
   for (const name of passes.slice(1)) {
     assert.match(
       stepScript(rebase, name),
-      /^git\(\) \{ command git -c core\.hooksPath=\/dev\/null "\$@"; \}$/m,
+      /^git\(\) \{ GIT_CONFIG_GLOBAL=\/dev\/null GIT_CONFIG_NOSYSTEM=1 command git -c core\.hooksPath=\/dev\/null "\$@"; \}$/m,
       name,
     );
   }
@@ -1785,7 +1786,7 @@ test("the rebase job persists no App token, hands it only to gh and to git's fet
         );
         writeFileSync(
           join(bin, "git"),
-          '#!/bin/bash\necho "git $* [${GH_TOKEN:-none} ${APP_TOKEN:-none}]" >&2\n',
+          '#!/bin/bash\necho "git $* {${GIT_CONFIG_GLOBAL:-unset} ${GIT_CONFIG_NOSYSTEM:-unset}} [${GH_TOKEN:-none} ${APP_TOKEN:-none}]" >&2\n',
           { mode: 0o755 },
         );
       },
@@ -1810,6 +1811,7 @@ test("the rebase job persists no App token, hands it only to gh and to git's fet
   assert.ok(calls.length > 0, run.stderr);
   for (const call of calls) {
     assert.match(call, /^git -c core\.hooksPath=\/dev\/null /, call);
+    assert.match(call, / \{\/dev\/null 1\} \[/, call);
     // `gh` alone sees GH_TOKEN; the fetches alone see the token, as
     // APP_TOKEN, and through the credential helper they are given.
     if (/ (fetch|push) /.test(call)) {
