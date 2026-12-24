@@ -506,7 +506,7 @@ What the script reports decides what each job sets up:
 | --- | --- | --- |
 | a Node version | that Node is set up | that Node is set up |
 | no Node pin | none is set up, and the runner image's Node runs | the same |
-| a rejected Node or pnpm pin | the job fails before any install | an error is written and only the lockfile-regen pass is skipped |
+| a rejected Node or pnpm pin | the job fails before any install | an error is written, the rejected tool is not set up, the other tool still is where its pin is valid, and only the lockfile-regen pass is skipped |
 
 A rejected pin fails the gate because the gate's install is the check.
 The `rebase` job's rebase and REST-merge passes need none of the repo's

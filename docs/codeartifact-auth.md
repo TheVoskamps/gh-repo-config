@@ -340,9 +340,15 @@ PR head's root pnpm pin, and `install-dasel.sh`, which installs the
 dasel that read needs where none is on `PATH`.
 
 The job reads all of these into memory before the first regen. Each
-PR's regen runs the regen script from that text and gets the other
-scripts as files written fresh for it, so nothing a regen runs can
-rewrite a script a later PR's regen runs.
+PR's regen runs the regen script from that text, never from a file, and
+gets the other scripts as files written fresh for it and removed after
+it, so no regen runs a script file an earlier PR's regen was given.
+
+A process an earlier PR's regen left running is not kept out by that.
+The fresh files sit under `$RUNNER_TEMP`, owned by the user every regen
+runs as, so such a process can rewrite a later PR's copy of
+`toolchain-versions.sh` or `install-dasel.sh` before that regen runs
+it.
 
 Where the default branch lacks any of these scripts under
 `.github/scripts/`, the job writes a warning naming the missing script
