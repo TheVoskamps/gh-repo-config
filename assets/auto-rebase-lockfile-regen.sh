@@ -27,7 +27,10 @@
 # GITHUB_PATH and GITHUB_OUTPUT at /dev/null before any npm or pnpm runs,
 # so code a PR head's pnpmfile runs here can neither plant a hook a later
 # git command runs nor add a variable, a PATH entry or an output to a
-# later step.
+# later step. It reads the checkout's git config into memory before any
+# npm or pnpm runs and writes it back byte for byte on exit, so a
+# `core.fsmonitor`, a filter driver or a `url.*.insteadOf` that code
+# writes there never applies to a later git command.
 #
 # Acts ONLY when the desync is LOCKFILE-ONLY (the guardrail):
 #   - A manifest whose replay fails with its package manager's
@@ -63,11 +66,12 @@
 #     would write. So is a lockfile whose pin names a pnpm version where no
 #     pnpm can be run. Where that install fails, the lockfile is
 #     UNFIXABLE, with an error naming it and the pinned version, and no
-#     pnpm install runs for it. A nested pin carrying `+sha512.<hex>` is
-#     installed only from a tarball `npm pack` fetched whose SHA-512 is
-#     that hex; on a mismatch nothing is installed and the lockfile is
-#     UNFIXABLE, with an error naming it, the pinned version and the
-#     mismatch. Where no pnpm can be run and nothing pins
+#     pnpm install runs for it. A pin carrying a sha512 hash -- a nested
+#     `+sha512.<hex>`, or the root's, as the TOOLCHAIN_VERSIONS script
+#     reports it -- is installed only from a tarball `npm pack` fetched
+#     whose SHA-512 is that hex; on a mismatch nothing is installed and
+#     the lockfile is UNFIXABLE, with an error naming it, the pinned
+#     version and the mismatch. Where no pnpm can be run and nothing pins
 #     one for a lockfile, the lockfile is UNFIXABLE, with an error naming
 #     it and saying to pin pnpm in the root package.json's
 #     `packageManager`, and no pnpm is installed for it. Where the
@@ -98,9 +102,9 @@
 # install-dasel.sh. The workflow takes both from the default branch.
 # Where the tree tracks a pnpm lockfile, this script runs
 # TOOLCHAIN_VERSIONS once against the working tree, before any pnpm runs,
-# and takes the root's pnpm from its `pnpm` and `pnpm_rejected` keys,
-# which it reads from the root package.json's `devEngines.packageManager`
-# or `packageManager`. That script needs dasel: where none is on PATH,
+# and takes the root's pnpm from its `pnpm`, `pnpm_sha512` and
+# `pnpm_rejected` keys, which it reads from the root package.json's
+# `devEngines.packageManager` or `packageManager`. That script needs dasel: where none is on PATH,
 # this script runs INSTALL_DASEL first. Where the tree tracks no pnpm
 # lockfile, neither runs. The script never reads the root package.json
 # itself.
@@ -129,7 +133,8 @@
 #   3 -- nothing to do: every npm and pnpm manifest already replays
 #        cleanly (no desync). The caller should not commit or push.
 #   2 -- usage / environment error: TOOLCHAIN_VERSIONS or INSTALL_DASEL is
-#        unset or empty, or the tracked tree could not be copied.
+#        unset or empty, the tracked tree could not be copied, or the
+#        checkout's git config could not be read or written back.
 #
 # Used by .github/workflows/auto-rebase-prs.yml. Self-tested by
 # .github/scripts/test-auto-rebase-lockfile-regen.sh.
@@ -205,16 +210,31 @@ PNPM_CMD=pnpm
 # exit.
 PINNED_PNPM_ROOT=""
 TREE=""
+
+# The checkout's git config file, and its bytes, read before any npm or
+# pnpm runs. The bytes are held in this process, never in a file, since
+# a pnpmfile runs as this user and could rewrite a saved copy too.
+GIT_CONFIG_FILE=""
+SAVED_GIT_CONFIG=""
+
 # shellcheck disable=SC2329  # invoked by the EXIT trap
-remove_temp_dirs() {
+on_exit() {
   local dir
   for dir in "$PINNED_PNPM_ROOT" "$TREE"; do
     if [ -n "$dir" ]; then
       rm -rf "$dir"
     fi
   done
+  # Removed first, so a symlink planted in its place is replaced, not
+  # written through.
+  if [ -n "$GIT_CONFIG_FILE" ]; then
+    if ! rm -f -- "$GIT_CONFIG_FILE" || ! printf '%s' "$SAVED_GIT_CONFIG" > "$GIT_CONFIG_FILE"; then
+      echo "::error::Could not write the checkout's git config back to $GIT_CONFIG_FILE after the regen."
+      exit 2
+    fi
+  fi
 }
-trap remove_temp_dirs EXIT
+trap on_exit EXIT
 
 # Read discovered lockfiles into arrays. Avoid `mapfile` (bash 4+) so
 # this script and its self-test also run under macOS bash 3.2.
@@ -246,6 +266,17 @@ if [ "${#PNPM_LOCKFILES[@]}" -gt 0 ]; then
   echo
 fi
 
+# Read with a trailing sentinel, since command substitution strips
+# trailing newlines, and compared with the file, since it drops NUL bytes.
+if ! config_file="$(git -c core.hooksPath=/dev/null rev-parse --path-format=absolute --git-path config)" ||
+  ! config_bytes="$(cat -- "$config_file" && printf x)" ||
+  ! cmp -s "$config_file" <(printf '%s' "${config_bytes%x}"); then
+  echo "::error::Could not read the checkout's git config to restore after the regen; regenerating nothing."
+  exit 2
+fi
+SAVED_GIT_CONFIG="${config_bytes%x}"
+GIT_CONFIG_FILE="$config_file"
+
 # The copy of the tracked tree every npm and pnpm command runs in. Paths
 # are NUL-terminated, so git quotes none.
 if ! TREE="$(mktemp -d "${TMPDIR:-/tmp}/lockfile-regen.XXXXXX")" ||
@@ -256,11 +287,13 @@ fi
 
 # The root's pnpm, from the TOOLCHAIN_VERSIONS script run against this
 # working tree: ROOT_PNPM is its `pnpm`, empty where the root pins none,
-# and ROOT_PNPM_FAILURE, when set, the error that leaves every pnpm
+# ROOT_PNPM_SHA512 its `pnpm_sha512`, empty where that pin carries no
+# hash, and ROOT_PNPM_FAILURE, when set, the error that leaves every pnpm
 # lockfile for a human. Read once, before any pnpm runs, so no pnpmfile
 # hook of this tree's has run when the script reads it. The script needs
 # dasel, so where none is on PATH, INSTALL_DASEL installs it first.
 ROOT_PNPM=""
+ROOT_PNPM_SHA512=""
 ROOT_PNPM_FAILURE=""
 if [ "${#PNPM_LOCKFILES[@]}" -gt 0 ]; then
   if ! command -v dasel >/dev/null 2>&1; then
@@ -274,6 +307,7 @@ if [ "${#PNPM_LOCKFILES[@]}" -gt 0 ]; then
       while IFS= read -r line; do
         case "$line" in
           pnpm=*) ROOT_PNPM="${line#pnpm=}" ;;
+          pnpm_sha512=*) ROOT_PNPM_SHA512="${line#pnpm_sha512=}" ;;
           pnpm_rejected=true)
             ROOT_PNPM_FAILURE="toolchain-versions.sh rejected the pnpm pin in the root package.json; its warning names the field"
             ;;
@@ -447,6 +481,7 @@ select_pnpm() {
     esac
   elif [ -n "$ROOT_PNPM" ]; then
     pinned="$ROOT_PNPM"
+    sha512="$ROOT_PNPM_SHA512"
     source="the root package.json"
   fi
   installed="$( cd / && pnpm --version )" || installed=""

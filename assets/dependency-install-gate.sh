@@ -45,6 +45,10 @@
 #   pin, or fails where there is none, and for a root package.json opening
 #   with a byte order mark it fails. Empty or unset where the root pins
 #   none.
+#
+#   ROOT_PNPM_SHA512 -- the hex of the root pin's `+sha512.<hex>`, as
+#   toolchain-versions.sh reports it in `pnpm_sha512`; empty or unset
+#   where that pin carries none.
 #   The pnpm mode never reads the root package.json's `packageManager`
 #   itself.
 #
@@ -71,9 +75,10 @@
 #     be run, is installed with the pinned version, which this script
 #     installs for it with npm; where that install fails, the manifest
 #     fails its check, naming the pinned version, and runs no install. A
-#     nested pin carrying `+sha512.<hex>` is installed only from a tarball
-#     `npm pack` fetched whose SHA-512 is that hex; on a mismatch nothing
-#     is installed and the manifest fails its check, naming the pinned
+#     pin carrying a sha512 hash -- a nested `+sha512.<hex>`, or for the
+#     root ROOT_PNPM_SHA512 -- is installed only from a tarball `npm pack`
+#     fetched whose SHA-512 is that hex; on a mismatch nothing is
+#     installed and the manifest fails its check, naming the pinned
 #     version and the mismatch. A
 #     manifest that pins no pnpm where no pnpm can be run fails its check,
 #     saying to pin pnpm in the root package.json's `packageManager`, and
@@ -373,6 +378,7 @@ select_pnpm() {
     esac
   elif [ -n "${ROOT_PNPM_VERSION:-}" ]; then
     pinned="$ROOT_PNPM_VERSION"
+    sha512="${ROOT_PNPM_SHA512:-}"
     source="the root package.json"
   fi
   installed="$( cd / && pnpm --version )" || installed=""

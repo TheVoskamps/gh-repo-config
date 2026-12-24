@@ -306,8 +306,10 @@ jobs:
       # reads two roots toolchain-versions.sh accepts differently: it skips
       # an array `devEngines.packageManager`, installing the `packageManager`
       # pin or failing where there is none, and fails on a package.json
-      # that opens with a UTF-8 byte order mark. The install step passes the
-      # script's `pnpm` output to the gate script as the root's pnpm. The
+      # that opens with a UTF-8 byte order mark. The pnpm the action
+      # installs is not checked against the pin's hash. The install step
+      # passes the script's `pnpm` and `pnpm_sha512` outputs to the gate
+      # script as the root's pnpm and its hash. The
       # gate script installs, with npm, the pnpm a manifest's nearest
       # `packageManager` below the repo root pins where
       # that differs from this one or no pnpm can be run, and fails a
@@ -361,6 +363,10 @@ jobs:
           # where the root pins none. The gate script takes the root's pin
           # from here and never from a package.json.
           ROOT_PNPM_VERSION: ${{ steps.toolchain.outputs.pnpm }}
+          # The hex of that pin's `+sha512.` hash; empty where it carries
+          # none. The gate script checks the tarball of a root pnpm it
+          # installs with npm against it.
+          ROOT_PNPM_SHA512: ${{ steps.toolchain.outputs.pnpm_sha512 }}
         run: |
           set -euo pipefail
 

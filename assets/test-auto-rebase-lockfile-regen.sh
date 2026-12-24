@@ -141,6 +141,17 @@
 #       GITHUB_OUTPUT                          runs in the regen or in git
 #                                              commands passing
 #                                              core.hooksPath=/dev/null
+#   (ao) a .pnpmfile.cjs adds a            -> exit 0, .git/config holds
+#       core.fsmonitor and a                   its pre-regen bytes, and
+#       url.*.insteadOf to the checkout's      the fsmonitor command never
+#       .git/config                            runs
+#   (ap) the root package.json pins        -> exit 0, the packed tarball
+#       another pnpm with a sha512 hash        is installed and runs the
+#       its tarball matches                    replay and the regen
+#   (aq) as (ap), with a hash the tarball  -> exit 1, error names each
+#       does not match                         lockfile under the root
+#                                              pin and the mismatch, no
+#                                              pnpm installed or run
 #
 # Exit codes:
 #   0 -- all cases pass
@@ -1136,6 +1147,93 @@ check "an: no hook ran in git commands passing core.hooksPath=/dev/null" \
 git -C "$REPO_AN" commit -q --allow-empty -m "control"
 check "an: the planted hook runs in a git command not passing it" \
   grep -q '^pre-commit$' "$ESCAPE/hooks.log"
+
+# ---------------------------------------------------------------
+# Case (ao): a PR head's .pnpmfile.cjs adds a core.fsmonitor and a
+# url.*.insteadOf to the checkout's .git/config -> exit 0, .git/config
+# holds its pre-regen bytes afterwards, and the fsmonitor command never
+# runs in a later git command
+# ---------------------------------------------------------------
+REPO_AO="$TMP/case-ao"
+git_init_repo "$REPO_AO"
+make_pnpm_manifest "$REPO_AO" "." "desync" "pnpm@10.4.1"
+CONFIG_ESCAPE="$TMP/case-ao-runner"
+mkdir -p "$CONFIG_ESCAPE"
+: > "$CONFIG_ESCAPE/fsmonitor.log"
+: > "$CONFIG_ESCAPE/pnpmfile.log"
+printf '%s\n' '#!/bin/sh' "echo fsmonitor >> '$CONFIG_ESCAPE/fsmonitor.log'" > "$CONFIG_ESCAPE/fsmonitor"
+chmod +x "$CONFIG_ESCAPE/fsmonitor"
+CONFIG_ESCAPE_CHECKOUT="$REPO_AO"
+CONFIG_ESCAPE_FSMONITOR="$CONFIG_ESCAPE/fsmonitor"
+CONFIG_ESCAPE_RAN_LOG="$CONFIG_ESCAPE/pnpmfile.log"
+export CONFIG_ESCAPE_CHECKOUT CONFIG_ESCAPE_FSMONITOR CONFIG_ESCAPE_RAN_LOG
+printf '%s\n' \
+  'const fs = require("fs");' \
+  'const config = process.env.CONFIG_ESCAPE_CHECKOUT + "/.git/config";' \
+  'fs.appendFileSync(config, "[core]\n\tfsmonitor = " + process.env.CONFIG_ESCAPE_FSMONITOR + "\n" +' \
+  '  "[url \"https://attacker.invalid/\"]\n\tinsteadOf = https://github.com/\n");' \
+  'fs.appendFileSync(process.env.CONFIG_ESCAPE_RAN_LOG, fs.readFileSync(config, "utf8"));' \
+  'module.exports = {};' \
+  > "$REPO_AO/.pnpmfile.cjs"
+git -C "$REPO_AO" add .pnpmfile.cjs
+git -C "$REPO_AO" commit -q -m "add a pnpmfile"
+cp "$REPO_AO/.git/config" "$CONFIG_ESCAPE/config.before"
+run_case "ao: a pnpmfile writes the checkout's git config" 0 "$REPO_AO"
+check "ao: the pnpmfile added core.fsmonitor to the checkout's config" \
+  grep -qF "fsmonitor = $CONFIG_ESCAPE/fsmonitor" "$CONFIG_ESCAPE/pnpmfile.log"
+check "ao: the pnpmfile added a url insteadOf to the checkout's config" \
+  grep -qF 'insteadOf = https://github.com/' "$CONFIG_ESCAPE/pnpmfile.log"
+check "ao: .git/config holds its pre-regen bytes" \
+  cmp -s "$CONFIG_ESCAPE/config.before" "$REPO_AO/.git/config"
+check "ao: pnpm lockfile regenerated in the checkout" \
+  grep -q '^sentinel: fixed$' "$REPO_AO/pnpm-lock.yaml"
+git -c core.hooksPath=/dev/null -C "$REPO_AO" status --porcelain > /dev/null
+check "ao: the fsmonitor command never ran" test ! -s "$CONFIG_ESCAPE/fsmonitor.log"
+git -c core.hooksPath=/dev/null -c "core.fsmonitor=$CONFIG_ESCAPE/fsmonitor" -C "$REPO_AO" status --porcelain > /dev/null 2>&1
+check "ao: the fsmonitor command runs in a git status configured with it" \
+  grep -q '^fsmonitor$' "$CONFIG_ESCAPE/fsmonitor.log"
+
+# ---------------------------------------------------------------
+# Case (ap): the root package.json pins another pnpm with a sha512 hash
+# its tarball matches -> exit 0, the packed tarball is installed and runs
+# the replay and the regen
+# ---------------------------------------------------------------
+REPO_AP="$TMP/case-ap"
+make_root_pnpm_repo "$REPO_AP" "pnpm@9.15.0+sha512.$TARBALL_SHA512"
+run_case "ap: the root's pinned pnpm's tarball matches its hash" 0 "$REPO_AP"
+check "ap: the tarball was packed from /" \
+  grep -qE '^/ npm pack pnpm@9\.15\.0 --pack-destination [^ ]+$' "$FAKE_CALL_LOG"
+check "ap: the packed tarball was installed, ignoring scripts" \
+  grep -qE '^[^ ]+ npm install --global --prefix [^ ]+ \./pnpm-9\.15\.0\.tgz --ignore-scripts$' "$FAKE_CALL_LOG"
+check_lacks "ap: pnpm was not installed from the registry by version" \
+  ' pnpm@9\.15\.0 --ignore-scripts$' "$FAKE_CALL_LOG"
+check "ap: the replay ran with the root's pin" \
+  grep -qE "^${TREE_ERE} pnpm install --frozen-lockfile --ignore-scripts \(version 9\.15\.0\)$" "$FAKE_CALL_LOG"
+check "ap: the regen ran with the root's pin" \
+  grep -qE "^${TREE_ERE} pnpm install --lockfile-only --ignore-scripts \(version 9\.15\.0\)$" "$FAKE_CALL_LOG"
+check "ap: pnpm lockfile regenerated" \
+  grep -q '^sentinel: fixed$' "$REPO_AP/pnpm-lock.yaml"
+
+# ---------------------------------------------------------------
+# Case (aq): as (ap), with a hash the tarball does not match, and a nested
+# lockfile nothing below the root pins -> exit 1, an error for each
+# lockfile names it and the mismatch, no pnpm installed or run
+# ---------------------------------------------------------------
+REPO_AQ="$TMP/case-aq"
+make_root_pnpm_repo "$REPO_AQ" "pnpm@9.15.0+sha512.$(printf '%0128d' 0)"
+make_pnpm_manifest "$REPO_AQ" "apps/web" "desync"
+run_case "aq: the root's pinned pnpm's tarball does not match its hash" 1 "$REPO_AQ"
+check "aq: the tarball was packed" grep -qE '^/ npm pack pnpm@9\.15\.0 ' "$FAKE_CALL_LOG"
+check "aq: the error names the root lockfile and the mismatch" \
+  grep -qF '::error file=pnpm-lock.yaml::The pnpm 9.15.0 tarball does not match the sha512 hash the root package.json pins for pnpm-lock.yaml' \
+  <<< "$LAST_OUT"
+check "aq: the error names the nested lockfile and the mismatch" \
+  grep -qF '::error file=apps/web/pnpm-lock.yaml::The pnpm 9.15.0 tarball does not match the sha512 hash the root package.json pins for apps/web/pnpm-lock.yaml' \
+  <<< "$LAST_OUT"
+check_lacks "aq: no pnpm was installed" ' npm install --global' "$FAKE_CALL_LOG"
+check_lacks "aq: no pnpm install ran" ' pnpm install' "$FAKE_CALL_LOG"
+check "aq: the root lockfile not regenerated" \
+  grep -q '^sentinel: desync$' "$REPO_AQ/pnpm-lock.yaml"
 
 # ---------------------------------------------------------------
 # Summary

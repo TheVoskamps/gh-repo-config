@@ -930,6 +930,10 @@ test("the install gate and the lockfile regen set up the root's pnpm with a SHA-
     stepBlock(gate, "Strict install over every present package manager"),
     /^ {10}ROOT_PNPM_VERSION: \$\{\{ steps\.toolchain\.outputs\.pnpm \}\}$/m,
   );
+  assert.match(
+    stepBlock(gate, "Strict install over every present package manager"),
+    /^ {10}ROOT_PNPM_SHA512: \$\{\{ steps\.toolchain\.outputs\.pnpm_sha512 \}\}$/m,
+  );
   const regenStep = stepBlock(rebase, "Regenerate desynced lockfiles on gate-red PRs");
   assert.doesNotMatch(regenStep, /ROOT_PNPM_VERSION|steps\.toolchain\.outputs\.pnpm \}\}/);
   assert.match(regenStep, /^ {10}TOOLCHAIN: \$\{\{ steps\.regen-script\.outputs\.toolchain \}\}$/m);
@@ -1041,7 +1045,10 @@ test("the install gate installs each pnpm manifest with the pnpm its nearest pac
   // workflow set up ("" for none) and `rootPnpm` as the root's pnpm the
   // workflow passes, and returns its status, stdout and the calls the
   // fakes logged.
-  const gatePnpm = (tree, { installed = "10.4.1", rootPnpm, npmFails = false } = {}) => {
+  const gatePnpm = (
+    tree,
+    { installed = "10.4.1", rootPnpm, rootSha512, npmFails = false } = {},
+  ) => {
     const dir = mkdtempSync(join(tmpdir(), "gh-repo-config-test-"));
     try {
       const repo = join(dir, "repo");
@@ -1067,6 +1074,7 @@ test("the install gate installs each pnpm manifest with the pnpm its nearest pac
           FAKE_CALL_LOG: log,
           FAKE_PNPM_VERSION: installed,
           ROOT_PNPM_VERSION: rootPnpm ?? "",
+          ROOT_PNPM_SHA512: rootSha512 ?? "",
           ...(npmFails ? { FAKE_NPM_INSTALL_FAILS: "1" } : {}),
         },
       });
@@ -1194,6 +1202,30 @@ test("the install gate installs each pnpm manifest with the pnpm its nearest pac
   assert.match(rootOther.calls, installedPinned);
   assert.match(rootOther.calls, ranPinned);
   assert.doesNotMatch(rootOther.calls, /pnpm@8\.0\.0/);
+
+  // The root's pin carries a sha512 hash the packed tarball matches: that
+  // tarball is installed, never `pnpm@<version>` from the registry.
+  const rootHashed = gatePnpm(passedOver, { rootPnpm: "9.15.0", rootSha512: tarballSha512 });
+  assert.equal(rootHashed.status, 0, rootHashed.stdout);
+  assert.match(rootHashed.calls, /^\/ npm pack pnpm@9\.15\.0 --pack-destination \S+$/m);
+  assert.doesNotMatch(rootHashed.calls, / pnpm@9\.15\.0 --ignore-scripts$/m);
+  assert.match(rootHashed.calls, ranPinned);
+
+  // It does not match: every manifest under the root pin fails naming
+  // itself and the mismatch, and no pnpm is installed or run.
+  const rootTampered = gatePnpm(passedOver, { rootPnpm: "9.15.0", rootSha512: "0".repeat(128) });
+  assert.equal(rootTampered.status, 1, rootTampered.stdout);
+  for (const manifest of ["pnpm-lock\\.yaml", "apps\\/web\\/pnpm-lock\\.yaml"]) {
+    assert.match(
+      rootTampered.stdout,
+      new RegExp(
+        `^::error file=${manifest}::The pnpm 9\\.15\\.0 tarball does not match the sha512 hash the root package\\.json pins for ${manifest}\\b`,
+        "m",
+      ),
+    );
+  }
+  assert.doesNotMatch(rootTampered.calls, / npm install/);
+  assert.doesNotMatch(rootTampered.calls, / pnpm install/);
 });
 
 test("the install gate discovers a lockfile by its exact name at any depth, never by a name that only ends in one", () => {
@@ -1789,6 +1821,36 @@ test("the rebase job persists no App token, hands it only to gh and to git's fet
   }
   assert.ok(calls.some((call) => / fetch origin refs\/heads\/head-1:/.test(call)));
   assert.ok(calls.some((call) => / checkout -B auto-regen-1 /.test(call)));
+
+  // Each pass's credential helper, run as git runs a `!` helper, hands
+  // over the token for the github.com host alone, and only on `get`.
+  const helpers = [...rebase.matchAll(/-c 'credential\.helper=!(f\(\) .*?; f)' \\$/gm)].map(
+    (m) => m[1],
+  );
+  assert.equal(helpers.length, passes.length);
+  for (const helper of helpers) {
+    const ask = (operation, input) =>
+      spawnSync("sh", ["-c", `${helper} "$@"`, helper, operation], {
+        input,
+        encoding: "utf8",
+        env: { PATH: process.env.PATH, APP_TOKEN: "token" },
+      });
+    const github = ask("get", "protocol=https\nhost=github.com\n\n");
+    assert.equal(github.status, 0, github.stderr);
+    assert.equal(github.stdout, "username=x-access-token\npassword=token\n");
+    for (const host of [
+      "attacker.invalid",
+      "github.com.attacker.invalid",
+      "gist.github.com",
+      "github.com:443",
+    ]) {
+      const other = ask("get", `protocol=https\nhost=${host}\npath=x=y\n\n`);
+      assert.equal(other.status, 0, other.stderr);
+      assert.equal(other.stdout, "", host);
+    }
+    assert.equal(ask("get", "protocol=https\n\n").stdout, "");
+    assert.equal(ask("store", "protocol=https\nhost=github.com\n\n").stdout, "");
+  }
 });
 
 test("the install gate starts its script without the AWS session or the OIDC request variables", () => {

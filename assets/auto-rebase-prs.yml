@@ -245,7 +245,8 @@ on:
 #   checkout, and the pnpm pnpm/action-setup reads from that checkout's
 #   root package.json, where that script reports one; the regen script
 #   installs a PR's own root pnpm with npm where it differs from the one
-#   set up. Where the default branch tracks no Node lockfile,
+#   set up, checked against the pin's sha512 hash where it carries one.
+#   Where the default branch tracks no Node lockfile,
 #   the job installs no dasel, runs no such read, sets up no Node, no
 #   pnpm and no CodeArtifact step, and the pass runs under the runner
 #   image's own Node. The regen script reads a PR head's root pnpm only
@@ -299,19 +300,28 @@ on:
 #     it in .git/config. Each pass hands it to `gh` and to the git
 #     commands that fetch from or push to origin, one command at a time,
 #     so no other command, the regen process included, has it in its
-#     environment or its git configuration.
+#     environment or its git configuration. The credential helper that
+#     hands it to git answers only for the github.com host.
 #   - The PNPMFILE. Every regen and replay runs with --ignore-scripts, so
 #     no package script runs to read the CodeArtifact token. A PR head's
 #     .pnpmfile.cjs still runs under --ignore-scripts: pnpm loads its
 #     hooks in the regen process, where they can read the CodeArtifact
 #     token. They reach no App token, and cannot reach a later command
-#     through a git hook or through the runner's environment, path or
-#     output files: the regen runs npm and pnpm in a copy of the tree
-#     with no .git, every git command in the regen step and the steps
-#     after it passes `-c core.hooksPath=/dev/null`, so no hook they
-#     write runs, and the regen process runs with GITHUB_ENV, GITHUB_PATH
-#     and GITHUB_OUTPUT pointed at /dev/null, so what they write to those
-#     files reaches no later step.
+#     through a git hook, the checkout's git configuration, or the
+#     runner's environment, path or output variables: the regen runs npm
+#     and pnpm in a copy of the tree with no .git, every git command in
+#     the regen step and the steps after it passes
+#     `-c core.hooksPath=/dev/null`, so no hook they write runs, the regen
+#     script writes the checkout's .git/config back byte for byte after
+#     each PR's regen, so no `core.fsmonitor`, filter driver or
+#     `url.*.insteadOf` they add there applies later, and the regen
+#     process runs with GITHUB_ENV, GITHUB_PATH and GITHUB_OUTPUT pointed
+#     at /dev/null, so what they write through those variables reaches no
+#     later step.
+#   - RESIDUAL RISK. Two paths stay open to a PR head's pnpmfile: it can
+#     write the runner's file-command files by their real path under
+#     $RUNNER_TEMP, bypassing the /dev/null variables, and it can leave a
+#     background process running into later steps.
 #
 # Auth: this workflow MUST run as the GitHub App "__APP_NAME__", not as
 # the default GITHUB_TOKEN. A push made with GITHUB_TOKEN does NOT
@@ -565,10 +575,11 @@ jobs:
       # reads two roots toolchain-versions.sh accepts differently: it skips
       # an array `devEngines.packageManager`, installing the `packageManager`
       # pin or failing where there is none, and fails on a package.json
-      # that opens with a UTF-8 byte order mark. The regen script takes each
-      # PR's root pnpm from the default branch's copy of
-      # toolchain-versions.sh, run against that PR's head, and installs,
-      # with npm, the pnpm a lockfile's nearest
+      # that opens with a UTF-8 byte order mark. The pnpm the action
+      # installs is not checked against the pin's hash. The regen script
+      # takes each PR's root pnpm and its hash from the default branch's
+      # copy of toolchain-versions.sh, run against that PR's head, and
+      # installs, with npm, the pnpm a lockfile's nearest
       # `packageManager` below the repo root, or failing that the PR's
       # root, pins where that differs from this one or no pnpm can be run.
       # It leaves for a human a lockfile that nothing pins where no pnpm
@@ -611,12 +622,14 @@ jobs:
 
           # The App token reaches only `gh` and, through remote_git, the
           # git commands that reach origin, each in that command's own
-          # environment; no other command here has it.
+          # environment; no other command here has it. Its credential
+          # helper answers only for the github.com host, so a git config
+          # that redirects origin elsewhere is never handed the token.
           export -n GH_TOKEN
           gh() { GH_TOKEN="$GH_TOKEN" command gh "$@"; }
           remote_git() {
             APP_TOKEN="$GH_TOKEN" command git -c credential.helper= \
-              -c 'credential.helper=!f() { if [ "$1" = get ]; then printf "username=x-access-token\npassword=%s\n" "$APP_TOKEN"; fi; }; f' \
+              -c 'credential.helper=!f() { [ "$1" = get ] || return 0; host=; while IFS== read -r key value; do [ "$key" != host ] || host="$value"; done; [ "$host" = github.com ] || return 0; printf "username=x-access-token\npassword=%s\n" "$APP_TOKEN"; }; f' \
               "$@"
           }
 
@@ -874,12 +887,14 @@ jobs:
           git() { command git -c core.hooksPath=/dev/null "$@"; }
           # The App token reaches only `gh` and, through remote_git, the
           # git commands that reach origin, each in that command's own
-          # environment; no other command here has it.
+          # environment; no other command here has it. Its credential
+          # helper answers only for the github.com host, so a git config
+          # that redirects origin elsewhere is never handed the token.
           export -n GH_TOKEN
           gh() { GH_TOKEN="$GH_TOKEN" command gh "$@"; }
           remote_git() {
             APP_TOKEN="$GH_TOKEN" git -c credential.helper= \
-              -c 'credential.helper=!f() { if [ "$1" = get ]; then printf "username=x-access-token\npassword=%s\n" "$APP_TOKEN"; fi; }; f' \
+              -c 'credential.helper=!f() { [ "$1" = get ] || return 0; host=; while IFS== read -r key value; do [ "$key" != host ] || host="$value"; done; [ "$host" = github.com ] || return 0; printf "username=x-access-token\npassword=%s\n" "$APP_TOKEN"; }; f' \
               "$@"
           }
 
@@ -1276,12 +1291,14 @@ jobs:
           git() { command git -c core.hooksPath=/dev/null "$@"; }
           # The App token reaches only `gh` and, through remote_git, the
           # git commands that reach origin, each in that command's own
-          # environment; no other command here has it.
+          # environment; no other command here has it. Its credential
+          # helper answers only for the github.com host, so a git config
+          # that redirects origin elsewhere is never handed the token.
           export -n GH_TOKEN
           gh() { GH_TOKEN="$GH_TOKEN" command gh "$@"; }
           remote_git() {
             APP_TOKEN="$GH_TOKEN" git -c credential.helper= \
-              -c 'credential.helper=!f() { if [ "$1" = get ]; then printf "username=x-access-token\npassword=%s\n" "$APP_TOKEN"; fi; }; f' \
+              -c 'credential.helper=!f() { [ "$1" = get ] || return 0; host=; while IFS== read -r key value; do [ "$key" != host ] || host="$value"; done; [ "$host" = github.com ] || return 0; printf "username=x-access-token\npassword=%s\n" "$APP_TOKEN"; }; f' \
               "$@"
           }
 
