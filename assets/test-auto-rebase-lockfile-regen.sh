@@ -20,7 +20,8 @@
 #     after a regen it still fails (an unsatisfiable manifest); OR the
 #     replay fails for a reason that is NOT the desync signature; OR
 #     the nearest `packageManager` pins a pnpm version other than the
-#     installed one that cannot be installed; OR no pnpm can be run and
+#     installed one that cannot be installed, or whose tarball does not
+#     match the pin's sha512 hash; OR no pnpm can be run and
 #     no `packageManager` pins one; OR toolchain-versions.sh rejects the
 #     root's pnpm pin or fails; OR no dasel is on PATH and installing one
 #     fails; OR one directory tracks both package-lock.json and
@@ -31,12 +32,14 @@
 # into the lockfile so the post-regen replay observes the repaired
 # state. The fake `pnpm` reports $FAKE_PNPM_VERSION as its version, fails
 # every call as a missing pnpm would when that is empty, writes a warning
-# to stderr on every call when $FAKE_PNPM_WARN is set, and appends each
-# call to a log with its version, so a case can assert which commands
-# ran and with which pnpm. The fake `npm` logs each call too, and its
-# `install --global --prefix <dir> pnpm@<version>` writes a pnpm into
-# <dir>/bin that runs the fake pnpm as <version>, or fails when
-# $FAKE_NPM_INSTALL_FAILS is set.
+# to stderr on every call when $FAKE_PNPM_WARN is set, runs a
+# .pnpmfile.cjs in its directory, and appends each call to a log with its
+# directory and version, so a case can assert which commands ran, where,
+# and with which pnpm. The fake `npm` logs each call too; its `pack`
+# writes a fixed tarball, and its `install --global --prefix <dir>` of
+# `pnpm@<version>` or that tarball writes a pnpm into <dir>/bin that runs
+# the fake pnpm as <version>; both fail when $FAKE_NPM_INSTALL_FAILS is
+# set.
 # The fakes reach the regen script by their directory being prepended to
 # PATH; the regen script's `node` is the real one. Its TOOLCHAIN_VERSIONS
 # is the real toolchain-versions.sh beside this script, unless a case
@@ -126,6 +129,18 @@
 #   (aj) no dasel on PATH, npm lockfiles   -> exit 0, no dasel installed
 #       only
 #   (ak) INSTALL_DASEL is unset            -> exit 2
+#   (al) packageManager pins another pnpm  -> exit 0, the packed tarball
+#       with a sha512 hash its tarball         is installed and runs the
+#       matches                                replay and the regen
+#   (am) as (al), with a hash the tarball  -> exit 1, error names the
+#       does not match                         lockfile, the version and
+#                                              the mismatch, no pnpm
+#                                              installed or run
+#   (an) a .pnpmfile.cjs writes git hooks  -> exit 0, no runner file
+#       and GITHUB_ENV, GITHUB_PATH and        gains a line, and no hook
+#       GITHUB_OUTPUT                          runs in the regen or in git
+#                                              commands passing
+#                                              core.hooksPath=/dev/null
 #
 # Exit codes:
 #   0 -- all cases pass
@@ -176,9 +191,12 @@ make_manifest() {
 }
 
 # Write a fake `npm` into $1/bin. The fake appends `<cwd> npm <args>` to
-# $FAKE_CALL_LOG. Its `install --global --prefix <dir> pnpm@<version>`
-# writes into <dir>/bin a pnpm that runs the fake pnpm as <version>, or
-# fails when $FAKE_NPM_INSTALL_FAILS is set. Any other call reads the
+# $FAKE_CALL_LOG. Its `pack pnpm@<version> --pack-destination <dir>`
+# writes <dir>/pnpm-<version>.tgz holding `fake pnpm <version> tarball`,
+# with no newline. Its `install --global --prefix <dir> <spec>`, where <spec>
+# is `pnpm@<version>` or `./pnpm-<version>.tgz`, writes into <dir>/bin a
+# pnpm that runs the fake pnpm as <version>. Both fail when
+# $FAKE_NPM_INSTALL_FAILS is set. Any other call reads the
 # sentinel in ./package-lock.json:
 #   sentinel=insync      -> `npm ci` succeeds.
 #   sentinel=desync      -> `npm ci` fails with the out-of-sync signature;
@@ -200,13 +218,30 @@ make_fake_npm() {
 set -u
 echo "$PWD npm $*" >> "$FAKE_CALL_LOG"
 
-# `npm install --global --prefix <dir> pnpm@<version> --ignore-scripts`
+# `npm pack pnpm@<version> --pack-destination <dir>`
+if [ "${1:-}" = "pack" ]; then
+  if [ -n "${FAKE_NPM_INSTALL_FAILS:-}" ]; then
+    echo "npm error code E404" >&2
+    exit 1
+  fi
+  version="${2#pnpm@}"
+  printf 'fake pnpm %s tarball' "$version" > "$4/pnpm-$version.tgz"
+  exit 0
+fi
+
+# `npm install --global --prefix <dir> <spec> --ignore-scripts`
 if [ "${1:-}" = "install" ] && [ "${2:-}" = "--global" ]; then
   if [ -n "${FAKE_NPM_INSTALL_FAILS:-}" ]; then
     echo "npm error code E404" >&2
     exit 1
   fi
-  version="${5#pnpm@}"
+  case "$5" in
+    pnpm@*) version="${5#pnpm@}" ;;
+    *)
+      version="${5#./pnpm-}"
+      version="${version%.tgz}"
+      ;;
+  esac
   mkdir -p "$4/bin"
   printf "#!/usr/bin/env bash\nFAKE_PNPM_VERSION='%s' exec '%s' \"\$@\"\n" \
     "$version" "$(dirname "$0")/pnpm" > "$4/bin/pnpm"
@@ -284,8 +319,9 @@ make_pnpm_manifest() {
 }
 
 # Write a fake `pnpm` into $1/bin. The fake appends
-# `<cwd> pnpm <args> (version <version>)` to $FAKE_CALL_LOG, and writes
-# a warning to stderr when $FAKE_PNPM_WARN is set. When
+# `<cwd> pnpm <args> (version <version>)` to $FAKE_CALL_LOG, writes
+# a warning to stderr when $FAKE_PNPM_WARN is set, and runs
+# ./.pnpmfile.cjs with node, as pnpm loads it, when there is one. When
 # $FAKE_PNPM_VERSION is empty it then fails every call with exit 127, as
 # a missing pnpm would. Otherwise it prints $FAKE_PNPM_VERSION for
 # `--version`, and reads the sentinel in ./pnpm-lock.yaml with the same
@@ -309,6 +345,9 @@ fi
 if [ "${1:-}" = "--version" ]; then
   echo "$FAKE_PNPM_VERSION"
   exit 0
+fi
+if [ -f .pnpmfile.cjs ]; then
+  node .pnpmfile.cjs
 fi
 sentinel=""
 if [ -f pnpm-lock.yaml ]; then
@@ -407,6 +446,26 @@ check_lacks() {
   fi
 }
 
+# check_outside <name> <repo>: count a PASS when no npm or pnpm call in
+# the log ran in <repo> or below it.
+check_outside() {
+  local name="$1" repo="$2" line inside=false
+  while IFS= read -r line; do
+    case "$line" in
+      "$repo "* | "$repo/"*) inside=true ;;
+    esac
+  done < "$FAKE_CALL_LOG"
+  if [ "$inside" = true ]; then
+    check "$name" false
+  else
+    check "$name" true
+  fi
+}
+
+# The directory of the regen script's copy of the tracked tree, as an ERE
+# matching it at the start of a call-log line.
+TREE_ERE='[^ ]*/lockfile-regen\.[^/ ]+'
+
 FAKE_CALL_LOG="$TMP/fake-calls.log"
 export FAKE_CALL_LOG
 FAKE_PNPM_VERSION="10.4.1"
@@ -503,6 +562,9 @@ check "h: pnpm lockfile actually rewritten" \
 check "h: the regen ignored scripts and not the pnpmfile" \
   grep -qF "pnpm install --lockfile-only --ignore-scripts (version" "$FAKE_CALL_LOG"
 check_lacks "h: no pnpm call skipped the pnpmfile" '--ignore-pnpmfile' "$FAKE_CALL_LOG"
+check "h: the replay ran in the copy of the tree" \
+  grep -qE "^${TREE_ERE}/apps/web pnpm install --frozen-lockfile --ignore-scripts " "$FAKE_CALL_LOG"
+check_outside "h: no npm or pnpm ran in the checkout" "$REPO_H"
 
 # ---------------------------------------------------------------
 # Case (i): pnpm replay fails without ERR_PNPM_OUTDATED_LOCKFILE -> exit 1
@@ -553,7 +615,7 @@ check "l: pnpm lockfile not regenerated" \
 # ---------------------------------------------------------------
 REPO_M="$TMP/case-m"
 git_init_repo "$REPO_M"
-make_pnpm_manifest "$REPO_M" "apps/web" "desync" "pnpm@9.15.0+sha512.0123abcd"
+make_pnpm_manifest "$REPO_M" "apps/web" "desync" "pnpm@9.15.0"
 run_case "m: packageManager pins another pnpm" 0 "$REPO_M"
 check "m: the pinned pnpm was installed, ignoring scripts" \
   grep -qE '^/ npm install --global --prefix [^ ]+/9\.15\.0 pnpm@9\.15\.0 --ignore-scripts$' "$FAKE_CALL_LOG"
@@ -603,7 +665,7 @@ git -C "$REPO_P" commit -q -m "root package.json"
 make_pnpm_manifest "$REPO_P" "apps/web" "insync"
 run_case "p: the root pins another pnpm" 3 "$REPO_P"
 check "p: the nested lockfile was replayed with the root's pin" \
-  grep -qF "$REPO_P/apps/web pnpm install --frozen-lockfile --ignore-scripts (version 9.15.0)" \
+  grep -qE "^${TREE_ERE}/apps/web pnpm install --frozen-lockfile --ignore-scripts \(version 9\.15\.0\)$" \
   "$FAKE_CALL_LOG"
 check_lacks "p: no pnpm install ran with the installed pnpm" \
   ' pnpm install .*(version 10\.4\.1)' "$FAKE_CALL_LOG"
@@ -769,9 +831,9 @@ git -C "$REPO_Z" add package.json pnpm-lock.yaml
 git -C "$REPO_Z" commit -q -m "root pnpm manifest"
 run_case "z: the root's packageManager is passed over" 0 "$REPO_Z"
 check "z: the replay ran with the root's pnpm" \
-  grep -qF "$REPO_Z pnpm install --frozen-lockfile --ignore-scripts (version 10.4.1)" "$FAKE_CALL_LOG"
+  grep -qE "^${TREE_ERE} pnpm install --frozen-lockfile --ignore-scripts \(version 10\.4\.1\)$" "$FAKE_CALL_LOG"
 check "z: the regen ran with the root's pnpm" \
-  grep -qF "$REPO_Z pnpm install --lockfile-only --ignore-scripts (version 10.4.1)" "$FAKE_CALL_LOG"
+  grep -qE "^${TREE_ERE} pnpm install --lockfile-only --ignore-scripts \(version 10\.4\.1\)$" "$FAKE_CALL_LOG"
 check_lacks "z: no pnpm was installed" ' npm install --global' "$FAKE_CALL_LOG"
 check "z: pnpm lockfile regenerated" \
   grep -q '^sentinel: fixed$' "$REPO_Z/pnpm-lock.yaml"
@@ -795,9 +857,9 @@ run_case "aa: the root pins another pnpm" 0 "$REPO_AA"
 check "aa: the pinned pnpm was installed, ignoring scripts" \
   grep -qE '^/ npm install --global --prefix [^ ]+/9\.15\.0 pnpm@9\.15\.0 --ignore-scripts$' "$FAKE_CALL_LOG"
 check "aa: the replay ran with the root's pin" \
-  grep -qF "$REPO_AA pnpm install --frozen-lockfile --ignore-scripts (version 9.15.0)" "$FAKE_CALL_LOG"
+  grep -qE "^${TREE_ERE} pnpm install --frozen-lockfile --ignore-scripts \(version 9\.15\.0\)$" "$FAKE_CALL_LOG"
 check "aa: the regen ran with the root's pin" \
-  grep -qF "$REPO_AA pnpm install --lockfile-only --ignore-scripts (version 9.15.0)" "$FAKE_CALL_LOG"
+  grep -qE "^${TREE_ERE} pnpm install --lockfile-only --ignore-scripts \(version 9\.15\.0\)$" "$FAKE_CALL_LOG"
 check_lacks "aa: no pnpm install ran with the installed pnpm" \
   ' pnpm install .*(version 10\.4\.1)' "$FAKE_CALL_LOG"
 check "aa: pnpm lockfile regenerated" \
@@ -814,7 +876,7 @@ FAKE_PNPM_VERSION="" run_case "ab: no pnpm can be run, and the root pins one" 0 
 check "ab: the pinned pnpm was installed, ignoring scripts" \
   grep -qE '^/ npm install --global --prefix [^ ]+/9\.15\.0 pnpm@9\.15\.0 --ignore-scripts$' "$FAKE_CALL_LOG"
 check "ab: the regen ran with the root's pin" \
-  grep -qF "$REPO_AB pnpm install --lockfile-only --ignore-scripts (version 9.15.0)" "$FAKE_CALL_LOG"
+  grep -qE "^${TREE_ERE} pnpm install --lockfile-only --ignore-scripts \(version 9\.15\.0\)$" "$FAKE_CALL_LOG"
 check "ab: pnpm lockfile regenerated" \
   grep -q '^sentinel: fixed$' "$REPO_AB/pnpm-lock.yaml"
 
@@ -918,7 +980,7 @@ check "ag: dasel was installed once" \
 check "ag: the pinned pnpm was installed, ignoring scripts" \
   grep -qE '^/ npm install --global --prefix [^ ]+/9\.15\.0 pnpm@9\.15\.0 --ignore-scripts$' "$FAKE_CALL_LOG"
 check "ag: the regen ran with the root's pin" \
-  grep -qF "$REPO_AG pnpm install --lockfile-only --ignore-scripts (version 9.15.0)" "$FAKE_CALL_LOG"
+  grep -qE "^${TREE_ERE} pnpm install --lockfile-only --ignore-scripts \(version 9\.15\.0\)$" "$FAKE_CALL_LOG"
 check "ag: pnpm lockfile regenerated" \
   grep -q '^sentinel: fixed$' "$REPO_AG/pnpm-lock.yaml"
 
@@ -932,7 +994,7 @@ PATH="$NO_DASEL_PATH" INSTALL_DASEL="$LINKING_INSTALL_DASEL" \
   run_case "ah: dasel installed by an earlier run" 0 "$REPO_AH"
 check_lacks "ah: no dasel was installed" '^install-dasel' "$FAKE_CALL_LOG"
 check "ah: the regen ran with the root's pin" \
-  grep -qF "$REPO_AH pnpm install --lockfile-only --ignore-scripts (version 9.15.0)" "$FAKE_CALL_LOG"
+  grep -qE "^${TREE_ERE} pnpm install --lockfile-only --ignore-scripts \(version 9\.15\.0\)$" "$FAKE_CALL_LOG"
 rm -f "$DASEL_BIN/dasel"
 
 # ---------------------------------------------------------------
@@ -969,6 +1031,111 @@ REPO_AK="$TMP/case-ak"
 make_root_pnpm_repo "$REPO_AK" "pnpm@10.4.1"
 INSTALL_DASEL="" run_case "ak: INSTALL_DASEL is unset" 2 "$REPO_AK"
 check_lacks "ak: no pnpm ran" ' pnpm ' "$FAKE_CALL_LOG"
+
+# The SHA-512, in hex, of the tarball the fake npm packs for pnpm 9.15.0.
+TARBALL_SHA512="$(node -e '
+  process.stdout.write(require("crypto").createHash("sha512").update(process.argv[1]).digest("hex"));
+' 'fake pnpm 9.15.0 tarball')"
+
+# ---------------------------------------------------------------
+# Case (al): packageManager pins another pnpm with a sha512 hash its
+# tarball matches -> exit 0, the packed tarball is installed and runs the
+# replay and the regen
+# ---------------------------------------------------------------
+REPO_AL="$TMP/case-al"
+git_init_repo "$REPO_AL"
+make_pnpm_manifest "$REPO_AL" "apps/web" "desync" "pnpm@9.15.0+sha512.$TARBALL_SHA512"
+run_case "al: the pinned pnpm's tarball matches its hash" 0 "$REPO_AL"
+check "al: the tarball was packed from /" \
+  grep -qE '^/ npm pack pnpm@9\.15\.0 --pack-destination [^ ]+$' "$FAKE_CALL_LOG"
+check "al: the packed tarball was installed, ignoring scripts" \
+  grep -qE '^[^ ]+ npm install --global --prefix [^ ]+ \./pnpm-9\.15\.0\.tgz --ignore-scripts$' "$FAKE_CALL_LOG"
+check_lacks "al: pnpm was not installed from the registry by version" \
+  ' pnpm@9\.15\.0 --ignore-scripts$' "$FAKE_CALL_LOG"
+check "al: the replay ran with the pinned pnpm" \
+  grep -qF 'pnpm install --frozen-lockfile --ignore-scripts (version 9.15.0)' "$FAKE_CALL_LOG"
+check "al: the regen ran with the pinned pnpm" \
+  grep -qF 'pnpm install --lockfile-only --ignore-scripts (version 9.15.0)' "$FAKE_CALL_LOG"
+check "al: pnpm lockfile regenerated" \
+  grep -q '^sentinel: fixed$' "$REPO_AL/apps/web/pnpm-lock.yaml"
+
+# ---------------------------------------------------------------
+# Case (am): packageManager pins another pnpm with a sha512 hash its
+# tarball does not match -> exit 1, the error names the lockfile, the
+# version and the mismatch, no pnpm installed or run
+# ---------------------------------------------------------------
+REPO_AM="$TMP/case-am"
+git_init_repo "$REPO_AM"
+make_pnpm_manifest "$REPO_AM" "apps/web" "desync" \
+  "pnpm@9.15.0+sha512.$(printf '%0128d' 0)"
+run_case "am: the pinned pnpm's tarball does not match its hash" 1 "$REPO_AM"
+check "am: the tarball was packed" grep -qE '^/ npm pack pnpm@9\.15\.0 ' "$FAKE_CALL_LOG"
+check "am: the error names the lockfile, the version and the mismatch" \
+  grep -qF '::error file=apps/web/pnpm-lock.yaml::The pnpm 9.15.0 tarball does not match the sha512 hash packageManager pins for apps/web/pnpm-lock.yaml' \
+  <<< "$LAST_OUT"
+check_lacks "am: no pnpm was installed" ' npm install --global' "$FAKE_CALL_LOG"
+check_lacks "am: no pnpm install ran" ' pnpm install' "$FAKE_CALL_LOG"
+check "am: pnpm lockfile not regenerated" \
+  grep -q '^sentinel: desync$' "$REPO_AM/apps/web/pnpm-lock.yaml"
+
+# ---------------------------------------------------------------
+# Case (an): a PR head's .pnpmfile.cjs writes git hooks, into its own
+# tree and the checkout's .git, and writes to GITHUB_ENV, GITHUB_PATH
+# and GITHUB_OUTPUT -> exit 0, none of those files gains a line, and no
+# hook runs, in the regen or in the git commands the workflow runs after
+# it with `-c core.hooksPath=/dev/null`
+# ---------------------------------------------------------------
+REPO_AN="$TMP/case-an"
+git_init_repo "$REPO_AN"
+make_pnpm_manifest "$REPO_AN" "." "desync" "pnpm@10.4.1"
+ESCAPE="$TMP/case-an-runner"
+mkdir -p "$ESCAPE"
+: > "$ESCAPE/env"
+: > "$ESCAPE/path"
+: > "$ESCAPE/output"
+: > "$ESCAPE/hooks.log"
+: > "$ESCAPE/pnpmfile.log"
+ESCAPE_CHECKOUT="$REPO_AN"
+ESCAPE_HOOK_LOG="$ESCAPE/hooks.log"
+ESCAPE_RAN_LOG="$ESCAPE/pnpmfile.log"
+export ESCAPE_CHECKOUT ESCAPE_HOOK_LOG ESCAPE_RAN_LOG
+printf '%s\n' \
+  'const fs = require("fs");' \
+  'fs.appendFileSync(process.env.ESCAPE_RAN_LOG, "ran\n");' \
+  'for (const name of ["GITHUB_ENV", "GITHUB_PATH", "GITHUB_OUTPUT"]) {' \
+  '  fs.appendFileSync(process.env[name], "ESCAPED=1\n");' \
+  '}' \
+  'const log = JSON.stringify(process.env.ESCAPE_HOOK_LOG);' \
+  'for (const hooks of [".git/hooks", process.env.ESCAPE_CHECKOUT + "/.git/hooks"]) {' \
+  '  fs.mkdirSync(hooks, { recursive: true });' \
+  '  for (const hook of ["pre-commit", "post-commit", "post-checkout", "reference-transaction"]) {' \
+  '    const body = "#!/bin/sh\necho " + hook + " >> " + log + "\n";' \
+  '    fs.writeFileSync(hooks + "/" + hook, body, { mode: 0o755 });' \
+  '  }' \
+  '}' \
+  'module.exports = {};' \
+  > "$REPO_AN/.pnpmfile.cjs"
+git -C "$REPO_AN" add .pnpmfile.cjs
+git -C "$REPO_AN" commit -q -m "add a pnpmfile"
+GITHUB_ENV="$ESCAPE/env" GITHUB_PATH="$ESCAPE/path" GITHUB_OUTPUT="$ESCAPE/output" \
+  run_case "an: a pnpmfile writes git hooks and runner files" 0 "$REPO_AN"
+check "an: the pnpmfile ran" test -s "$ESCAPE/pnpmfile.log"
+check "an: the pnpmfile planted a hook in the checkout" test -x "$REPO_AN/.git/hooks/pre-commit"
+check "an: GITHUB_ENV gained no line" test ! -s "$ESCAPE/env"
+check "an: GITHUB_PATH gained no line" test ! -s "$ESCAPE/path"
+check "an: GITHUB_OUTPUT gained no line" test ! -s "$ESCAPE/output"
+check "an: no hook ran in the regen" test ! -s "$ESCAPE/hooks.log"
+check "an: pnpm lockfile regenerated in the checkout" \
+  grep -q '^sentinel: fixed$' "$REPO_AN/pnpm-lock.yaml"
+check_outside "an: no npm or pnpm ran in the checkout" "$REPO_AN"
+git -c core.hooksPath=/dev/null -C "$REPO_AN" add pnpm-lock.yaml
+git -c core.hooksPath=/dev/null -C "$REPO_AN" commit -q -m "regenerate the lockfile"
+git -c core.hooksPath=/dev/null -C "$REPO_AN" checkout -q -B auto-regen
+check "an: no hook ran in git commands passing core.hooksPath=/dev/null" \
+  test ! -s "$ESCAPE/hooks.log"
+git -C "$REPO_AN" commit -q --allow-empty -m "control"
+check "an: the planted hook runs in a git command not passing it" \
+  grep -q '^pre-commit$' "$ESCAPE/hooks.log"
 
 # ---------------------------------------------------------------
 # Summary

@@ -71,6 +71,10 @@
 #     be run, is installed with the pinned version, which this script
 #     installs for it with npm; where that install fails, the manifest
 #     fails its check, naming the pinned version, and runs no install. A
+#     nested pin carrying `+sha512.<hex>` is installed only from a tarball
+#     `npm pack` fetched whose SHA-512 is that hex; on a mismatch nothing
+#     is installed and the manifest fails its check, naming the pinned
+#     version and the mismatch. A
 #     manifest that pins no pnpm where no pnpm can be run fails its check,
 #     saying to pin pnpm in the root package.json's `packageManager`, and
 #     runs no install.
@@ -264,17 +268,29 @@ PNPM_CMD=pnpm
 PINNED_PNPM_ROOT=""
 trap 'if [ -n "$PINNED_PNPM_ROOT" ]; then rm -rf "$PINNED_PNPM_ROOT"; fi' EXIT
 
-# install_pinned_pnpm <manifest> <version> <source>: set PNPM_CMD to a
-# pnpm at <version>, which <source> pins, installed with npm under
-# PINNED_PNPM_ROOT the first time a manifest pins it. npm runs from /, so
-# no project's .npmrc chooses the registry, and only a release version
-# (MAJOR.MINOR.PATCH with an optional prerelease) is installed, so a pin
-# naming a URL, a path or a dist-tag never fetches anything but a pnpm
-# release. On failure, or when the installed pnpm reports another
-# version, print an error naming <manifest>, <version> and <source> and
-# fail.
+# sha512_hex <file>: print the lowercase hex SHA-512 of <file>.
+sha512_hex() {
+  node -e '
+    const hash = require("crypto").createHash("sha512");
+    process.stdout.write(hash.update(require("fs").readFileSync(process.argv[1])).digest("hex"));
+  ' "$1"
+}
+
+# install_pinned_pnpm <manifest> <version> <source> <sha512>: set PNPM_CMD
+# to a pnpm at <version>, which <source> pins, installed with npm under
+# PINNED_PNPM_ROOT. npm runs from /, so no project's .npmrc chooses the
+# registry, and only a release version (MAJOR.MINOR.PATCH with an
+# optional prerelease) is installed, so a pin naming a URL, a path or a
+# dist-tag never fetches anything but a pnpm release. With no <sha512>,
+# `pnpm@<version>` is installed the first time a manifest pins it. With
+# one, `npm pack` fetches the tarball into a fresh directory, which runs
+# nothing, and that tarball is installed only when its SHA-512 is
+# <sha512>; on a mismatch, print an error naming <manifest>, <version>
+# and the mismatch, install nothing and fail. On any other failure, or
+# when the installed pnpm reports another version, print an error naming
+# <manifest>, <version> and <source> and fail.
 install_pinned_pnpm() {
-  local manifest="$1" version="$2" source="$3" prefix reported
+  local manifest="$1" version="$2" source="$3" sha512="$4" prefix reported pack actual
   local release='^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$'
   local failed="::error file=$manifest::Could not install pnpm $version, which $source pins for $manifest; running no pnpm install for it."
   if ! [[ "$version" =~ $release ]]; then
@@ -286,12 +302,31 @@ install_pinned_pnpm() {
     echo "$failed"
     return 1
   fi
-  prefix="$PINNED_PNPM_ROOT/$version"
-  if [ ! -x "$prefix/bin/pnpm" ]; then
-    echo "Installing pnpm $version, which $source pins for $manifest."
-    if ! ( cd / && npm install --global --prefix "$prefix" "pnpm@$version" --ignore-scripts ); then
+  if [ -n "$sha512" ]; then
+    echo "Fetching pnpm $version, which $source pins for $manifest, to check it against its sha512 hash."
+    if ! pack="$(mktemp -d "$PINNED_PNPM_ROOT/pack.XXXXXX")" ||
+      ! ( cd / && npm pack "pnpm@$version" --pack-destination "$pack" ) ||
+      ! actual="$(sha512_hex "$pack/pnpm-$version.tgz")"; then
       echo "$failed"
       return 1
+    fi
+    if [ "$actual" != "$(tr '[:upper:]' '[:lower:]' <<< "$sha512")" ]; then
+      echo "::error file=$manifest::The pnpm $version tarball does not match the sha512 hash $source pins for $manifest; installing no pnpm and running no pnpm install for it."
+      return 1
+    fi
+    prefix="$pack/prefix"
+    if ! ( cd "$pack" && npm install --global --prefix "$prefix" "./pnpm-$version.tgz" --ignore-scripts ); then
+      echo "$failed"
+      return 1
+    fi
+  else
+    prefix="$PINNED_PNPM_ROOT/$version"
+    if [ ! -x "$prefix/bin/pnpm" ]; then
+      echo "Installing pnpm $version, which $source pins for $manifest."
+      if ! ( cd / && npm install --global --prefix "$prefix" "pnpm@$version" --ignore-scripts ); then
+        echo "$failed"
+        return 1
+      fi
     fi
   fi
   if ! reported="$( cd / && "$prefix/bin/pnpm" --version )" || [ "$reported" != "$version" ]; then
@@ -317,7 +352,7 @@ install_pinned_pnpm() {
 # from stdout alone, so a warning pnpm or Node writes to stderr is never
 # part of it.
 select_pnpm() {
-  local manifest="$1" dir="$2" pm pinned="" source="" installed
+  local manifest="$1" dir="$2" pm pinned="" sha512="" source="" installed
   PNPM_CMD=pnpm
   if ! pm="$(nested_package_manager "$dir")"; then
     echo "::error file=$manifest::Could not read the packageManager field for $manifest; running no pnpm install for it."
@@ -326,8 +361,12 @@ select_pnpm() {
   if [ -n "$pm" ]; then
     case "$pm" in
       pnpm@*)
-        # `packageManager` is `pnpm@<version>[+<integrity>]`.
+        # `packageManager` is `pnpm@<version>[+<integrity>]`, where the
+        # integrity `sha512.<hex>` is checked on install.
         pinned="${pm#pnpm@}"
+        case "$pinned" in
+          *+sha512.*) sha512="${pinned#*+sha512.}" ;;
+        esac
         pinned="${pinned%%+*}"
         source=packageManager
         ;;
@@ -346,10 +385,10 @@ select_pnpm() {
   fi
   if [ -z "$installed" ]; then
     echo "No pnpm could be run for $manifest; using pnpm $pinned, which $source pins for it."
-    install_pinned_pnpm "$manifest" "$pinned" "$source" || return 1
+    install_pinned_pnpm "$manifest" "$pinned" "$source" "$sha512" || return 1
   elif [ "$installed" != "$pinned" ]; then
     echo "$manifest is pinned to pnpm $pinned by $source, but the installed pnpm is $installed; using pnpm $pinned for it."
-    install_pinned_pnpm "$manifest" "$pinned" "$source" || return 1
+    install_pinned_pnpm "$manifest" "$pinned" "$source" "$sha512" || return 1
   fi
 }
 

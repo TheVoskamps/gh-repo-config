@@ -295,13 +295,23 @@ on:
 #     variable, so the npm and pnpm it runs over a PR head's manifests
 #     resolve from CodeArtifact while their environment holds no other
 #     credential.
-#   - The CHECKOUT CREDENTIAL. The App token actions/checkout persists in
-#     .git/config stays readable to the regen process. Every regen and
-#     replay runs with --ignore-scripts, so no package script runs to
-#     read it or the CodeArtifact token. A PR head's .pnpmfile.cjs still
-#     runs under --ignore-scripts: pnpm loads its hooks in the regen
-#     process, where they can read the persisted App token and the
-#     CodeArtifact token.
+#   - The APP TOKEN. actions/checkout clones with it and does not persist
+#     it in .git/config. Each pass hands it to `gh` and to the git
+#     commands that fetch from or push to origin, one command at a time,
+#     so no other command, the regen process included, has it in its
+#     environment or its git configuration.
+#   - The PNPMFILE. Every regen and replay runs with --ignore-scripts, so
+#     no package script runs to read the CodeArtifact token. A PR head's
+#     .pnpmfile.cjs still runs under --ignore-scripts: pnpm loads its
+#     hooks in the regen process, where they can read the CodeArtifact
+#     token. They reach no App token, and cannot reach a later command
+#     through a git hook or through the runner's environment, path or
+#     output files: the regen runs npm and pnpm in a copy of the tree
+#     with no .git, every git command in the regen step and the steps
+#     after it passes `-c core.hooksPath=/dev/null`, so no hook they
+#     write runs, and the regen process runs with GITHUB_ENV, GITHUB_PATH
+#     and GITHUB_OUTPUT pointed at /dev/null, so what they write to those
+#     files reaches no later step.
 #
 # Auth: this workflow MUST run as the GitHub App "__APP_NAME__", not as
 # the default GITHUB_TOKEN. A push made with GITHUB_TOKEN does NOT
@@ -335,7 +345,8 @@ on:
 # not the default GITHUB_TOKEN. The block below therefore only governs
 # any implicit GITHUB_TOKEN usage (e.g. inside actions/checkout when no
 # explicit token is passed). actions/checkout here is given the minted
-# App token explicitly, so no contents: write is needed; keep the block
+# App token explicitly, and every later fetch and push is handed it
+# too, so no contents: write is needed; keep the block
 # minimal and let the App's installation permissions govern the work.
 # The `rebase` job's own block grants `id-token: write` alone, for
 # CodeArtifact (see the header).
@@ -425,11 +436,15 @@ jobs:
               ;;
           esac
 
+      # The App token clones the repo and is not persisted to .git/config:
+      # each pass hands it to the git commands that reach origin, one
+      # command at a time.
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           token: ${{ steps.app-token.outputs.token }}
+          persist-credentials: false
 
       - name: Configure git identity
         run: |
@@ -594,8 +609,19 @@ jobs:
         run: |
           set -euo pipefail
 
+          # The App token reaches only `gh` and, through remote_git, the
+          # git commands that reach origin, each in that command's own
+          # environment; no other command here has it.
+          export -n GH_TOKEN
+          gh() { GH_TOKEN="$GH_TOKEN" command gh "$@"; }
+          remote_git() {
+            APP_TOKEN="$GH_TOKEN" command git -c credential.helper= \
+              -c 'credential.helper=!f() { if [ "$1" = get ]; then printf "username=x-access-token\npassword=%s\n" "$APP_TOKEN"; fi; }; f' \
+              "$@"
+          }
+
           # Always rebase against the latest origin/$BASE_BRANCH.
-          git fetch origin "$BASE_BRANCH"
+          remote_git fetch origin "$BASE_BRANCH"
 
           OWNER="${REPO%/*}"
           NAME="${REPO#*/}"
@@ -756,7 +782,7 @@ jobs:
             # `git fetch origin "$HEAD_REF"`: if a tag in the repo happens
             # to share the branch name, the bare form silently fetches the
             # tag instead of the branch.
-            git fetch origin "refs/heads/$HEAD_REF:refs/remotes/origin/$HEAD_REF"
+            remote_git fetch origin "refs/heads/$HEAD_REF:refs/remotes/origin/$HEAD_REF"
             EXPECTED_SHA=$(git rev-parse "origin/$HEAD_REF")
 
             # mergeStateStatus=BLOCKED is overloaded: it can mean behind,
@@ -779,7 +805,7 @@ jobs:
               # --force-with-lease=<ref>:<expected> rejects the push if a
               # concurrent author push has moved origin/$HEAD_REF since we
               # read it, instead of clobbering their work.
-              if git push --force-with-lease="$HEAD_REF:$EXPECTED_SHA" origin "HEAD:refs/heads/$HEAD_REF"; then
+              if remote_git push --force-with-lease="$HEAD_REF:$EXPECTED_SHA" origin "HEAD:refs/heads/$HEAD_REF"; then
                 echo "PR #$PR_NUMBER: rebased and force-pushed"
               else
                 echo "PR #$PR_NUMBER: push rejected (lease lost or auth); skipping"
@@ -842,6 +868,21 @@ jobs:
           OWNER="${REPO%/*}"
           NAME="${REPO#*/}"
 
+          # A PR head's pnpmfile runs in the regen and can write a hook into
+          # .git/hooks, so every git command here and in the steps after
+          # this one ignores hooks.
+          git() { command git -c core.hooksPath=/dev/null "$@"; }
+          # The App token reaches only `gh` and, through remote_git, the
+          # git commands that reach origin, each in that command's own
+          # environment; no other command here has it.
+          export -n GH_TOKEN
+          gh() { GH_TOKEN="$GH_TOKEN" command gh "$@"; }
+          remote_git() {
+            APP_TOKEN="$GH_TOKEN" git -c credential.helper= \
+              -c 'credential.helper=!f() { if [ "$1" = get ]; then printf "username=x-access-token\npassword=%s\n" "$APP_TOKEN"; fi; }; f' \
+              "$@"
+          }
+
           # Read before the first regen runs: a PR head's pnpmfile hooks run
           # as this user and can rewrite any copy, so every PR's regen runs
           # this text, never the file, and reads its root pnpm, and installs
@@ -851,7 +892,7 @@ jobs:
           TOOLCHAIN_SCRIPT="$(cat "$TOOLCHAIN")"
           DASEL_INSTALLER_SCRIPT="$(cat "$DASEL_INSTALLER")"
 
-          git fetch origin "$BASE_BRANCH"
+          remote_git fetch origin "$BASE_BRANCH"
 
           # For the `/rebase` slash command, scope the regen pass to the
           # single commenting PR (same scoping as the rebase pass); every
@@ -998,7 +1039,7 @@ jobs:
             fi
             export TOOLCHAIN_VERSIONS INSTALL_DASEL
 
-            git fetch origin "refs/heads/$HEAD_REF:refs/remotes/origin/$HEAD_REF"
+            remote_git fetch origin "refs/heads/$HEAD_REF:refs/remotes/origin/$HEAD_REF"
             EXPECTED_SHA=$(git rev-parse "origin/$HEAD_REF")
 
             # Detach onto the PR head so we operate without claiming the
@@ -1031,9 +1072,8 @@ jobs:
             # so it starts without the AWS session, the OIDC request
             # variables, and the App token's environment variable: of the
             # credentials in its environment it keeps only the
-            # package-manager configuration the CodeArtifact step wrote.
-            # The App token the checkout persisted in .git/config stays
-            # readable (see the header).
+            # package-manager configuration the CodeArtifact step wrote
+            # (see the header).
             set +e
             env \
               -u AWS_ACCESS_KEY_ID \
@@ -1090,7 +1130,7 @@ jobs:
                 echo "PR #$PR_NUMBER: staging the regenerated lockfile(s) failed; skipping"
               elif git commit -m "Regenerate $REGEN_PMS $REGEN_NOUN to match manifest (auto)" \
                 -m "$INSTALL_GATE_WORKFLOW $INSTALL_GATE_CHECK check was failing on a lockfile desynced from its manifest. Regenerated with $REGEN_CMDS. The re-run of the gate on this push is the verification."; then
-                if git push --force-with-lease="$HEAD_REF:$EXPECTED_SHA" origin "HEAD:refs/heads/$HEAD_REF"; then
+                if remote_git push --force-with-lease="$HEAD_REF:$EXPECTED_SHA" origin "HEAD:refs/heads/$HEAD_REF"; then
                   echo "PR #$PR_NUMBER: regenerated lockfile(s) committed and force-pushed"
                 else
                   echo "PR #$PR_NUMBER: push rejected (lease lost or auth); skipping"
@@ -1229,6 +1269,21 @@ jobs:
 
           OWNER="${REPO%/*}"
           NAME="${REPO#*/}"
+
+          # A PR head's pnpmfile, run by the lockfile regen before this
+          # step, can write a hook into .git/hooks, so every git command
+          # here ignores hooks.
+          git() { command git -c core.hooksPath=/dev/null "$@"; }
+          # The App token reaches only `gh` and, through remote_git, the
+          # git commands that reach origin, each in that command's own
+          # environment; no other command here has it.
+          export -n GH_TOKEN
+          gh() { GH_TOKEN="$GH_TOKEN" command gh "$@"; }
+          remote_git() {
+            APP_TOKEN="$GH_TOKEN" git -c credential.helper= \
+              -c 'credential.helper=!f() { if [ "$1" = get ]; then printf "username=x-access-token\npassword=%s\n" "$APP_TOKEN"; fi; }; f' \
+              "$@"
+          }
 
           # ---------------------------------------------------------------
           # 1. Resolve the set of REQUIRED status checks from the LIVE
@@ -1390,11 +1445,11 @@ jobs:
             # origin/$BASE_BRANCH, so log loudly and skip just this PR (per-PR
             # idiom, so set -e does not abort the whole sweep) rather than
             # proceeding against a stale base. The next sweep retries.
-            if ! git fetch --quiet origin "$BASE_BRANCH" 2>/dev/null; then
+            if ! remote_git fetch --quiet origin "$BASE_BRANCH" 2>/dev/null; then
               echo "::warning::PR #$PR_NUMBER: could not fetch origin $BASE_BRANCH; skipping to avoid acting on a stale base. Leaving for the next sweep."
               continue
             fi
-            if ! git fetch --quiet origin "$HEAD_OID" 2>/dev/null; then
+            if ! remote_git fetch --quiet origin "$HEAD_OID" 2>/dev/null; then
               echo "PR #$PR_NUMBER: could not fetch head $HEAD_OID; leaving for the next sweep."
               continue
             fi
@@ -1501,7 +1556,7 @@ jobs:
                 # re-run on the rebased head -- this re-run is now load-
                 # bearing: it is the ONLY thing that will let this PR merge,
                 # via a future sweep once it verifies green.
-                if git push --force-with-lease="$HEAD_REF:$EXPECTED_SHA" origin "HEAD:refs/heads/$HEAD_REF"; then
+                if remote_git push --force-with-lease="$HEAD_REF:$EXPECTED_SHA" origin "HEAD:refs/heads/$HEAD_REF"; then
                   echo "PR #$PR_NUMBER: rebased onto $BASE_BRANCH and force-pushed ($REBASED_OID); not merging -- leaving for a future sweep once its checks re-run and verify green."
                 else
                   echo "PR #$PR_NUMBER: rebase push rejected (lease lost or auth); leaving for the next sweep."

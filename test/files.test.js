@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -1012,9 +1013,11 @@ test("`Set up pnpm` installs the pnpm toolchain-versions.sh reports for a root w
 test("the install gate installs each pnpm manifest with the pnpm its nearest packageManager pins, installing that pnpm with npm where it differs or none can be run", () => {
   // A fake pnpm that logs each call with its version and fails every call,
   // as a missing pnpm would, when FAKE_PNPM_VERSION is empty, and a fake
-  // npm whose `install --global --prefix <dir> pnpm@<version>` writes a
-  // pnpm into <dir>/bin that runs the fake as <version>, or fails when
-  // FAKE_NPM_INSTALL_FAILS is set.
+  // npm whose `pack pnpm@<version> --pack-destination <dir>` writes
+  // <dir>/pnpm-<version>.tgz holding `fake pnpm <version> tarball`, and
+  // whose `install --global --prefix <dir> <spec>`, for `pnpm@<version>`
+  // or `./pnpm-<version>.tgz`, writes a pnpm into <dir>/bin that runs the
+  // fake as <version>; both fail when FAKE_NPM_INSTALL_FAILS is set.
   const fakePnpm =
     "#!/usr/bin/env bash\n" +
     'echo "$PWD pnpm $* (version $FAKE_PNPM_VERSION)" >> "$FAKE_CALL_LOG"\n' +
@@ -1024,9 +1027,14 @@ test("the install gate installs each pnpm manifest with the pnpm its nearest pac
     "#!/usr/bin/env bash\n" +
     'echo "$PWD npm $*" >> "$FAKE_CALL_LOG"\n' +
     '[ -z "${FAKE_NPM_INSTALL_FAILS:-}" ] || exit 1\n' +
+    'if [ "$1" = pack ]; then\n' +
+    '  printf "fake pnpm %s tarball" "${2#pnpm@}" > "$4/pnpm-${2#pnpm@}.tgz"\n' +
+    "  exit 0\n" +
+    "fi\n" +
+    'version="${5#pnpm@}"; version="${version#./pnpm-}"; version="${version%.tgz}"\n' +
     'mkdir -p "$4/bin"\n' +
     'printf "#!/usr/bin/env bash\\nFAKE_PNPM_VERSION=%s exec %s \\"\\$@\\"\\n" ' +
-    '"${5#pnpm@}" "$(dirname "$0")/pnpm" > "$4/bin/pnpm"\n' +
+    '"$version" "$(dirname "$0")/pnpm" > "$4/bin/pnpm"\n' +
     'chmod +x "$4/bin/pnpm"\n';
 
   // Runs the gate's pnpm mode over `tree` with `installed` as the pnpm the
@@ -1081,11 +1089,37 @@ test("the install gate installs each pnpm manifest with the pnpm its nearest pac
 
   // The root pins no pnpm, and a nested package.json pins another: the
   // manifest is installed with the pinned pnpm, which npm installs.
-  const mismatch = gatePnpm(nested("pnpm@9.15.0+sha512.0123abcd"));
+  const mismatch = gatePnpm(nested("pnpm@9.15.0"));
   assert.equal(mismatch.status, 0, mismatch.stdout);
   assert.match(mismatch.calls, installedPinned);
   assert.match(mismatch.calls, ranPinned);
   assert.doesNotMatch(mismatch.calls, / pnpm install .*\(version 10\.4\.1\)/);
+
+  // The pin carries a sha512 hash the packed tarball matches: that tarball
+  // is installed, never `pnpm@<version>` from the registry, and installs
+  // the manifest.
+  const tarballSha512 = createHash("sha512").update("fake pnpm 9.15.0 tarball").digest("hex");
+  const hashed = gatePnpm(nested(`pnpm@9.15.0+sha512.${tarballSha512}`));
+  assert.equal(hashed.status, 0, hashed.stdout);
+  assert.match(hashed.calls, /^\/ npm pack pnpm@9\.15\.0 --pack-destination \S+$/m);
+  assert.match(
+    hashed.calls,
+    /^\S+ npm install --global --prefix \S+ \.\/pnpm-9\.15\.0\.tgz --ignore-scripts$/m,
+  );
+  assert.doesNotMatch(hashed.calls, / pnpm@9\.15\.0 --ignore-scripts$/m);
+  assert.match(hashed.calls, ranPinned);
+
+  // The packed tarball does not match the pin's hash: the manifest fails
+  // naming itself, the version and the mismatch, and no pnpm is installed
+  // or run.
+  const tampered = gatePnpm(nested(`pnpm@9.15.0+sha512.${"0".repeat(128)}`));
+  assert.equal(tampered.status, 1, tampered.stdout);
+  assert.match(
+    tampered.stdout,
+    /^::error file=apps\/web\/pnpm-lock\.yaml::The pnpm 9\.15\.0 tarball does not match the sha512 hash packageManager pins for apps\/web\/pnpm-lock\.yaml\b/m,
+  );
+  assert.doesNotMatch(tampered.calls, / npm install/);
+  assert.doesNotMatch(tampered.calls, / pnpm install/);
 
   // The pin matches the installed pnpm: nothing is installed.
   const match = gatePnpm(nested("pnpm@10.4.1"));
@@ -1633,6 +1667,128 @@ test("the lockfile-regen pass runs the default branch's copies of its scripts, t
   assert.equal((run.stdout.match(/^dasel: default-branch dasel$/gm) ?? []).length, 2, run.stdout);
   assert.doesNotMatch(run.stdout, /rewritten/);
   assert.equal((run.stdout.match(/: no lockfile desync to fix; leaving alone$/gm) ?? []).length, 2);
+});
+
+test("the rebase job persists no App token, hands it only to gh and to git's fetch and push, and runs git without hooks from the regen on", () => {
+  const files = buildDesiredFiles(CTX);
+  const rebase = files.find((f) => f.path === ".github/workflows/auto-rebase-prs.yml").content;
+
+  assert.equal(stepInputs(rebase, "Checkout")["persist-credentials"], "false");
+
+  const passes = [
+    "Rebase eligible PRs",
+    "Regenerate desynced lockfiles on gate-red PRs",
+    "REST-merge green Dependabot PRs",
+  ];
+  for (const name of passes) {
+    const code = stepScript(rebase, name)
+      .split("\n")
+      .filter((line) => !/^\s*#/.test(line))
+      .join("\n");
+    assert.match(code, /^export -n GH_TOKEN$/m, name);
+    // Every fetch and push goes through remote_git.
+    assert.doesNotMatch(code, /(?<!remote_)git (fetch|push)\b/, name);
+  }
+  // From the regen on, every git command ignores hooks.
+  for (const name of passes.slice(1)) {
+    assert.match(
+      stepScript(rebase, name),
+      /^git\(\) \{ command git -c core\.hooksPath=\/dev\/null "\$@"; \}$/m,
+      name,
+    );
+  }
+
+  // Run with a fake `gh` listing one gate-red PR, a fake `git` logging
+  // each call and whether its environment holds the token, and a regen
+  // that finds nothing to do: every git call ignores hooks, only the
+  // fetches carry the token, and the regen's environment has none of it.
+  const pr = {
+    number: 1,
+    isDraft: false,
+    headRefName: "head-1",
+    headRepositoryOwner: { login: "owner" },
+    labels: { nodes: [] },
+    commits: {
+      nodes: [
+        {
+          commit: {
+            statusCheckRollup: {
+              contexts: {
+                nodes: [
+                  {
+                    __typename: "CheckRun",
+                    name: "check",
+                    conclusion: "FAILURE",
+                    checkSuite: { workflowRun: { workflow: { name: "gate" } } },
+                  },
+                ],
+              },
+            },
+          },
+        },
+      ],
+    },
+  };
+  const graphql = JSON.stringify({ data: { repository: { pullRequests: { nodes: [pr] } } } });
+  const hasMapfile = spawnSync("bash", ["-c", "type mapfile"]).status === 0;
+  const mapfileShim = hasMapfile
+    ? ""
+    : 'mapfile() { local name="$2" line; eval "$name=()"; while IFS= read -r line; do eval "$name+=(\\"\\$line\\")"; done; }\n';
+  const run = runStep(
+    mapfileShim + stepScript(rebase, "Regenerate desynced lockfiles on gate-red PRs"),
+    {
+      "runner-temp/auto-rebase-lockfile-regen.sh":
+        'echo "regen env: ${GH_TOKEN:-none} ${APP_TOKEN:-none}"\nexit 3\n',
+      "runner-temp/toolchain-versions.sh": "",
+      "runner-temp/install-dasel.sh": "",
+    },
+    {
+      setup: (dir) => {
+        const bin = join(dir, "bin");
+        mkdirSync(bin);
+        writeFileSync(
+          join(bin, "gh"),
+          `#!/bin/bash\n[ "$GH_TOKEN" = token ] || exit 1\nprintf '%s\\n' '${graphql}'\n`,
+          { mode: 0o755 },
+        );
+        writeFileSync(
+          join(bin, "git"),
+          '#!/bin/bash\necho "git $* [${GH_TOKEN:-none} ${APP_TOKEN:-none}]" >&2\n',
+          { mode: 0o755 },
+        );
+      },
+      env: {
+        PATH: `bin:${process.env.PATH}`,
+        GH_TOKEN: "token",
+        REPO: "owner/name",
+        EVENT_NAME: "schedule",
+        BASE_BRANCH: "main",
+        INSTALL_GATE_WORKFLOW: "gate",
+        INSTALL_GATE_CHECK: "check",
+        REGEN: "runner-temp/auto-rebase-lockfile-regen.sh",
+        TOOLCHAIN: "runner-temp/toolchain-versions.sh",
+        DASEL_INSTALLER: "runner-temp/install-dasel.sh",
+        RUNNER_TEMP: "runner-temp",
+      },
+    },
+  );
+  assert.equal(run.status, 0, run.stdout + run.stderr);
+  assert.match(run.stdout, /^regen env: none none$/m);
+  const calls = run.stderr.split("\n").filter((line) => line.startsWith("git "));
+  assert.ok(calls.length > 0, run.stderr);
+  for (const call of calls) {
+    assert.match(call, /^git -c core\.hooksPath=\/dev\/null /, call);
+    // `gh` alone sees GH_TOKEN; the fetches alone see the token, as
+    // APP_TOKEN, and through the credential helper they are given.
+    if (/ (fetch|push) /.test(call)) {
+      assert.match(call, / -c credential\.helper= -c credential\.helper=!f\(\) /, call);
+      assert.match(call, /\[none token\]$/, call);
+    } else {
+      assert.match(call, /\[none none\]$/, call);
+    }
+  }
+  assert.ok(calls.some((call) => / fetch origin refs\/heads\/head-1:/.test(call)));
+  assert.ok(calls.some((call) => / checkout -B auto-regen-1 /.test(call)));
 });
 
 test("the install gate starts its script without the AWS session or the OIDC request variables", () => {

@@ -20,6 +20,15 @@
 # is warranted. Keeping git out of this script makes it cheaply
 # self-testable (see test-auto-rebase-lockfile-regen.sh).
 #
+# Every npm and pnpm command against the PR head runs in a copy of the
+# checkout's tracked files with no .git, and only a regenerated lockfile
+# is copied back into the checkout. Every git command this script runs
+# passes `-c core.hooksPath=/dev/null`, and it points GITHUB_ENV,
+# GITHUB_PATH and GITHUB_OUTPUT at /dev/null before any npm or pnpm runs,
+# so code a PR head's pnpmfile runs here can neither plant a hook a later
+# git command runs nor add a variable, a PATH entry or an output to a
+# later step.
+#
 # Acts ONLY when the desync is LOCKFILE-ONLY (the guardrail):
 #   - A manifest whose replay fails with its package manager's
 #     lockfile-out-of-sync signature is regenerated:
@@ -31,11 +40,10 @@
 #     fresh worktree has no node_modules, so a postinstall like
 #     `quasar prepare` would fail, and it matches the gate's own replay.
 #     It does not stop pnpm loading a PR head's `.pnpmfile.cjs`, whose
-#     hooks run in this process and can read the App token the checkout
-#     persisted in .git/config and the CodeArtifact token. Skipping the
-#     pnpmfile is no option: pnpm 9 and 10 then leave the lockfile's
-#     `pnpmfileChecksum` uncomputed, so the frozen replay of an in-sync
-#     lockfile in a repo with a pnpmfile fails with
+#     hooks run in this process and can read the CodeArtifact token.
+#     Skipping the pnpmfile is no option: pnpm 9 and 10 then leave the
+#     lockfile's `pnpmfileChecksum` uncomputed, so the frozen replay of an
+#     in-sync lockfile in a repo with a pnpmfile fails with
 #     ERR_PNPM_LOCKFILE_CONFIG_MISMATCH.
 #   - If the regenerated lockfile then replays cleanly, the desync was
 #     lockfile-only and the regen fixed it: record CHANGED.
@@ -55,7 +63,11 @@
 #     would write. So is a lockfile whose pin names a pnpm version where no
 #     pnpm can be run. Where that install fails, the lockfile is
 #     UNFIXABLE, with an error naming it and the pinned version, and no
-#     pnpm install runs for it. Where no pnpm can be run and nothing pins
+#     pnpm install runs for it. A nested pin carrying `+sha512.<hex>` is
+#     installed only from a tarball `npm pack` fetched whose SHA-512 is
+#     that hex; on a mismatch nothing is installed and the lockfile is
+#     UNFIXABLE, with an error naming it, the pinned version and the
+#     mismatch. Where no pnpm can be run and nothing pins
 #     one for a lockfile, the lockfile is UNFIXABLE, with an error naming
 #     it and saying to pin pnpm in the root package.json's
 #     `packageManager`, and no pnpm is installed for it. Where the
@@ -109,13 +121,15 @@
 #        one for it, a nested `packageManager` field cannot be read, dasel
 #        could not be installed for the TOOLCHAIN_VERSIONS script, that
 #        script rejects the root's pnpm pin or fails,
-#        its pin names a pnpm version that this script cannot install, or
-#        its directory tracks both package-lock.json and pnpm-lock.yaml.
+#        its pin names a pnpm version that this script cannot install or
+#        whose tarball does not match the pin's hash, its regenerated
+#        lockfile cannot be copied back, or its directory tracks both
+#        package-lock.json and pnpm-lock.yaml.
 #        The caller MUST NOT push; leave the PR for a human.
 #   3 -- nothing to do: every npm and pnpm manifest already replays
 #        cleanly (no desync). The caller should not commit or push.
 #   2 -- usage / environment error: TOOLCHAIN_VERSIONS or INSTALL_DASEL is
-#        unset or empty.
+#        unset or empty, or the tracked tree could not be copied.
 #
 # Used by .github/workflows/auto-rebase-prs.yml. Self-tested by
 # .github/scripts/test-auto-rebase-lockfile-regen.sh.
@@ -130,6 +144,8 @@ if [ -z "${INSTALL_DASEL:-}" ]; then
   echo "::error::INSTALL_DASEL is unset; it names the install-dasel.sh that installs the dasel toolchain-versions.sh needs." >&2
   exit 2
 fi
+
+export GITHUB_ENV=/dev/null GITHUB_PATH=/dev/null GITHUB_OUTPUT=/dev/null
 
 # The matchers below feed `grep -q` through a process substitution, never
 # a pipe: `grep -q` exits on its first match, a `printf` still writing
@@ -146,7 +162,7 @@ fi
 # force-added. Paths are NUL-terminated (`-z`), so git never quotes one
 # and the grep's `^` anchors at the path's first character.
 discover() {
-  git ls-files -z ":(glob)**/$1" \
+  git -c core.hooksPath=/dev/null ls-files -z ":(glob)**/$1" \
     | grep -zvE '(^|/)(node_modules|cdk\.out|\.build)/' || true
 }
 
@@ -184,10 +200,21 @@ MODE_PNPM_REGEN=(install --lockfile-only --ignore-scripts)
 # The pnpm select_pnpm picked for the lockfile being checked.
 PNPM_CMD=pnpm
 
-# The directory each pinned pnpm is installed under, one subdirectory
-# per version, made on first use and removed on exit.
+# The directory each pinned pnpm is installed under, made on first use,
+# and the copy of the tracked tree npm and pnpm run in; both removed on
+# exit.
 PINNED_PNPM_ROOT=""
-trap 'if [ -n "$PINNED_PNPM_ROOT" ]; then rm -rf "$PINNED_PNPM_ROOT"; fi' EXIT
+TREE=""
+# shellcheck disable=SC2329  # invoked by the EXIT trap
+remove_temp_dirs() {
+  local dir
+  for dir in "$PINNED_PNPM_ROOT" "$TREE"; do
+    if [ -n "$dir" ]; then
+      rm -rf "$dir"
+    fi
+  done
+}
+trap remove_temp_dirs EXIT
 
 # Read discovered lockfiles into arrays. Avoid `mapfile` (bash 4+) so
 # this script and its self-test also run under macOS bash 3.2.
@@ -217,6 +244,14 @@ if [ "${#PNPM_LOCKFILES[@]}" -gt 0 ]; then
   echo "Discovered ${#PNPM_LOCKFILES[@]} pnpm lockfile(s):"
   printf '  %s\n' "${PNPM_LOCKFILES[@]}"
   echo
+fi
+
+# The copy of the tracked tree every npm and pnpm command runs in. Paths
+# are NUL-terminated, so git quotes none.
+if ! TREE="$(mktemp -d "${TMPDIR:-/tmp}/lockfile-regen.XXXXXX")" ||
+  ! git -c core.hooksPath=/dev/null ls-files -z | tar --null -T - -cf - | tar -xf - -C "$TREE"; then
+  echo "::error::Could not copy the tracked tree to run npm and pnpm in; regenerating nothing."
+  exit 2
 fi
 
 # The root's pnpm, from the TOOLCHAIN_VERSIONS script run against this
@@ -305,17 +340,29 @@ nested_package_manager() {
   done
 }
 
-# install_pinned_pnpm <lockfile> <version> <source>: set PNPM_CMD to a
-# pnpm at <version>, which <source> pins, installed with npm under
-# PINNED_PNPM_ROOT the first time a lockfile pins it. npm runs from /, so
-# no project's .npmrc chooses the registry, and only a release version
-# (MAJOR.MINOR.PATCH with an optional prerelease) is installed, so a pin
-# naming a URL, a path or a dist-tag never fetches anything but a pnpm
-# release. On failure, or when the installed pnpm reports another
-# version, print an error naming <lockfile>, <version> and <source> and
-# fail.
+# sha512_hex <file>: print the lowercase hex SHA-512 of <file>.
+sha512_hex() {
+  node -e '
+    const hash = require("crypto").createHash("sha512");
+    process.stdout.write(hash.update(require("fs").readFileSync(process.argv[1])).digest("hex"));
+  ' "$1"
+}
+
+# install_pinned_pnpm <lockfile> <version> <source> <sha512>: set PNPM_CMD
+# to a pnpm at <version>, which <source> pins, installed with npm under
+# PINNED_PNPM_ROOT. npm runs from /, so no project's .npmrc chooses the
+# registry, and only a release version (MAJOR.MINOR.PATCH with an
+# optional prerelease) is installed, so a pin naming a URL, a path or a
+# dist-tag never fetches anything but a pnpm release. With no <sha512>,
+# `pnpm@<version>` is installed the first time a lockfile pins it. With
+# one, `npm pack` fetches the tarball into a fresh directory, which runs
+# nothing, and that tarball is installed only when its SHA-512 is
+# <sha512>; on a mismatch, print an error naming <lockfile>, <version>
+# and the mismatch, install nothing and fail. On any other failure, or
+# when the installed pnpm reports another version, print an error naming
+# <lockfile>, <version> and <source> and fail.
 install_pinned_pnpm() {
-  local lockfile="$1" version="$2" source="$3" prefix reported
+  local lockfile="$1" version="$2" source="$3" sha512="$4" prefix reported pack actual
   local release='^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$'
   local failed="::error file=$lockfile::Could not install pnpm $version, which $source pins for $lockfile; running no pnpm install for it. Leaving for a human."
   if ! [[ "$version" =~ $release ]]; then
@@ -327,12 +374,31 @@ install_pinned_pnpm() {
     echo "$failed"
     return 1
   fi
-  prefix="$PINNED_PNPM_ROOT/$version"
-  if [ ! -x "$prefix/bin/pnpm" ]; then
-    echo "Installing pnpm $version, which $source pins for $lockfile."
-    if ! ( cd / && npm install --global --prefix "$prefix" "pnpm@$version" --ignore-scripts ); then
+  if [ -n "$sha512" ]; then
+    echo "Fetching pnpm $version, which $source pins for $lockfile, to check it against its sha512 hash."
+    if ! pack="$(mktemp -d "$PINNED_PNPM_ROOT/pack.XXXXXX")" ||
+      ! ( cd / && npm pack "pnpm@$version" --pack-destination "$pack" ) ||
+      ! actual="$(sha512_hex "$pack/pnpm-$version.tgz")"; then
       echo "$failed"
       return 1
+    fi
+    if [ "$actual" != "$(tr '[:upper:]' '[:lower:]' <<< "$sha512")" ]; then
+      echo "::error file=$lockfile::The pnpm $version tarball does not match the sha512 hash $source pins for $lockfile; installing no pnpm and running no pnpm install for it. Leaving for a human."
+      return 1
+    fi
+    prefix="$pack/prefix"
+    if ! ( cd "$pack" && npm install --global --prefix "$prefix" "./pnpm-$version.tgz" --ignore-scripts ); then
+      echo "$failed"
+      return 1
+    fi
+  else
+    prefix="$PINNED_PNPM_ROOT/$version"
+    if [ ! -x "$prefix/bin/pnpm" ]; then
+      echo "Installing pnpm $version, which $source pins for $lockfile."
+      if ! ( cd / && npm install --global --prefix "$prefix" "pnpm@$version" --ignore-scripts ); then
+        echo "$failed"
+        return 1
+      fi
     fi
   fi
   if ! reported="$( cd / && "$prefix/bin/pnpm" --version )" || [ "$reported" != "$version" ]; then
@@ -356,7 +422,7 @@ install_pinned_pnpm() {
 # `packageManager` can change which pnpm answers, and from stdout alone,
 # so a warning pnpm or Node writes to stderr is never part of it.
 select_pnpm() {
-  local lockfile="$1" dir="$2" pm pinned="" source="" installed
+  local lockfile="$1" dir="$2" pm pinned="" sha512="" source="" installed
   PNPM_CMD=pnpm
   if [ -n "$ROOT_PNPM_FAILURE" ]; then
     echo "::error file=package.json::$ROOT_PNPM_FAILURE. Running no pnpm install for $lockfile. Leaving for a human."
@@ -369,8 +435,12 @@ select_pnpm() {
   if [ -n "$pm" ]; then
     case "$pm" in
       pnpm@*)
-        # `packageManager` is `pnpm@<version>[+<integrity>]`.
+        # `packageManager` is `pnpm@<version>[+<integrity>]`, where the
+        # integrity `sha512.<hex>` is checked on install.
         pinned="${pm#pnpm@}"
+        case "$pinned" in
+          *+sha512.*) sha512="${pinned#*+sha512.}" ;;
+        esac
         pinned="${pinned%%+*}"
         source=packageManager
         ;;
@@ -389,15 +459,16 @@ select_pnpm() {
   fi
   if [ -z "$installed" ]; then
     echo "No pnpm could be run for $lockfile; using pnpm $pinned, which $source pins for it."
-    install_pinned_pnpm "$lockfile" "$pinned" "$source" || return 1
+    install_pinned_pnpm "$lockfile" "$pinned" "$source" "$sha512" || return 1
   elif [ "$installed" != "$pinned" ]; then
     echo "$lockfile is pinned to pnpm $pinned by $source, but the installed pnpm is $installed; using pnpm $pinned for it."
-    install_pinned_pnpm "$lockfile" "$pinned" "$source" || return 1
+    install_pinned_pnpm "$lockfile" "$pinned" "$source" "$sha512" || return 1
   fi
 }
 
-# check_lockfile <pm> <lockfile>: replay, and on a desync regenerate and
-# replay again, recording the lockfile in `changed` or `unfixable`.
+# check_lockfile <pm> <lockfile>: replay in TREE, and on a desync
+# regenerate and replay again, recording the lockfile in `changed`, once
+# copied back into the checkout, or `unfixable`.
 check_lockfile() {
   local pm="$1" lockfile="$2"
   local dir ci_out ci_rc regen_desc
@@ -427,7 +498,7 @@ check_lockfile() {
     regen_desc="pnpm install --lockfile-only --ignore-scripts"
   fi
 
-  ci_out="$( cd "$dir" && "${replay[@]}" 2>&1 )"
+  ci_out="$( cd "$TREE/$dir" && "${replay[@]}" 2>&1 )"
   ci_rc=$?
 
   if [ "$ci_rc" -eq 0 ]; then
@@ -462,7 +533,7 @@ check_lockfile() {
   fi
 
   echo "DESYNC DETECTED: $lockfile -- regenerating with '$regen_desc'"
-  if ! ( cd "$dir" && "${regen[@]}" ); then
+  if ! ( cd "$TREE/$dir" && "${regen[@]}" ); then
     echo "::error file=$lockfile::Lockfile regeneration command failed; leaving for a human."
     unfixable+=("$lockfile")
     echo "::endgroup::"
@@ -472,9 +543,14 @@ check_lockfile() {
   # Re-verify: the regenerated lockfile must now replay cleanly. If it
   # does not, the desync was not lockfile-only (the manifest itself is
   # unsatisfiable) -- do NOT push a still-broken lockfile.
-  if ( cd "$dir" && "${replay[@]}" >/dev/null 2>&1 ); then
-    echo "REGENERATED: $lockfile now replays cleanly."
-    changed+=("$lockfile")
+  if ( cd "$TREE/$dir" && "${replay[@]}" >/dev/null 2>&1 ); then
+    if cp -- "$TREE/$lockfile" "$lockfile"; then
+      echo "REGENERATED: $lockfile now replays cleanly."
+      changed+=("$lockfile")
+    else
+      echo "::error file=$lockfile::Could not copy the regenerated lockfile back into the checkout; leaving for a human."
+      unfixable+=("$lockfile")
+    fi
   elif [ "$pm" = "npm" ]; then
     echo "::error file=$lockfile::Regenerated lockfile still fails npm ci; the manifest is not satisfiable. Leaving for a human."
     unfixable+=("$lockfile")
