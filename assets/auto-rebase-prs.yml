@@ -1076,8 +1076,10 @@ jobs:
             #        read, dasel could not be installed for the root pnpm
             #        read, toolchain-versions.sh rejected the PR head's
             #        root pnpm pin or failed, its pin names a pnpm version
-            #        the script cannot install, or its directory tracks
-            #        both package-lock.json and pnpm-lock.yaml; leave for a
+            #        the script cannot install or whose tarball does not
+            #        match the pin's hash, its regenerated lockfile cannot
+            #        be copied back, or its directory tracks both
+            #        package-lock.json and pnpm-lock.yaml; leave for a
             #        human.
             #   3 -- nothing to do (no desync); leave alone.
             #

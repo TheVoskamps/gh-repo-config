@@ -28,8 +28,9 @@
 # GITHUB_ENV, GITHUB_PATH and GITHUB_OUTPUT at /dev/null before any npm or
 # pnpm runs, so code a PR head's pnpmfile runs here can neither plant a
 # hook or a user, XDG or system git config a later git command applies nor
-# add a variable, a PATH entry or an output to a later step. It reads the checkout's git config into memory before any
-# npm or pnpm runs and writes it back byte for byte on exit, so a
+# add a variable, a PATH entry or an output to a later step. It reads the
+# checkout's git config into memory before any npm or pnpm runs and
+# writes it back byte for byte on exit, so a
 # `core.fsmonitor`, a filter driver or a `url.*.insteadOf` that code
 # writes there never applies to a later git command.
 #
@@ -105,10 +106,10 @@
 # TOOLCHAIN_VERSIONS once against the working tree, before any pnpm runs,
 # and takes the root's pnpm from its `pnpm`, `pnpm_sha512` and
 # `pnpm_rejected` keys, which it reads from the root package.json's
-# `devEngines.packageManager` or `packageManager`. That script needs dasel: where none is on PATH,
-# this script runs INSTALL_DASEL first. Where the tree tracks no pnpm
-# lockfile, neither runs. The script never reads the root package.json
-# itself.
+# `devEngines.packageManager` or `packageManager`. That script needs
+# dasel: where none is on PATH, this script runs INSTALL_DASEL first.
+# Where the tree tracks no pnpm lockfile, neither runs. The script never
+# reads the root package.json itself.
 # `npm`, `pnpm`, and `node` run by name from PATH, but for a pnpm this
 # script installs, which runs by its own path; no environment
 # variable substitutes another binary for any of them.
