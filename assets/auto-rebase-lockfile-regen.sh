@@ -226,24 +226,22 @@ TREE=""
 GIT_CONFIG_FILE=""
 SAVED_GIT_CONFIG=""
 
-# shellcheck disable=SC2329  # invoked by the EXIT trap
-on_exit() {
-  local dir
+# On exit, remove PINNED_PNPM_ROOT and TREE, then write the git config
+# back. The config file is removed first, so a symlink planted in its
+# place is replaced, not written through.
+trap '
   for dir in "$PINNED_PNPM_ROOT" "$TREE"; do
     if [ -n "$dir" ]; then
       rm -rf "$dir"
     fi
   done
-  # Removed first, so a symlink planted in its place is replaced, not
-  # written through.
   if [ -n "$GIT_CONFIG_FILE" ]; then
-    if ! rm -f -- "$GIT_CONFIG_FILE" || ! printf '%s' "$SAVED_GIT_CONFIG" > "$GIT_CONFIG_FILE"; then
-      echo "::error::Could not write the checkout's git config back to $GIT_CONFIG_FILE after the regen."
+    if ! rm -f -- "$GIT_CONFIG_FILE" || ! printf "%s" "$SAVED_GIT_CONFIG" > "$GIT_CONFIG_FILE"; then
+      echo "::error::Could not write the git config of the checkout back to $GIT_CONFIG_FILE after the regen."
       exit 2
     fi
   fi
-}
-trap on_exit EXIT
+' EXIT
 
 # Read discovered lockfiles into arrays. Avoid `mapfile` (bash 4+) so
 # this script and its self-test also run under macOS bash 3.2.
