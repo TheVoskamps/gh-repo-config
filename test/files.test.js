@@ -88,6 +88,8 @@ test("buildDesiredFiles emits dependabot + codeql + pr-automation workflow/confi
     ".github/scripts/test-codeartifact-auth.sh",
     ".github/scripts/install-dasel.sh",
     ".github/scripts/test-install-dasel.sh",
+    ".github/scripts/toolchain-versions.sh",
+    ".github/scripts/test-toolchain-versions.sh",
     "CONTRIBUTORS",
     "LICENSE",
     "PATENTS",
