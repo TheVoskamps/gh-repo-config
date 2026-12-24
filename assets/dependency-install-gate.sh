@@ -49,6 +49,7 @@
 #   ROOT_PNPM_SHA512 -- the hex of the root pin's `+sha512.<hex>`, as
 #   toolchain-versions.sh reports it in `pnpm_sha512`; empty or unset
 #   where that pin carries none.
+#
 #   The pnpm mode never reads the root package.json's `packageManager`
 #   itself.
 #
@@ -268,8 +269,8 @@ nested_package_manager() {
 # The pnpm select_pnpm picked for the manifest being checked.
 PNPM_CMD=pnpm
 
-# The directory each pinned pnpm is installed under, one subdirectory
-# per version, made on first use and removed on exit.
+# The directory each pinned pnpm is installed under, made on first use
+# and removed on exit.
 PINNED_PNPM_ROOT=""
 trap 'if [ -n "$PINNED_PNPM_ROOT" ]; then rm -rf "$PINNED_PNPM_ROOT"; fi' EXIT
 
