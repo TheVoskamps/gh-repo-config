@@ -290,6 +290,17 @@ gh api -X PUT "/orgs/$ORG/properties/schema/gh-repo-config-version" \
   -f value_type=string
 ```
 
+`gh-repo-config-repo-file-hash` is the string stamp the converger writes
+beside it, holding the hash of the repo's own settings file,
+`.github/gh-repo-config.json`. It carries no default and is not
+required, since a repo with no settings file has it unset. A sweep on an
+org without it fails before reading any repo, dry run included:
+
+```bash
+gh api -X PUT "/orgs/$ORG/properties/schema/gh-repo-config-repo-file-hash" \
+  -f value_type=string
+```
+
 `gh-repo-config-private-code-security` is a single-select over
 `enable` / `leave-as-is`, defined with `required: true` and a schema
 `default_value`, as `gh-repo-config-mode` is. It decides
@@ -367,7 +378,8 @@ reporting `gh-repo-config-mode` undefined or without a default is a
 failed step 4, and so is a run that ends on
 `Code Security control not provisioned: …`, which names
 `gh-repo-config-private-code-security` as undefined or without a
-default.
+default, and one that fails before any header on
+`Sweep failed: Org custom property gh-repo-config-repo-file-hash is not defined on acme.`
 
 The dry run also exercises both App preflights. The workflow's "Check
 converger App permissions" step fails before the sweep starts when the

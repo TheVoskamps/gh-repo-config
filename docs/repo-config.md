@@ -1,0 +1,153 @@
+# A repo's own settings: `.github/gh-repo-config.json`
+
+A managed repo may carry a settings file, `.github/gh-repo-config.json`,
+on its default branch. The sweep renders what the file holds into that
+repo's payload files and its `protect-main` ruleset. The file is
+optional, and a repo without one gets the standard payload and ruleset.
+
+```json
+{
+  "codeql-paths-ignore": [
+    "packages/native-plugin/ios/**",
+    "packages/native-plugin/android/**"
+  ],
+  "allowed-nested-pnpm-roots": ["tools/deploy"],
+  "dependabot-npm-directories": ["/"],
+  "required-checks": ["ci"]
+}
+```
+
+The file belongs to the repo. The converger reads it and never creates,
+changes or deletes it, so a repo's settings change through a pull
+request in that repo, under that repo's own review.
+
+## Keys
+
+The file is one JSON object. Every key is optional, and an absent key
+leaves what it governs at the standard payload. A value is a non-empty
+array of non-empty strings. Each string reaches the rendered file as
+literal data, whatever quotes, shell syntax or `__…__` run it holds: it
+is quoted where it lands, and no token in it is replaced.
+
+### `codeql-paths-ignore`
+
+Patterns CodeQL leaves out of analysis, added after the standard ones.
+The list is rendered into two files:
+
+- `.github/codeql/codeql-config.yml`, as further `paths-ignore` entries,
+  each as written;
+- `.github/scripts/codeql-language-present.sh`, which decides the
+  languages the CodeQL workflow analyzes, as paths its detection leaves
+  out.
+
+A pattern leaves the same files out of both, so a language whose only
+source sits under ignored paths is neither detected nor analyzed.
+
+The detection reads a pattern this way: `*` stops at a `/`, a `**`
+segment spans any number of directories, every other character is
+literal, a leading or trailing `/` and a trailing `**` change nothing,
+and whatever the pattern matches is left out with everything below it. A
+pattern with an empty, `.` or `..` segment leaves nothing out of the
+detection.
+
+### `allowed-nested-pnpm-roots`
+
+Repo-relative directories whose own `pnpm-workspace.yaml` may sit below
+another one. `.github/scripts/dependency-pinned-gate.sh` fails a repo
+that tracks one `pnpm-workspace.yaml` beneath another, and accepts the
+nested one in a listed directory. A nested one in any other directory
+still fails.
+
+Every other check of the gate still covers the packages at or below a
+listed root. Where that root holds its own `pnpm-workspace.yaml`, such a
+package resolves its catalog references and its lockfile no higher than
+the nearest listed root, as pnpm does, so a catalog or lockfile above
+that root never satisfies the gate for it.
+
+A listed path that is absolute or leaves the repo is ignored.
+
+### `dependabot-npm-directories`
+
+The `directories` of the npm entry in `.github/dependabot.yml`, in place
+of the standard `**/*`, which covers every directory. No other
+ecosystem's entry changes. Dependabot updates no npm manifest outside
+the listed directories, one added later included.
+
+### `required-checks`
+
+Status check names the repo's `protect-main` ruleset requires, added to
+the standard ones. No key removes a standard check. A check the ruleset
+loses by hand is put back by the next converge, and a name dropped from
+the file is removed from the ruleset by it.
+
+The converger applies each name as written, and never looks up whether
+a check has reported under it. A required name that no check reports
+blocks every pull request on the repo until an admin bypasses the
+ruleset. Require a job whose name will not change, such as one
+aggregate job that `needs:` the others, and rename a required job and
+its entry here together.
+
+Where an org-level ruleset governs the repo's default branch, the repo
+has no `protect-main`, so `required-checks` has no effect there.
+
+## When an edit takes effect
+
+Nothing reads the settings file when a workflow runs. The rendered files
+and the ruleset are its whole effect, so an edit does nothing until a
+sweep converges the repo.
+
+The sweep hashes the file on the default branch of each managed repo,
+and converges a repo whose hash differs from the one its last completed
+converge stamped in the org custom property
+`gh-repo-config-repo-file-hash`. A repo with no file has that property
+unset. Adding the file, editing it, and deleting it each make the repo
+due at the next sweep, and make no other repo due. The hash is of the
+file's bytes, so an edit that changes no value, such as whitespace,
+makes the repo due as well.
+
+An edit starts no sweep: the repo waits for the next scheduled or
+dispatched run. That run opens or updates the repo's converger pull
+request with the files the settings render. The ruleset follows once
+those files are on the default branch, in the same run where the pull
+request merges in it and in a later one otherwise. An edit on any other
+branch is not read.
+
+A pull request that needs a setting at once may make the same edit to
+the rendered file alongside the settings change. The next converge then
+finds nothing to change in that file. An edit that differs from what the
+converger renders is overwritten by that converge's pull request.
+
+The self-tests shipped beside the rendered scripts,
+`test-codeql-language-present.sh` and `test-dependency-pinned-gate.sh`,
+pass whatever the settings are: each tests a copy of its script without
+the lines the settings rendered.
+
+## An invalid file fails its repo
+
+Each of these fails the repo's converge:
+
+- the file is not valid UTF-8 JSON;
+- its top level is not an object;
+- it holds a key other than the ones above;
+- a value is not a non-empty array of non-empty strings;
+- a string holds an unpaired surrogate, which no rendered file could
+  hold as written;
+- the read of the file fails for any reason but the file's absence,
+  such as a directory at that path.
+
+An unknown key fails rather than being ignored: a misspelled key would
+otherwise leave the repo without the check or exclusion it asked for,
+with nothing to say so.
+
+The error names the repo, the file and, where one is at fault, the key,
+and the repo's line in the sweep log carries it:
+
+```text
+  <repo>: failed, not converging — settings file failed: <org>/<repo>: .github/gh-repo-config.json "<key>": unknown key; the known keys are …
+```
+
+The sweep writes nothing to a repo it fails this way: no file, setting,
+ruleset or stamp. It does not merge the repo's open converger pull
+request either, since that pull request may hold files the settings no
+longer render. The other repos are still swept, the run exits non-zero,
+and each later sweep fails the repo again until the file is fixed.

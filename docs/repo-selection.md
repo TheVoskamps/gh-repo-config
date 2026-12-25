@@ -8,7 +8,9 @@ back to.
 
 No other property the sweep uses takes part in this decision:
 `gh-repo-config-version` is the per-repo stamp of the release and the
-org config file last applied in full, and
+org config file last applied in full,
+`gh-repo-config-repo-file-hash` is the per-repo stamp of the repo's own
+settings file as that converge applied it, and
 `gh-repo-config-private-code-security` chooses Code Security on a
 private repo that is already managed.
 
@@ -68,11 +70,15 @@ Sweep of <org>: version=<version>, default=opt-out (gh-repo-config-mode default_
   <repo>: skip-unmanaged — not managed (mode=unset, default=opt-out)
   <repo>: converge — managed, stamp (unset) behind <version>
   <repo>: converge — managed, stamp <stamp> does not carry the current config hash <hash>
+  <repo>: converge — managed, settings file hash <hash> differs from the stamped <hash>
   <repo>: skip-current — managed, stamp <stamp> is current (<version>+cfg.<hash>)
+  <repo>: failed, not converging — settings file failed: <error>
 ```
 
 A repo's decision is `skip-unmanaged`, `skip-current`, or `converge`,
-and the text after the dash is its reason:
+and the text after the dash is its reason. `stamp` in a reason is the
+repo's `gh-repo-config-version`. The sweep gives the first reason that
+applies, in this order:
 
 - `behind <version>` — the stamp names an older release than the one
   running. `stamp (unset)` is a repo with no stamp: one never converged,
@@ -80,8 +86,28 @@ and the text after the dash is its reason:
 - `does not carry the current config hash <hash>` — the stamp was
   written under other contents of the org config file, or with no config
   file.
-- `is current (<stamp>)` — the parenthesis is the stamp this sweep
-  writes, which is the bare version when it runs with no config file.
+- `settings file hash <hash> differs from the stamped <hash>` — the
+  repo's own `.github/gh-repo-config.json` on its default branch is not
+  the one its `gh-repo-config-repo-file-hash` stamp names: the file was
+  added, edited or deleted since the repo's last completed converge. The
+  first hash reads `(no file)` where the repo has none, and the second
+  `(unset)` where the repo carries no such stamp.
+- `is current (<stamp>)` — the parenthesis is the version stamp this
+  sweep writes, which is the bare version when it runs with no config
+  file. The repo's settings-file stamp matches its file as well.
+
+A managed repo whose settings file cannot be read, or is invalid, gets
+no decision. Its line reads `failed, not converging`, and `<error>`
+names the repo, the file and, where one is at fault, the key. The sweep
+writes nothing to that repo, and the run exits non-zero.
+
+A sweep on an org that does not define `gh-repo-config-repo-file-hash`
+logs none of this. It fails before it reads any repo, dry run included,
+with:
+
+```text
+Sweep failed: Org custom property gh-repo-config-repo-file-hash is not defined on <org>. Define it as a string property, then re-run.
+```
 
 What the header's parenthesis reports, and what the run exits with:
 
@@ -180,7 +206,8 @@ its `converge` line, the repo logs one of these:
   real run closes the converger PR an earlier run left open.
 
 The dry run also logs each open PR the converger App authored on a
-managed repo, except one the repo's line above says would be closed, as
+managed repo, except one the repo's line above says would be closed and
+any on a repo whose settings file failed, as
 `<repo>#<N>: <outcome> — <reason>`, settled as the real run would leave
 it: in the draft state that run would set and, where it would move the
 branch, on the commit it would move it to.

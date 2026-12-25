@@ -73,8 +73,9 @@ The sweep treats a repo's files as converged on one condition: the
 default branch already holds everything the converger would write, after
 the reconcile of `uses:` pins. A converge that finds them converged
 writes no commit and opens no pull request, and closes the pull request
-an earlier run left open: it was rendered from an earlier config or
-release, and merging it would undo the state that run found converged.
+an earlier run left open: it was rendered from an earlier config,
+release or state of the repo's own settings file, and merging it would
+undo the state that run found converged.
 
 A converge that finds its pull request open, and still has files to
 change, replaces a description that is not the one it renders, a hand
@@ -208,39 +209,66 @@ already existed, and the closing summary names each repo whose label was
 created. A dry run makes the read alone and reports in both places the
 label it would create.
 
-### The applied version and config are an org custom property
+### What was applied to a repo is stamped in org custom properties
 
-Each converged repo is stamped, in the org custom property
-`gh-repo-config-version`, with the converger version that was applied
+Each converged repo carries two stamps, each an org custom property.
+
+`gh-repo-config-version` holds the converger version that was applied
 and a hash of the org's `gh-repo-config.json` as that run read it:
 `<version>+cfg.<hash>`, the hash being the first 8 hex digits of the
 SHA-256 of the file's bytes. A sweep that runs with no config file
-stamps the bare version. The sweep skips a repo whose stamp is at or
-past the running version and, where there is a config file, carries its
-current hash, so a new release
-and a config edit each make every managed repo due, and an org's config
-change needs no converger release to take effect.
+stamps the bare version.
 
-The hash sits in semver build metadata, which the version comparison
-ignores, so a release that knows nothing of the hash still reads the
-stamp's version. A differing hash converges a repo stamped by a newer
-release too: the config edit that moves `version-pin` back to an older
-release has to reach every managed repo when that release runs.
+`gh-repo-config-repo-file-hash` holds the hash of the repo's own
+settings file, `.github/gh-repo-config.json`, as the converge read it on
+the default branch: the first 8 lowercase hex digits of the SHA-256 of
+the file's bytes. It is unset on a repo with no such file.
 
-The sweep clears a due repo's stamp before the converge's first write
-and writes the new one only once that converge has finished, so a repo
-carries a stamp only for a converge that completed. An unset stamp
-therefore means a repo never converged or one whose converge is
-unfinished, such as one whose pull request is still open. Left in place,
-the old stamp would match again once a config edit is reverted, and the
-sweep would skip a repo holding some of the reverted config's files. A
-repo whose stamp cannot be cleared is failed and not converged in that
-run, and a dry run clears no stamp.
+The sweep skips a repo when all of these hold:
+
+- its version stamp is at or past the running version;
+- where there is a config file, that stamp carries its current hash;
+- its settings-file stamp is the hash of the file as it now is, or is
+  unset where the repo has no file.
+
+A new release and a config edit therefore each make every managed repo
+due, and an org's config change needs no converger release to take
+effect. Adding, editing or deleting one repo's settings file makes that
+repo alone due. The version stamp is one value across every repo a sweep
+converges, and the settings-file stamp is each repo's own.
+
+The config hash sits in semver build metadata, which the version
+comparison ignores, so a release that knows nothing of the hash still
+reads the stamp's version. A differing hash, of either file, converges a
+repo stamped by a newer release too: the config edit that moves
+`version-pin` back to an older release has to reach every managed repo
+when that release runs.
+
+The sweep clears a due repo's version stamp before the converge's first
+write and writes both stamps, in one request, only once that converge
+has finished, so a repo carries a version stamp only for a converge that
+completed. An unset version stamp therefore means a repo never converged
+or one whose converge is unfinished, such as one whose pull request is
+still open. Left in place, the old stamp would match again once a config
+edit is reverted, and the sweep would skip a repo holding some of the
+reverted config's files. A repo whose stamp cannot be cleared is failed
+and not converged in that run, and a dry run clears no stamp. The
+settings-file stamp is not cleared, since a repo with no version stamp
+is due whatever that stamp says.
+
+The settings-file stamp is the hash of the bytes the converge rendered
+from, never of a second read. A hash read later could name an edit that
+was never rendered, and the repo would then not come due for it, so an
+edit that lands while a sweep runs is picked up by the next one.
+
+A sweep, dry run included, fails before it reads any repo when
+`gh-repo-config-repo-file-hash` is not defined on the org, naming the
+property and the org. Both stamps go in one request, so without the
+property the sweep would converge every due repo and stamp none of them.
 
 A custom property is queryable across the org in one paginated call and
-survives churn in the repo's own tree, which a per-repo file is not and
-does not. There is one stamp per repo, not one per concern, since every
-concern ships from the same release and reads the same config file.
+survives churn in the repo's own tree, which a stamp kept in a file in
+the repo is not and does not.
 
 ### A failed concern does not stop the others
 
@@ -256,7 +284,7 @@ The exception is a private repo whose
 422 on enabling Code Security, or a 403 on the default-setup read once
 Code Security is on, fails the repo rather than being skipped. The
 operator asked for a state the sweep could not reach, and a stamp would
-hide that until the next release or config edit. When the same pass
+hide that until the repo is next due. When the same pass
 turned Code
 Security on, the sweep re-reads that 403 a few times, seconds apart,
 before failing the repo, so a single 403 on the read that follows its
@@ -296,7 +324,7 @@ Where the property is not defined on the org, or is defined with no
 `leave-as-is`, so nothing is billed on a guess. Those repos are left
 unstamped and the sweep exits non-zero naming the property and the org,
 so the tick after the property is provisioned converges them, where a
-stamped repo would wait for the next release or config edit.
+stamped repo would wait until it is next due.
 
 ### `protect-main` is a repo-level ruleset
 
@@ -308,12 +336,21 @@ App are `pull_request` bypass actors on the ruleset; a bypass actor an
 operator added is preserved, every other field converges to the
 canonical shape.
 
+The status checks the ruleset requires are the standard ones, the same
+on every managed repo, plus the names under `required-checks` in the
+repo's own `.github/gh-repo-config.json`. A repo's names are added to
+the standard ones and remove none of them, so no repo can opt out of a
+standard check. This is how a check from a workflow only one repo has
+becomes required there, without a second, hand-made ruleset beside
+`protect-main`.
+
 ### CodeQL advanced setup, and default setup off
 
 Every managed repo gets the advanced-setup CodeQL workflow, which
-detects at run time which languages the repo holds, and has GitHub's
-default setup driven to not-configured, since the two are mutually
-exclusive. The setups that workflow replaces — default setup and the
+detects at run time which languages the repo holds outside the patterns
+under `codeql-paths-ignore` in its own `.github/gh-repo-config.json`,
+and has GitHub's default setup driven to not-configured, since the two
+are mutually exclusive. The setups that workflow replaces — default setup and the
 earlier per-language matrix — uploaded one CodeQL configuration per
 language, under a `/language:` category the shipped workflow never
 writes, so those configurations stop updating and would otherwise sit
