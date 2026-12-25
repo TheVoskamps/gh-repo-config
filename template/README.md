@@ -344,6 +344,41 @@ entirely; `{}` renders no named groups.
 }
 ```
 
+### `additional-dependabot-groups`
+
+Dependabot groups added to the effective named groups: the ones
+`named-dependabot-groups` sets, or the converger's built-in groups when
+that key is absent. The value takes the shape `named-dependabot-groups`
+has, and `{}` adds no group. It adds a group, such as one for the
+packages your org publishes, without restating the built-in ones, which
+setting `named-dependabot-groups` would replace.
+
+The added groups render ahead of every other group in each ecosystem
+entry of every managed repo's `.github/dependabot.yml`. Dependabot puts
+a dependency in the first group that matches it, so an added group takes
+a dependency a later group matches too. Like a named group, an added
+group covers every update type, majors included.
+
+A name another rendered group uses fails the tick, naming the key and
+the group, because the two would be one key in the rendered `groups:`
+map. The other rendered groups are the effective named groups and every
+ecosystem's `<ecosystem>-minor-and-patch` and `<ecosystem>-security`
+groups, such as `npm-security`.
+
+A per-repo token in a group name, such as `__GH_REPO__`, resolves to
+each managed repo's own value, and the names are compared again once it
+has. A repo where an added group then shares a name with another added
+group or an effective named group fails its convergence with the same
+error, and is retried on the next tick.
+
+```json
+{
+  "additional-dependabot-groups": {
+    "acme": ["@acme/*"]
+  }
+}
+```
+
 ### `dependabot-ignore`
 
 Dependencies Dependabot leaves alone, such as internal packages their
@@ -357,14 +392,39 @@ security update either. Absent adds no ignore entry.
 
 A grouped update bypasses Dependabot's `ignore`, so each pattern is also
 excluded from every rendered group. A repeated pattern, or a pattern
-that appears verbatim in a named group, fails the tick. The named groups
-checked are `named-dependabot-groups` when set and the converger's
-built-in groups when not, and the error names the pattern and, for a
-named-group match, the group.
+that appears verbatim in a group, fails the tick. The groups checked are
+the ones `additional-dependabot-groups` adds, then
+`named-dependabot-groups` when set and the converger's built-in groups
+when not. The error names the pattern and, for a group match, the group
+and its key: `additional-dependabot-groups`, or
+`named-dependabot-groups` for a named or built-in group.
 
 ```json
 {
   "dependabot-ignore": ["@acme/*", "acme-internal-sdk"]
+}
+```
+
+### `dependabot-cooldown-exclude`
+
+Dependencies the Dependabot cooldown does not delay, such as internal
+packages your org wants the day they are published, as an array of
+dependency-name patterns in which `*` is Dependabot's wildcard. Every
+ecosystem entry of the rendered `.github/dependabot.yml` carries a
+`cooldown:` block, which holds back a version update of any dependency
+until its release is some days old. The patterns render, in order, as
+that block's `exclude:` list, in every ecosystem of every managed repo.
+Absent renders no `exclude:`.
+
+The array holds 1 to 150 non-empty patterns, none repeated: 150 is the
+most Dependabot accepts in a cooldown `exclude:` list. Any other value
+fails the tick, naming the key and, for a repeat, the pattern. A pattern
+renders as written, with no token replaced, so a per-repo token such as
+`__GH_REPO__` stays that text.
+
+```json
+{
+  "dependabot-cooldown-exclude": ["@acme/*", "acme-internal-sdk"]
 }
 ```
 
