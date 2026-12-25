@@ -355,6 +355,15 @@ installs it as `dasel` in that directory. A `dasel` elsewhere on `PATH`
 never counts, whatever version it reports, since counting it would skip
 the install and leave the install directory without one.
 
+An install directory that does not exist is created, parents included,
+so a job may install into a fresh directory such as `./bin` on its
+first run. The script uses `sudo` only where the caller, not being
+root, cannot write the directory in question, and it asks that twice:
+of the nearest existing ancestor to create a missing install directory,
+and of the install directory itself, once it exists, to install into
+it. A caller who can write that ancestor therefore creates and fills
+the directory without `sudo`.
+
 Whether it kept a binary or installed one, the script then checks what
 a bare `dasel` would run: if `PATH` finds a `dasel` at all, it must be
 the file in the install directory or a link to it. A `PATH` that finds
