@@ -64,15 +64,15 @@ export function findMissingPermissions(
 
 /**
  * The permissions the fanned-out PR-automation workflows
- * (`auto-enable-automerge.yml`, `auto-rebase-prs.yml`) need of the App
- * they run as.
+ * (`auto-enable-automerge.yml`, `auto-rebase-prs.yml`,
+ * `tag-on-version-merge.yml`) need of the App they run as.
  */
 export const PR_AUTOMATION_REQUIRED_PERMISSIONS: Readonly<Record<string, "read" | "write">> = {
   /** Resolving a check run's workflow when judging which required checks are green. */
   actions: "read",
   /** Reading a PR's check runs before merging it. */
   checks: "read",
-  /** Pushing a rebased PR head, and merging. */
+  /** Pushing a rebased PR head, merging, and creating a version's tag. */
   contents: "write",
   /**
    * Solely so that merging a PR carrying a closing keyword closes the
@@ -80,7 +80,10 @@ export const PR_AUTOMATION_REQUIRED_PERMISSIONS: Readonly<Record<string, "read" 
    * this grant the merge succeeds and the issue silently stays open.
    */
   issues: "write",
-  /** Every repository read. */
+  /**
+   * Every repository read, the repo's `gh-repo-config-tag-on-version-merge`
+   * custom property value included.
+   */
   metadata: "read",
   /** Enabling auto-merge on a PR, and merging it. */
   pull_requests: "write",

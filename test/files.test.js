@@ -73,6 +73,7 @@ test("buildDesiredFiles emits dependabot + codeql + pr-automation workflow/confi
     ".github/workflows/codeql.yml",
     ".github/workflows/auto-enable-automerge.yml",
     ".github/workflows/auto-rebase-prs.yml",
+    ".github/workflows/tag-on-version-merge.yml",
     ".github/codeql/codeql-config.yml",
     ".github/actions/codeartifact-auth/action.yml",
     ".github/scripts/dependency-install-gate.sh",
@@ -114,7 +115,7 @@ test("buildDesiredFiles with no options renders the default named groups; an org
   assert.deepEqual(others(overridden), others(bare));
 });
 
-test("an org-supplied PR-automation identity reaches both PR-automation workflows and nothing else (issue #89)", () => {
+test("an org-supplied PR-automation identity reaches every PR-automation workflow and nothing else (issue #89)", () => {
   const bare = buildDesiredFiles(CTX);
   const identity = {
     appName: "acme-pr-bot",
@@ -126,6 +127,7 @@ test("an org-supplied PR-automation identity reaches both PR-automation workflow
   const PR_AUTOMATION = [
     ".github/workflows/auto-enable-automerge.yml",
     ".github/workflows/auto-rebase-prs.yml",
+    ".github/workflows/tag-on-version-merge.yml",
   ];
   for (const path of PR_AUTOMATION) {
     const f = overridden.find((x) => x.path === path);
@@ -329,8 +331,10 @@ test("PR-automation workflows reference the AUTOMERGE secrets, and the REST-merg
   const rebase = files.find((f) => f.path === ".github/workflows/auto-rebase-prs.yml");
   assert.ok(automerge, "auto-enable-automerge.yml present");
   assert.ok(rebase, "auto-rebase-prs.yml present");
+  const tag = files.find((f) => f.path === ".github/workflows/tag-on-version-merge.yml");
+  assert.ok(tag, "tag-on-version-merge.yml present");
 
-  for (const f of [automerge, rebase]) {
+  for (const f of [automerge, rebase, tag]) {
     assert.match(f.content, /client-id: \${{ secrets\.AUTOMERGE_APP_CLIENT_ID }}/);
     assert.match(f.content, /secrets\.AUTOMERGE_APP_PRIVATE_KEY/);
     // actions/create-github-app-token deprecated `app-id` in favour of
@@ -380,6 +384,10 @@ test("PR-automation workflows reference the AUTOMERGE secrets, and the REST-merg
 //     splitting "resolve the pin", "verify the tarball", and "run the
 //     sweep" into separate jobs would triple the sweeper repo's per-tick
 //     cost for isolation step ordering already provides.
+//   - tag-on-version-merge is single-job by the same argument: comparing
+//     the versions, reading the opt-in property and creating the tag are
+//     steps, so a push that changes package.json bills one minute. A push
+//     that leaves it alone starts no run.
 const EXPECTED_JOBS = {
   ".github/workflows/dependency-install-gate.yml": ["install-gate-required"],
   ".github/workflows/dependency-pinned-gate.yml": ["pinned-gate-required"],
@@ -387,6 +395,7 @@ const EXPECTED_JOBS = {
   ".github/workflows/codeql.yml": ["codeql-required", "analyze-swift"],
   ".github/workflows/auto-enable-automerge.yml": ["enable-automerge"],
   ".github/workflows/auto-rebase-prs.yml": ["rebase"],
+  ".github/workflows/tag-on-version-merge.yml": ["tag"],
   [SWEEPER_WORKFLOW_PATH]: ["sweep"],
 };
 

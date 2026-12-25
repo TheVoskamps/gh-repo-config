@@ -151,15 +151,18 @@ const RENDERED_WORKFLOWS: readonly string[] = [
 const AUTO_REBASE_WORKFLOW_ASSET = "auto-rebase-prs.yml";
 
 /**
- * The PR-automation workflows (issue #25). Rendered separately from
- * {@link RENDERED_WORKFLOWS} because they carry the extra
- * {@link PR_AUTOMATION_CONSTANTS} and per-org App-identity placeholders
- * (via {@link renderPrAutomationTemplate}), not just the three plain
- * per-repo tokens `renderTemplate` handles.
+ * The workflows that run as the org's PR-automation App (issue #25).
+ * Rendered separately from {@link RENDERED_WORKFLOWS} because they carry
+ * per-org App-identity placeholders, and some of them
+ * {@link PR_AUTOMATION_CONSTANTS} (via {@link renderPrAutomationTemplate}),
+ * not just the three plain per-repo tokens `renderTemplate` handles.
  */
 const RENDERED_PR_AUTOMATION_WORKFLOWS: readonly string[] = [
   "auto-enable-automerge.yml",
   AUTO_REBASE_WORKFLOW_ASSET,
+  // Tags a version change on the default branch. It reads the repo's
+  // opt-in custom property when it runs, so it ships on every repo.
+  "tag-on-version-merge.yml",
 ];
 
 /**
