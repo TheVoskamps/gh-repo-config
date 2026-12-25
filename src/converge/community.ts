@@ -12,10 +12,11 @@
  * org-wide default for community health files — and seeds whatever it
  * finds there.
  *
- * This is a **deliberate, narrow exception** to the converger's
- * no-external-source-of-truth contract, confined to community files.
- * Workflows, scripts, gates, and the ruleset stay canonical in
- * `assets/`.
+ * These are the only files whose whole content comes from outside this
+ * repo. Every other payload, and the ruleset, is canonical in `assets/`,
+ * where the org config and a repo's own settings file
+ * (`../config/repo-config.ts`) fill in only the parts the converger makes
+ * configurable.
  *
  * Absence composes with the seed-if-absent semantics in `writer.ts`: a
  * file missing from the org's `.github` repo — or an org with no

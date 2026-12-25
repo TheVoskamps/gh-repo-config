@@ -1,7 +1,7 @@
 /**
  * The per-repo sweep verdict: combine the selection precedence
- * (managed-or-not) with the version and config-hash skip check into a
- * single decision the sweep acts on.
+ * (managed-or-not) with the version, config-hash and settings-hash skip
+ * check into a single decision the sweep acts on.
  *
  * The decision is a pure function, so it is testable without the sweep's
  * I/O (reading properties, converging, stamping).
@@ -30,19 +30,21 @@ export type RepoAction =
   /** Not managed (excluded by selection) — the sweep leaves it alone. */
   | "skip-unmanaged"
   /**
-   * Managed, but already at/ahead of the current version and stamped with
-   * the current config hash, when there is one — no work.
+   * Managed, but already at/ahead of the current version, stamped with the
+   * current config hash, when there is one, and with the hash of the repo's
+   * own settings file, or none when it has no file — no work.
    */
   | "skip-current"
   /**
-   * Managed, and either behind or not stamped with the current config
-   * hash, when there is one — converge and re-stamp.
+   * Managed, and behind, not stamped with the current config hash, when
+   * there is one, or stamped for another state of the repo's own settings
+   * file — converge and re-stamp.
    */
   | "converge"
   /**
    * Managed, and a step of the sweep's work on it failed. That includes
-   * the clearing of the old stamp, after which no convergence is
-   * attempted. Distinct from `skip-current` (which means "already up to
+   * the read of the repo's settings file and the clearing of the old stamp,
+   * after either of which no convergence is attempted. Distinct from `skip-current` (which means "already up to
    * date") — a `failed` repo must be retried on the next sweep and must
    * not be silently reported as a success.
    */
@@ -54,6 +56,8 @@ export interface RepoProperties {
   readonly mode: string | undefined | null;
   /** `gh-repo-config-version` — the stamp, as {@link formatStamp} writes it. */
   readonly version: string | undefined | null;
+  /** `gh-repo-config-repo-file-hash`: the settings-file stamp, unset for no file. */
+  readonly repoFileHash?: string | undefined | null;
 }
 
 /** The decision for one repo, with the reason for logging/reporting. */
@@ -85,26 +89,30 @@ function stampConfigHash(stamp: string | undefined | null): string | undefined {
 
 /**
  * Decide what to do with one repo given its raw custom-property values,
- * the schema default, the converger's current version, and the org config
- * file's hash.
+ * the schema default, the converger's current version, the org config
+ * file's hash, and the hash of the repo's own settings file.
  *
  * Applies the precedence table in order: resolve managed-or-not first (a
  * repo's own value beats the schema default), then, only for managed
  * repos, apply the skip: a repo is current when its stamp's version is
- * not behind and its stamp's config hash is `configHash`.
+ * not behind, its stamp's config hash is `configHash`, and its settings
+ * stamp is `repoFileHash`.
  *
  * A differing hash converges a repo stamped by a newer converger too: the
  * config edit that moves `version-pin` back to an older release must
  * reach every managed repo when that release runs.
  *
  * @param configHash the current org config file's hash. Absent means the
- *   sweep runs with no config file, and the version alone decides.
+ *   sweep runs with no config file, and no config hash is asked for.
+ * @param repoFileHash the hash of the repo's settings file as it now is.
+ *   Absent means the repo has none, so a repo stamped with one is due.
  */
 export function decideRepo(
   props: RepoProperties,
   defaultMode: DefaultMode,
   currentVersion: string,
   configHash?: string,
+  repoFileHash?: string,
 ): RepoDecision {
   const mode = normalizeMode(props.mode);
   const managed = resolveManaged(mode, defaultMode);
@@ -126,6 +134,16 @@ export function decideRepo(
     };
   }
 
+  const stampedFileHash = props.repoFileHash ?? undefined;
+  if (stampedFileHash !== repoFileHash) {
+    return {
+      action: "converge",
+      reason:
+        `managed, settings file hash ${repoFileHash ?? "(no file)"} ` +
+        `differs from the stamped ${stampedFileHash ?? "(unset)"}`,
+    };
+  }
+
   return {
     action: "skip-current",
     reason: `managed, stamp ${stamp} is current (${formatStamp(currentVersion, configHash)})`,
@@ -141,6 +159,13 @@ export function decideRepoFromRaw(
   rawDefaultMode: string | undefined | null,
   currentVersion: string,
   configHash?: string,
+  repoFileHash?: string,
 ): RepoDecision {
-  return decideRepo(props, normalizeDefaultMode(rawDefaultMode), currentVersion, configHash);
+  return decideRepo(
+    props,
+    normalizeDefaultMode(rawDefaultMode),
+    currentVersion,
+    configHash,
+    repoFileHash,
+  );
 }

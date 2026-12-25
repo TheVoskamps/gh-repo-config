@@ -212,6 +212,7 @@ function fakeRepo({ sweeper = false } = {}) {
   );
 
   const properties = {
+    assertRepoFileHashDefined: async () => {},
     readDefaultMode: async () => ({ provenance: "set", raw: "opt-in" }),
     readPrivateCodeSecurityDefault: async () => ({ provenance: "set", raw: "leave-as-is" }),
     readAllRepoValues: async () => [

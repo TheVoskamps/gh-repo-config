@@ -751,9 +751,10 @@ test("parseSweeperRepo accepts owner/repo, treats absent as none, rejects the re
  * sweep (properties -> converge -> GHAS -> merge -> ruleset -> stamp).
  * Records what the sweep wrote: the created blobs (by the path the tree
  * POST assigns them), the `protect-main` ruleset create body, and the
- * property values stamped.
+ * property values stamped. `settings` is the text of the repo's own
+ * settings file, absent for none.
  */
-function fakeApi() {
+function fakeApi({ settings } = {}) {
   const blobContents = [];
   const treePaths = new Map();
   const rulesetBodies = [];
@@ -841,10 +842,18 @@ function fakeApi() {
     if (url.includes("/automated-security-fixes")) {
       return method === "GET" ? ok({ enabled: false, paused: false }) : ok({});
     }
+    if (
+      settings !== undefined &&
+      url.endsWith(`/repos/${ORG}/${REPO}/contents/.github/gh-repo-config.json`)
+    ) {
+      const content = Buffer.from(settings).toString("base64");
+      return ok({ type: "file", encoding: "base64", content });
+    }
     // The org has no `.github` repo, and the managed repo has no CodeQL
     // workflow yet, so the stale-configuration deletion does not run.
     if (
       url.includes(`/repos/${ORG}/.github/contents/`) ||
+      url.endsWith(`/repos/${ORG}/${REPO}/contents/.github/gh-repo-config.json`) ||
       url.includes(`/repos/${ORG}/${REPO}/contents/.github/workflows/codeql.yml`)
     ) {
       return { ok: false, status: 404, statusText: "Not Found", json: async () => ({}) };
@@ -937,7 +946,48 @@ test("no config file and no sweeper repo: the sweep behaves exactly as before", 
   assert.deepEqual(api.stamps, [
     { property_name: "gh-repo-config-version", value: null },
     { property_name: "gh-repo-config-version", value: CURRENT_VERSION },
+    { property_name: "gh-repo-config-repo-file-hash", value: null },
   ]);
+});
+
+test("a repo's own settings file reaches its files, its ruleset and its second stamp", async () => {
+  const settings = JSON.stringify({
+    "codeql-paths-ignore": ["ios/**"],
+    "allowed-nested-pnpm-roots": ["tools/deploy"],
+    "dependabot-npm-directories": ["/web"],
+    "required-checks": ["ci"],
+  });
+  const api = fakeApi({ settings });
+  const report = await withFetch(api.fetchImpl, () => runSweepFromEnv({ ...BASE_ENV }));
+
+  assert.deepEqual(report.stamped, [REPO]);
+  assert.match(api.written(".github/codeql/codeql-config.yml"), /^ {2}- "ios\/\*\*"$/m);
+  assert.match(
+    api.written(".github/scripts/codeql-language-present.sh"),
+    /\(top,exclude,glob\)ios/,
+  );
+  assert.match(
+    api.written(".github/scripts/dependency-pinned-gate.sh"),
+    / 'tools\/deploy\/pnpm-workspace\.yaml'/,
+  );
+  assert.match(api.written(".github/dependabot.yml"), /^ {6}- "\/web"$/m);
+  const rule = api.rulesetBodies[0].rules.find((r) => r.type === "required_status_checks");
+  assert.equal(rule.parameters.required_status_checks.at(-1).context, "ci");
+  assert.deepEqual(api.stamps, [
+    { property_name: "gh-repo-config-version", value: null },
+    { property_name: "gh-repo-config-version", value: CURRENT_VERSION },
+    {
+      property_name: "gh-repo-config-repo-file-hash",
+      value: createHash("sha256").update(settings).digest("hex").slice(0, 8),
+    },
+  ]);
+  // One read serves the decision, the render, the ruleset and the stamp, and
+  // no request writes the file.
+  const requests = api.calls.filter((c) => c.url.includes("gh-repo-config.json"));
+  assert.deepEqual(
+    requests.map((c) => c.method),
+    ["GET"],
+  );
 });
 
 test("a config file's sweep-schedule reaches the sweeper repo's sweep.yml, and its hash the stamp", async () => {
@@ -968,6 +1018,7 @@ test("a config file's sweep-schedule reaches the sweeper repo's sweep.yml, and i
   assert.deepEqual(api.stamps, [
     { property_name: "gh-repo-config-version", value: null },
     { property_name: "gh-repo-config-version", value: `${CURRENT_VERSION}+cfg.${hash}` },
+    { property_name: "gh-repo-config-repo-file-hash", value: null },
   ]);
 });
 

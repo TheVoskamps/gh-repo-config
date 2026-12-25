@@ -52,15 +52,11 @@ jobs:
         run: bash scripts/check-pin-shape.sh
 
   # The single required status check. `needs:` the check job above and
-  # fails when it failed, was cancelled, or was skipped. Registered as
-  # a required status check via the repo-level `repo-required-checks`
-  # ruleset, NOT via `protect-main`: `protect-main` is converged by
-  # this repo's own sweep code (src/converge/ruleset.ts) against the
-  # canonical assets/protect-main-ruleset.json using an exact-set
-  # compare on required-check contexts, so a hand-added context there
-  # would be treated as drift and reverted on the next sweep tick.
-  # GitHub aggregates required checks across every active ruleset on a
-  # branch, so a check required by either ruleset is required.
+  # fails when it failed, was cancelled, or was skipped.
+  # `required-checks` in .github/gh-repo-config.json lists it, and the
+  # sweep requires that list in this repo's `protect-main` ruleset. A
+  # context added to the ruleset by hand is reverted by the next converge,
+  # so renaming this job means renaming it there too.
   pin-shape-required:
     name: pin-shape-required
     needs: check

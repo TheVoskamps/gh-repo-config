@@ -5,8 +5,8 @@
 //   version  — print the converger's current version (slice 1, #12).
 //   sweep    — run the selection-loop sweep over an org, reading the
 //              org custom properties that drive it, applying the
-//              precedence table + version and config-hash skip,
-//              converging each due repo's files,
+//              precedence table + version, config-hash and
+//              settings-hash skip, converging each due repo's files,
 //              GHAS/merge-button settings and do-not-merge label,
 //              stamping processed repos (slice 2, #13), and merging the
 //              converger's own green open PRs (#24). Reads config from

@@ -30,8 +30,8 @@
  *   pin the repo holds newer, at its tag's commit, is kept.
  * - **No diff → no branch, no PR.** An already-converged repo gets no
  *   commit, and an open PR left on the work branch is closed: it was
- *   rendered from an earlier config or release, and merging it would undo
- *   the state this tick found converged.
+ *   rendered from an earlier config, repo settings file or release, and
+ *   merging it would undo the state this tick found converged.
  * - **Seed-if-absent, never overwrite (issue #18).** A community/
  *   governance {@link DesiredFile} (one carrying `honoredLocations`) is
  *   written only when the target has no copy at its own path nor at any
@@ -136,9 +136,11 @@ export interface ConvergeResult {
 
 /**
  * What {@link buildDesiredFiles} takes, plus what only the writer needs.
- * Every field holds one value for all repos of an org, so a sweep passes the
- * same values for each repo it converges; what differs per repo, such as its
- * default branch, the writer reads from the repo itself.
+ * Every field but `repoConfig` holds one value for all repos of an org, so a
+ * sweep passes the same values for each repo it converges. `repoConfig` is the
+ * repo's own, passed in rather than read here so that the hash the repo is
+ * stamped with is that of the content these files were rendered from. Whatever
+ * else differs per repo, such as its default branch, the writer reads itself.
  */
 export interface ConvergeOptions extends DesiredFilesOptions {
   /**
@@ -236,8 +238,8 @@ function hasOwnCopy(desired: DesiredFile, existingPaths: ReadonlySet<string>): b
  * @param owner the target repo's owner (org/user).
  * @param repo the target repo's name (without owner).
  * @param dryRun when `true`, decide and report diffs without writing.
- * @param options the per-org inputs {@link buildDesiredFiles} takes, and
- *   the converger App's slug. When `communityFiles` is absent it is read
+ * @param options the per-org inputs and the repo's own settings, as
+ *   {@link buildDesiredFiles} takes them, and the converger App's slug. When `communityFiles` is absent it is read
  *   here from the owner's `.github` repo ({@link readOrgCommunityFiles});
  *   a sweep converging many repos of one org passes it in, read once,
  *   instead.

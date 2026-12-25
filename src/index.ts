@@ -4,8 +4,8 @@
  * Slice 1 (issue #12) exposed a readable "current version." Slice 2
  * (issue #13) added the selection-loop walking skeleton: the sweep
  * that reads the selection/stamp org custom properties, applies
- * the precedence table + version and config-hash skip, and stamps
- * processed repos.
+ * the precedence table + version, config-hash and settings-hash skip,
+ * and stamps processed repos.
  * Slice 3 (issue #14) adds the real convergence pipeline
  * (`src/converge/`): rendering `dependabot.yml` plus the gate/guard
  * workflows and scripts from `assets/`, and writing them via the
@@ -44,6 +44,14 @@ export {
   type OrgConfigWarningSink,
   type SweeperUpdatePolicy,
 } from "./config/org-config.js";
+
+export {
+  parseRepoConfig,
+  readRepoConfig,
+  REPO_CONFIG_PATH,
+  type RepoConfig,
+  type RepoConfigRead,
+} from "./config/repo-config.js";
 
 export { isBehind } from "./version-compare.js";
 

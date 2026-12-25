@@ -138,15 +138,10 @@ jobs:
   # fails when any of them failed, was cancelled, or was skipped — the
   # same aggregate-context convention as this repo's existing required
   # checks (codeql-required, install-gate-required, pinned-gate-required).
-  # Registered as a required status check via the repo-level
-  # `repo-required-checks` ruleset, NOT via `protect-main`:
-  # `protect-main` is converged by this repo's own sweep code
-  # (src/converge/ruleset.ts) against the canonical
-  # assets/protect-main-ruleset.json using an exact-set compare on
-  # required-check contexts, so a hand-added context there would be
-  # treated as drift and reverted on the next sweep tick. GitHub
-  # aggregates required checks across every active ruleset on a branch,
-  # so a check required by either ruleset is required.
+  # `required-checks` in .github/gh-repo-config.json lists it, and the
+  # sweep requires that list in this repo's `protect-main` ruleset. A
+  # context added to the ruleset by hand is reverted by the next converge,
+  # so renaming this job means renaming it there too.
   ci-required:
     name: ci-required
     needs: [build-test, payload-self-tests, lint]

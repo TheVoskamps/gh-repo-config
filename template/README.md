@@ -95,6 +95,12 @@ login.
      managed repos, so an unmanaged sweeper repo never has its sweep
      workflow converged.
    - Org custom property `gh-repo-config-version`: a string.
+   - Org custom property `gh-repo-config-repo-file-hash`: a string, with
+     no default. The sweep stamps each converged repo with the hash of
+     that repo's own optional settings file,
+     `.github/gh-repo-config.json`, and converges a repo whose file no
+     longer has the stamped hash. Without the property the sweep fails
+     before it reads any repo, dry run included, naming the property.
    - Org custom property `gh-repo-config-private-code-security`:
      single-select over `enable` / `leave-as-is`, `required: true`,
      with a `default_value`. It applies to private and internal repos
@@ -108,7 +114,8 @@ login.
      own, leaves each of those unstamped, and fails the tick. A changed
      value, the default or a repo's own, lands when the repo is next
      converged: at the next converger release, after the next merged
-     change to `gh-repo-config.json`, or at once after the repo's
+     change to `gh-repo-config.json` or to the repo's own
+     `.github/gh-repo-config.json`, or at once after the repo's
      `gh-repo-config-version` is cleared.
    - Org custom property `gh-repo-config-tag-on-version-merge`,
      optional: `true_false`, `required: true`, with a `default_value`

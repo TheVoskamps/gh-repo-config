@@ -726,6 +726,38 @@ test("a registry value, name and field name, and a dependabot-ignore pattern, re
   assert.doesNotMatch(out, /\0/);
 });
 
+test("a repo's npm directories replace the npm block's list and no other block's", () => {
+  const render = (npmDirectories) =>
+    renderDependabotYml(
+      readAssetText("dependabot.yml"),
+      readAssetText("ecosystem-block.yml"),
+      CTX,
+      {},
+      npmDirectories,
+    );
+  const hostile = 'a"b\\c #d __GH_REPO__ __BOGUS__\n- x: \u007f\u0085\u2028';
+  const out = render(["/", hostile]);
+  const list = blockFor(out, "npm").match(/^ {4}directories:\n((?: {6}- .*\n)+)/m)[1];
+  assert.deepEqual(
+    list
+      .trimEnd()
+      .split("\n")
+      .map((l) => decodeScalar(l.slice("      - ".length))),
+    ["/", hostile],
+  );
+  // YAML reads these as line breaks or refuses them unescaped.
+  assert.doesNotMatch(out, /[\u007f\u0085\u2028]/);
+  const standard = render(undefined);
+  for (const eco of DEPENDABOT_ECOSYSTEMS.filter((e) => e !== "npm")) {
+    assert.equal(blockFor(out, eco), blockFor(standard, eco), eco);
+  }
+  assert.equal(
+    blockFor(out, "npm").replace(list, '      - "**/*"\n'),
+    blockFor(standard, "npm"),
+    "the rest of the npm block is unchanged",
+  );
+});
+
 test("a template token left unresolved still fails the dependabot.yml render", () => {
   assert.throws(
     () =>

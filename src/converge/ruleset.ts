@@ -2,8 +2,9 @@
  * The `protect-main` ruleset convergence step (issue #16). Pure API
  * mutation — no files, no PR. Creates or converges (in place) the
  * repo-level `protect-main` ruleset to the canonical shape carried in
- * `assets/protect-main-ruleset.json`, or defers (and deletes the repo
- * copy) when an org-level ruleset already governs the default branch.
+ * `assets/protect-main-ruleset.json`, plus the `required-checks` of the
+ * repo's own settings file, or defers (and deletes the repo copy) when an
+ * org-level ruleset already governs the default branch.
  *
  * The decision logic (build the desired body, detect an org ruleset,
  * semantic-compare desired vs existing) is factored into pure functions
@@ -59,15 +60,23 @@ export interface AppBypass {
 /**
  * Read the canonical ruleset shape from `assets/protect-main-ruleset.json`
  * and specialize it for one repo: resolve `~DEFAULT_BRANCH` (kept
- * symbolic so the ruleset follows a default-branch rename) and union the
- * App bypass actors onto the template's admin entry.
+ * symbolic so the ruleset follows a default-branch rename), union the
+ * App bypass actors onto the template's admin entry, and require the
+ * repo's own checks after the template's.
  *
  * The template already carries the admin PR-only entry and the four
  * required aggregator checks; this only augments the bypass list with the
- * resolved Apps (each `{ app_id, "Integration", "pull_request" }`). An
- * App whose `appId` is `undefined` (not installed) is omitted.
+ * resolved Apps (each `{ app_id, "Integration", "pull_request" }`) and the
+ * check list with `requiredChecks`. An App whose `appId` is `undefined`
+ * (not installed) is omitted.
+ *
+ * @param requiredChecks the repo's own check names. They only ever add to
+ *   the template's: one the template lists already is not repeated.
  */
-export function buildDesiredRuleset(appBypass: readonly AppBypass[]): RulesetBody {
+export function buildDesiredRuleset(
+  appBypass: readonly AppBypass[],
+  requiredChecks: readonly string[] = [],
+): RulesetBody {
   const template = JSON.parse(readAssetText("protect-main-ruleset.json")) as RulesetBody;
   const appActors: BypassActor[] = appBypass
     .filter((a): a is AppBypass & { appId: number } => a.appId !== undefined)
@@ -79,6 +88,30 @@ export function buildDesiredRuleset(appBypass: readonly AppBypass[]): RulesetBod
   return {
     ...template,
     bypass_actors: [...template.bypass_actors, ...appActors],
+    rules: template.rules.map((rule) =>
+      rule.type === "required_status_checks" ? withRequiredChecks(rule, requiredChecks) : rule,
+    ),
+  };
+}
+
+/** The checks a `required_status_checks` rule requires. */
+function ruleChecks(rule: RulesetRule | undefined): readonly { readonly context: string }[] {
+  return (
+    (rule?.parameters?.required_status_checks as readonly { context: string }[] | undefined) ?? []
+  );
+}
+
+/** `rule` also requiring each of `names` it does not require already, once. */
+function withRequiredChecks(rule: RulesetRule, names: readonly string[]): RulesetRule {
+  const checks = ruleChecks(rule);
+  const required = new Set(checks.map((check) => check.context));
+  const added = [...new Set(names)].filter((name) => !required.has(name));
+  return {
+    ...rule,
+    parameters: {
+      ...rule.parameters,
+      required_status_checks: [...checks, ...added.map((context) => ({ context }))],
+    },
   };
 }
 
@@ -138,10 +171,7 @@ export function orgRulesetGoverns(rulesets: readonly RulesetSummary[]): boolean 
 
 /** The `required_status_checks` context set of a ruleset body, or empty. */
 function requiredContexts(body: RulesetBody): Set<string> {
-  const rule = body.rules.find((r) => r.type === "required_status_checks");
-  const checks =
-    (rule?.parameters?.required_status_checks as readonly { context: string }[] | undefined) ?? [];
-  return new Set(checks.map((c) => c.context));
+  return new Set(ruleChecks(findRule(body, "required_status_checks")).map((c) => c.context));
 }
 
 /** The set of rule types present in a ruleset body. */
@@ -290,8 +320,9 @@ export interface RulesetSemanticDiffResult {
  * field names that differ after normalization (empty when converged).
  *
  * **Posture: canonical-authoritative.** The converger's purpose is to
- * guarantee the *identical* canonical ruleset (as carried in
- * `assets/protect-main-ruleset.json`) on every managed repo. A repo's
+ * guarantee the canonical ruleset (as carried in
+ * `assets/protect-main-ruleset.json`, plus the checks the repo's own
+ * settings file requires) on every managed repo. A repo's
  * existing ruleset state is not operator intent to preserve — it is
  * exactly the variance this converger exists to eliminate. The single
  * deliberate exception is bypass actors (see below); every other field,
@@ -436,7 +467,7 @@ function hasCodeQuality(rules: readonly RulesetRule[]): boolean {
  * 1. List rulesets. If an active org ruleset governs the default branch,
  *    delete the repo-level `protect-main` copy (if any) and defer.
  * 2. Otherwise build the desired body (default-branch-resolved + App
- *    bypass union), read any existing repo `protect-main`, semantic-
+ *    bypass union + the repo's own required checks), read any existing repo `protect-main`, semantic-
  *    compare, and create / update / report-unchanged.
  * 3. A `code_quality`-attributable 422 on the write is retried once with
  *    that rule dropped, then reported as `codeQualitySkipped`.
@@ -448,6 +479,8 @@ function hasCodeQuality(rules: readonly RulesetRule[]): boolean {
  * @param appBypass the Apps to ensure as `pull_request` bypass actors
  *   (each with its resolved app_id, or `undefined` when not installed).
  * @param dryRun when `true`, decide and report without writing.
+ * @param requiredChecks the repo's own check names, required as written:
+ *   nothing looks up whether a check has reported under them.
  */
 export async function convergeProtectMainRuleset(
   client: RulesetsClient,
@@ -456,6 +489,7 @@ export async function convergeProtectMainRuleset(
   defaultBranch: string,
   appBypass: readonly AppBypass[],
   dryRun: boolean,
+  requiredChecks: readonly string[] = [],
 ): Promise<RulesetConvergeResult> {
   const uninstalledApps = appBypass.filter((a) => a.appId === undefined).map((a) => a.slug);
 
@@ -479,7 +513,7 @@ export async function convergeProtectMainRuleset(
   }
 
   // 2. No org ruleset → converge the repo-level copy.
-  const desired = buildDesiredRuleset(appBypass);
+  const desired = buildDesiredRuleset(appBypass, requiredChecks);
 
   if (!existingRepoCopy) {
     if (dryRun) {

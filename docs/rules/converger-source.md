@@ -37,14 +37,15 @@ REST-merge pass runs, on its `workflow_run` and `schedule` triggers,
 only the default branch's copy. The `protect-main` ruleset step waits
 on that PR reaching the default branch.
 
-## The converger's org-level writes are the version stamp alone
+## The converger's org-level writes are the two stamps alone
 
 The converger reads `gh-repo-config-mode` and
 `gh-repo-config-private-code-security`, schema defaults and per-repo
 values alike, and never writes any of them: which repos are managed, and
 which private repos get Code Security, are the operator's decisions. It
-writes `gh-repo-config-version`, and no
-org-level ruleset; every ruleset it writes is a repo's own.
+writes the two stamps, `gh-repo-config-version` and
+`gh-repo-config-repo-file-hash`, and no org-level ruleset; every ruleset
+it writes is a repo's own.
 
 ## The two Apps stay separate
 

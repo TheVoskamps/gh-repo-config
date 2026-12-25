@@ -36,28 +36,33 @@
  * - **rendered `.yml` config at a fixed non-workflow path** — the same
  *   render + token assertion, but landing at a bespoke path (the CodeQL
  *   config lands at `.github/codeql/codeql-config.yml`, the path the
- *   workflow's `config-file:` line references). `dependabot.yml` under
- *   `.github/` is the other bespoke-path rendered file.
+ *   workflow's `config-file:` line references), with the repo's own
+ *   settings then put in the slots the asset carries
+ *   (`repo-settings.ts`). `dependabot.yml` under `.github/` is the other
+ *   bespoke-path rendered file, whose own render takes the repo's npm
+ *   directories.
  * - **verbatim `.yml` at a fixed non-workflow path** — shipped
  *   byte-for-byte, non-executable, at a bespoke path. The composite
  *   action `.github/actions/codeartifact-auth/action.yml` is the only
  *   one today: it carries nothing per-repo (everything repo-specific
  *   arrives at call time in its `role` input), so there is nothing to
  *   render.
- * - **verbatim `.sh` scripts** — shipped byte-for-byte and executable
- *   (mode `100755`) under `.github/scripts/`. Scripts are never token-
- *   asserted (a shell script may legitimately contain `__`-words).
+ * - **`.sh` scripts** — shipped executable (mode `100755`) under
+ *   `.github/scripts/`, byte-for-byte but for the repo's own settings a
+ *   script carries a slot for (`repo-settings.ts`). Scripts are never
+ *   token-asserted (a shell script may legitimately contain `__`-words).
  * - **verbatim community/governance files** — shipped byte-for-byte,
  *   non-executable, and — unlike every other payload above — never
  *   overwritten: they seed only when the target repo has no copy of
  *   its own (see {@link DesiredFile.honoredLocations}). Also unlike
  *   every other payload, their content is not an asset of this repo:
  *   it is the target org's own, looked up in the org's `.github` repo at
- *   sweep time and passed in via {@link DesiredFilesOptions.communityFiles}
- *   (issue #90) — a deliberate, narrow exception to the
- *   no-external-source-of-truth contract, confined to this payload kind.
+ *   sweep time and passed in via
+ *   {@link DesiredFilesOptions.communityFiles}. The org config and a
+ *   repo's own settings only fill in parts of the other payloads.
  */
 import { readAssetText } from "./assets.js";
+import type { RepoConfig } from "../config/repo-config.js";
 import { DEFAULT_SWEEPER_UPDATE_POLICY, type SweeperUpdatePolicy } from "../config/org-config.js";
 import {
   assertNoUnresolvedTokens,
@@ -69,6 +74,7 @@ import {
   type OrgRenderOptions,
   type RepoContext,
 } from "./render.js";
+import { renderRepoSettings } from "./repo-settings.js";
 
 /** One file the converger wants present in the target repo. */
 export interface DesiredFile {
@@ -96,10 +102,11 @@ export interface DesiredFile {
 }
 
 /**
- * A verbatim `.sh` script: asset name (also its target basename) → it
- * lands under `.github/scripts/` executable, byte-for-byte.
+ * A `.sh` script: asset name (also its target basename) → it lands under
+ * `.github/scripts/` executable, byte-for-byte but for the repo's own
+ * settings, which {@link renderRepoSettings} puts in the slots it carries.
  */
-const VERBATIM_SCRIPTS: readonly string[] = [
+const SCRIPTS: readonly string[] = [
   "dependency-install-gate.sh",
   "dependency-pinned-gate.sh",
   "test-dependency-pinned-gate.sh",
@@ -139,8 +146,9 @@ const RENDERED_WORKFLOWS: readonly string[] = [
   // The CodeQL advanced-setup workflow (issue #16). Carries only the
   // `__DEFAULT_BRANCH__` placeholder; its runtime detect step narrows
   // the analyzed set to the languages actually in the tracked tree
-  // (with `actions` as an unconditional floor, so the set is never
-  // empty), so it ships unconditionally like the guards.
+  // outside the repo's `codeql-paths-ignore` patterns (with `actions` as
+  // an unconditional floor, so the set is never empty), so it ships
+  // unconditionally like the guards.
   "codeql.yml",
 ];
 
@@ -192,8 +200,9 @@ export const SWEEPER_WORKFLOW_PATH = ".github/workflows/sweep.yml";
 /**
  * A rendered `.yml` asset that lands at a fixed non-workflow path (not
  * under `.github/workflows/`): the asset name maps to an explicit target
- * path. Rendered and token-asserted the same as a workflow — the only
- * difference is the destination.
+ * path. Rendered and token-asserted the same as a workflow, after which
+ * {@link renderRepoSettings} puts the repo's own settings in the slots the
+ * asset carries.
  *
  * The CodeQL config must land at exactly the path the workflow's
  * `config-file:` line references (`./.github/codeql/codeql-config.yml`);
@@ -319,8 +328,9 @@ export interface SweeperOptions {
  * Everything {@link buildDesiredFiles} takes besides the per-repo
  * context: the per-org render inputs ({@link OrgRenderOptions}, each
  * with a baked default), the sweeper inputs ({@link SweeperOptions}),
- * and the community-file content, which has NO baked default — its
- * source is the target org's `.github` repo, read at sweep time
+ * the repo's own settings, and the community-file content, which has NO
+ * baked default — its source is the target org's `.github` repo, read at
+ * sweep time
  * (`community.ts`), and an absent or empty map simply seeds nothing.
  */
 export interface DesiredFilesOptions extends OrgRenderOptions, SweeperOptions {
@@ -331,6 +341,12 @@ export interface DesiredFilesOptions extends OrgRenderOptions, SweeperOptions {
    * community file is seeded on this pass.
    */
   readonly communityFiles?: CommunityFileContent;
+  /**
+   * The converging repo's own settings, the one input here that differs
+   * between repos of an org. Absent, or with a key absent, the files that
+   * key governs are the standard payload. `requiredChecks` governs none.
+   */
+  readonly repoConfig?: RepoConfig;
 }
 
 /**
@@ -436,9 +452,9 @@ export function sweeperPolicyReleasesHold(
  * Build the full set of files the converger wants present in a target
  * repo, for the given per-repo context. Each rendered template's own
  * text is asserted free of unresolved tokens (an unresolved token
- * throws, failing the repo's converge), while an org-config value it
- * renders verbatim may still hold a `__…__` run; verbatim scripts are
- * shipped as-is.
+ * throws, failing the repo's converge), while an org-config value or a
+ * repo setting it renders verbatim may still hold a `__…__` run; scripts
+ * ship as they are but for the repo's settings.
  *
  * The returned list is stable-ordered (dependabot, then workflows, then
  * the sweeper workflow when this repo is the sweeper, then
@@ -447,7 +463,8 @@ export function sweeperPolicyReleasesHold(
  * deterministic.
  *
  * @param ctx the per-repo substitution values.
- * @param options the per-org inputs (issue #87's multi-org fanout):
+ * @param options the per-org inputs and the repo's own settings, which
+ *   default to none:
  *   the render inputs pass through to the render pipeline, every one
  *   optional with a baked default, so omitting them yields the
  *   single-org rendered payload byte-for-byte; `communityFiles` is the
@@ -459,15 +476,18 @@ export function buildDesiredFiles(
   options: DesiredFilesOptions = {},
 ): DesiredFile[] {
   const files: DesiredFile[] = [];
+  const repoConfig = options.repoConfig ?? {};
 
   // dependabot.yml — composite ecosystem expansion under .github/. The
-  // render asserts its own templates resolved: an org-config value it
-  // passes through verbatim may hold a `__…__` run.
+  // render asserts its own templates resolved: an org-config value or one
+  // of the repo's npm directories, passed through verbatim, may hold a
+  // `__…__` run.
   const dependabot = renderDependabotYml(
     readAssetText("dependabot.yml"),
     readAssetText("ecosystem-block.yml"),
     ctx,
     options,
+    repoConfig.dependabotNpmDirectories,
   );
   files.push({
     path: ".github/dependabot.yml",
@@ -535,11 +555,17 @@ export function buildDesiredFiles(
 
   // Rendered config/YAML at fixed non-workflow paths (e.g. the CodeQL
   // config at .github/codeql/codeql-config.yml — the path the CodeQL
-  // workflow's config-file: line references).
+  // workflow's config-file: line references). The repo's settings go in
+  // after the token pass and its assertion, so a setting renders as the
+  // repo wrote it, whatever `__…__` run it holds.
   for (const { asset, path } of RENDERED_AT_PATH) {
     const rendered = renderTemplate(readAssetText(asset), ctx);
     assertNoUnresolvedTokens(rendered, path);
-    files.push({ path, content: rendered, executable: false });
+    files.push({
+      path,
+      content: renderRepoSettings(asset, rendered, repoConfig),
+      executable: false,
+    });
   }
 
   // Verbatim YAML at fixed non-workflow paths (the codeartifact-auth
@@ -550,11 +576,11 @@ export function buildDesiredFiles(
     files.push({ path, content: readAssetText(asset), executable: false });
   }
 
-  // Verbatim scripts under .github/scripts/, executable.
-  for (const name of VERBATIM_SCRIPTS) {
+  // Scripts under .github/scripts/, executable.
+  for (const name of SCRIPTS) {
     files.push({
       path: `.github/scripts/${name}`,
-      content: readAssetText(name),
+      content: renderRepoSettings(name, readAssetText(name), repoConfig),
       executable: true,
     });
   }

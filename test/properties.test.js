@@ -91,7 +91,13 @@ test("PROPERTY_NAMES no longer carries a separate org-default property", () => {
   // Issue #68 retired the org-level default property: selection reads one
   // property at both levels, so a second name here would be a second
   // source of truth to drift.
-  assert.deepEqual(Object.keys(PROPERTY_NAMES).sort(), ["mode", "privateCodeSecurity", "version"]);
+  assert.deepEqual(Object.keys(PROPERTY_NAMES).sort(), [
+    "mode",
+    "privateCodeSecurity",
+    "repoFileHash",
+    "version",
+  ]);
+  assert.equal(PROPERTY_NAMES.repoFileHash, "gh-repo-config-repo-file-hash");
   assert.equal(PROPERTY_NAMES.privateCodeSecurity, "gh-repo-config-private-code-security");
 });
 
@@ -114,7 +120,7 @@ test("readPrivateCodeSecurityDefault reads its own property's schema, with prove
   }
 });
 
-test("readAllRepoValues projects mode, version and private code security, unset -> undefined", async () => {
+test("readAllRepoValues projects each property, unset -> undefined", async () => {
   const fetch = fakeFetch([
     {
       match: "/properties/values?",
@@ -124,6 +130,7 @@ test("readAllRepoValues projects mode, version and private code security, unset 
           properties: [
             { property_name: PROPERTY_NAMES.mode, value: "opt-in" },
             { property_name: PROPERTY_NAMES.version, value: "0.1.0" },
+            { property_name: PROPERTY_NAMES.repoFileHash, value: "0123abcd" },
             { property_name: PROPERTY_NAMES.privateCodeSecurity, value: "enable" },
           ],
         },
@@ -137,9 +144,83 @@ test("readAllRepoValues projects mode, version and private code security, unset 
   const client = new OrgPropertiesClient({ org: "Org", token: "t", fetch });
   const values = await client.readAllRepoValues();
   assert.deepEqual(values, [
-    { repo: "r1", mode: "opt-in", version: "0.1.0", privateCodeSecurity: "enable" },
-    { repo: "r2", mode: undefined, version: undefined, privateCodeSecurity: undefined },
+    {
+      repo: "r1",
+      mode: "opt-in",
+      version: "0.1.0",
+      repoFileHash: "0123abcd",
+      privateCodeSecurity: "enable",
+    },
+    {
+      repo: "r2",
+      mode: undefined,
+      version: undefined,
+      repoFileHash: undefined,
+      privateCodeSecurity: undefined,
+    },
   ]);
+});
+
+test("assertRepoFileHashDefined passes on a defined property, and otherwise throws naming it and the org", async () => {
+  const clientFor = (route) =>
+    new OrgPropertiesClient({
+      org: "Org",
+      token: "t",
+      fetch: fakeFetch([{ match: "/properties/schema/gh-repo-config-repo-file-hash", ...route }]),
+    });
+  await clientFor({ body: { value_type: "string" } }).assertRepoFileHashDefined();
+  await assert.rejects(
+    () => clientFor({ status: 404, body: {} }).assertRepoFileHashDefined(),
+    /gh-repo-config-repo-file-hash is not defined on Org/,
+  );
+  await assert.rejects(
+    () => clientFor({ status: 403, statusText: "Forbidden", body: {} }).assertRepoFileHashDefined(),
+    /gh-repo-config-repo-file-hash schema on Org: 403 Forbidden/,
+  );
+});
+
+test("stampVersion writes both stamps at once, each repo with its own file's hash or unset", async () => {
+  const fetch = fakeFetch([{ match: "/properties/values", method: "PATCH", body: {} }]);
+  const client = new OrgPropertiesClient({ org: "Org", token: "t", fetch });
+  const hashes = new Map([
+    ["b", "0123abcd"],
+    ["c", "ffffffff"],
+    ["d", "0123abcd"],
+  ]);
+  await client.stampVersion(["a", "b", "c", "d", "e"], "9.9.9", hashes);
+  const body = (repository_names, hash) => ({
+    repository_names,
+    properties: [
+      { property_name: "gh-repo-config-version", value: "9.9.9" },
+      { property_name: "gh-repo-config-repo-file-hash", value: hash },
+    ],
+  });
+  assert.deepEqual(
+    fetch.calls.map((c) => JSON.parse(c.body)),
+    [body(["a", "e"], null), body(["b", "d"], "0123abcd"), body(["c"], "ffffffff")],
+  );
+});
+
+test("a failed stamp of one hash's repos reports every other hash's repos as stamped or not attempted", async () => {
+  const fetch = async (_url, init) => {
+    const ok = !JSON.parse(init.body).repository_names.includes("b");
+    return { ok, status: ok ? 200 : 500, statusText: ok ? "OK" : "Server Error" };
+  };
+  const client = new OrgPropertiesClient({ org: "Org", token: "t", fetch });
+  const hashes = new Map([
+    ["b", "0123abcd"],
+    ["c", "ffffffff"],
+  ]);
+  await assert.rejects(
+    () => client.stampVersion(["a", "b", "c", "d"], "9.9.9", hashes),
+    (err) => {
+      assert.ok(err instanceof PartialStampError);
+      assert.deepEqual(err.stamped, ["a", "d"]);
+      assert.deepEqual(err.failedBatch, ["b"]);
+      assert.deepEqual(err.notAttempted, ["c"]);
+      return true;
+    },
+  );
 });
 
 test("stampVersion batches at the 30-repo cap", async () => {

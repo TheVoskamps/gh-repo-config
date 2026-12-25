@@ -7,7 +7,8 @@
  * `CURRENT_VERSION`. That "behind" test is the only comparison this
  * module needs to answer, so it deliberately parses just the
  * `MAJOR.MINOR.PATCH` core and ignores pre-release/build metadata. The
- * org config hash a stamp carries as build metadata (`+cfg.<hash>`) is
+ * org config hash a stamp carries as build metadata (`+cfg.<hash>`), and
+ * the hash of the repo's own settings file in its second stamp, are
  * compared separately, in `./stamp/decide.ts`.
  *
  * Ignoring the rest is safe only because the version the fan-out stamps
@@ -60,7 +61,8 @@ function parseCore(version: string | undefined | null): SemverCore | undefined {
 /**
  * Decide whether a repo's applied stamp is *behind* the converger's
  * current version and therefore due for (re-)convergence. A repo that is
- * not behind can still be due, on its stamp's config hash.
+ * not behind can still be due, on its stamp's config hash or on the hash of
+ * its own settings file.
  *
  * @param stamp   the repo's `gh-repo-config-version` value, or
  *   `undefined`/empty when the property is unset (never converged, or

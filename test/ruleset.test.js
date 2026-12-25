@@ -840,3 +840,74 @@ test("converge: integration_id inside required_status_checks entries is never dr
   assert.equal(result.outcome, "unchanged");
   assert.equal(calls.length, 0);
 });
+
+// ---------------------------------------------------------------------
+// A repo's own required checks
+// ---------------------------------------------------------------------
+
+const contexts = (body) =>
+  body.rules
+    .find((r) => r.type === "required_status_checks")
+    .parameters.required_status_checks.map((c) => c.context);
+
+const STANDARD = contexts(buildDesiredRuleset(APPS));
+
+test("a repo's required checks follow the standard ones, each once, and change nothing else", () => {
+  const body = buildDesiredRuleset(APPS, ["ci", STANDARD[0], "ci", "e2e"]);
+  assert.deepEqual(contexts(body), [...STANDARD, "ci", "e2e"]);
+  const withoutChecks = (b) => ({
+    ...b,
+    rules: b.rules.map((r) =>
+      r.type === "required_status_checks"
+        ? { ...r, parameters: { ...r.parameters, required_status_checks: [] } }
+        : r,
+    ),
+  });
+  assert.deepEqual(withoutChecks(body), withoutChecks(buildDesiredRuleset(APPS)));
+});
+
+test("converge: a repo's required check is restored when removed by hand, and removed when dropped from its file", async () => {
+  const converge = async (live, requiredChecks) => {
+    const { client, calls } = fakeClient({
+      listRulesets: async () => [{ id: 7, name: RULESET_NAME, source_type: "Repository" }],
+      getRuleset: async () => ({
+        id: 7,
+        source_type: "Repository",
+        ...buildDesiredRuleset(APPS, live),
+      }),
+    });
+    const args = [client, "O", "r", "main", APPS, false, requiredChecks];
+    const { outcome } = await convergeProtectMainRuleset(...args);
+    return { outcome, written: calls.map((c) => contexts(c.body)) };
+  };
+  assert.deepEqual(await converge([], ["ci"]), {
+    outcome: "updated",
+    written: [[...STANDARD, "ci"]],
+  });
+  assert.deepEqual(await converge(["ci", "e2e"], ["ci"]), {
+    outcome: "updated",
+    written: [[...STANDARD, "ci"]],
+  });
+  assert.deepEqual(await converge(["ci"], undefined), {
+    outcome: "updated",
+    written: [STANDARD],
+  });
+  assert.deepEqual(await converge(["ci"], ["ci"]), { outcome: "unchanged", written: [] });
+});
+
+test("converge: a repo's required checks create no ruleset where an org ruleset governs", async () => {
+  const { client, calls } = fakeClient({
+    listRulesets: async () => [
+      {
+        id: 9,
+        name: "org-wide",
+        source_type: "Organization",
+        target: "branch",
+        enforcement: "active",
+      },
+    ],
+  });
+  const args = [client, "O", "r", "main", APPS, false, ["ci"]];
+  assert.equal((await convergeProtectMainRuleset(...args)).outcome, "org-governed");
+  assert.deepEqual(calls, []);
+});
