@@ -35,8 +35,9 @@ const runScript = (name) => {
 };
 
 // Stands in for `gh`: appends its arguments to calls.log, and answers a
-// package.json read from <ref>.json, a property read from properties.json,
-// and a tag creation from whether tag-exists is present.
+// package.json read from <ref>.json (a 404 without one, a 500 while api-down
+// is present), a property read from properties.json, and a tag creation from
+// whether tag-exists is present.
 const FAKE_GH = `#!/usr/bin/env bash
 args="$*"
 printf '%s\\n' "$args" >>"$FAKE_DIR/calls.log"

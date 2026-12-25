@@ -59,7 +59,8 @@ jobs:
           set -euo pipefail
           # Prints the version in package.json at a commit, or nothing when
           # the commit has no package.json, the file has no version, or the
-          # commit is the all-zero one a branch's first push reports.
+          # commit is the all-zero one a branch's first push reports. Any
+          # other failed read returns 1, which fails the run.
           version_at() {
             local file="${RUNNER_TEMP}/package.json" err="${RUNNER_TEMP}/gh-api.err"
             if gh api -H "Accept: application/vnd.github.raw+json" \
