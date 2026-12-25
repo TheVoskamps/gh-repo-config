@@ -47,9 +47,8 @@ export interface OrgRenderOptions {
    * The org's named Dependabot groups (issue #88), rendered into every
    * armed ecosystem's `groups:` map ahead of the `*-minor-and-patch`
    * catch-all. Defaults to {@link DEFAULT_NAMED_DEPENDABOT_GROUPS}. An
-   * empty map renders no named groups at all (the placeholder line is
-   * dropped, like any other empty block); a group whose pattern list is
-   * empty makes the render throw (see {@link renderGroupsWithExclude}).
+   * empty map renders no named groups at all; a group whose pattern list
+   * is empty makes the render throw (see {@link renderGroupsWithExclude}).
    */
   readonly namedDependabotGroups?: NamedDependabotGroups;
   /**
@@ -827,7 +826,8 @@ function renderExcludePatternsBlock(patterns: readonly string[], quote: QuoteSca
  * @param additionalGroups the org's `additional-dependabot-groups`.
  * @throws naming `dependabot-ignore` and the pattern, and for an overlap
  *   the group and the key it belongs to: `additional-dependabot-groups`,
- *   or `named-dependabot-groups` for an effective named group.
+ *   or `named-dependabot-groups` for an effective named group. A pattern
+ *   in groups of both names the additional one.
  */
 export function assertDependabotIgnore(
   patterns: readonly string[],
@@ -835,8 +835,8 @@ export function assertDependabotIgnore(
   additionalGroups: NamedDependabotGroups = {},
 ): void {
   const groupsByKey = {
-    "named-dependabot-groups": namedGroups,
     "additional-dependabot-groups": additionalGroups,
+    "named-dependabot-groups": namedGroups,
   };
   const seen = new Set<string>();
   for (const pattern of patterns) {
@@ -896,18 +896,28 @@ export function assertDependabotCooldownExclude(patterns: readonly string[]): vo
 }
 
 /**
+ * The key YAML reads from a group name rendered bare: the name without
+ * its surrounding spaces and tabs, then without one matching pair of
+ * surrounding quotes. Escapes inside the quotes are left as written.
+ */
+function yamlGroupKey(name: string): string {
+  return name.replace(/^[ \t]+|[ \t]+$/g, "").replace(/^(["'])(.*)\1$/s, "$2");
+}
+
+/**
  * Check that no `additional-dependabot-groups` name is one another
  * rendered group uses: an effective named group, any armed ecosystem's
  * `-minor-and-patch` or `-security` catch-all, or another additional
- * group. A repeated name would be a duplicate key in the `groups:` map.
- * Both `parseOrgConfig` and {@link renderDependabotYml} run this.
+ * group. A repeated name would be a duplicate key in the `groups:` map,
+ * so names are compared as {@link yamlGroupKey} reads them. Both
+ * `parseOrgConfig` and {@link renderDependabotYml} run this.
  *
  * @param namedGroups the effective named groups, as in
  *   {@link assertDependabotIgnore}.
  * @param resolveName maps a configured name to the name it renders as.
  *   {@link renderDependabotYml} resolves per-repo tokens with it, so an
  *   additional name that renders as another group's name on a repo is
- *   rejected there; the default compares names as configured.
+ *   rejected there; the default leaves tokens unresolved.
  * @throws naming `additional-dependabot-groups` and the group, by its
  *   configured name.
  */
@@ -917,17 +927,17 @@ export function assertAdditionalDependabotGroups(
   resolveName: (name: string) => string = (name) => name,
 ): void {
   const taken = new Set([
-    ...Object.keys(namedGroups).map(resolveName),
+    ...Object.keys(namedGroups).map((name) => yamlGroupKey(resolveName(name))),
     ...DEPENDABOT_ECOSYSTEMS.flatMap((eco) => [`${eco}-minor-and-patch`, `${eco}-security`]),
   ]);
   for (const name of Object.keys(additionalGroups)) {
-    const rendered = resolveName(name);
-    if (taken.has(rendered)) {
+    const key = yamlGroupKey(resolveName(name));
+    if (taken.has(key)) {
       throw new Error(
         `org config "additional-dependabot-groups": group name ${JSON.stringify(name)} is already used by another rendered group`,
       );
     }
-    taken.add(rendered);
+    taken.add(key);
   }
 }
 

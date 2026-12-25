@@ -997,6 +997,17 @@ test("additional-dependabot-groups renders ahead of the effective named groups i
   assert.deepEqual(groupNamesOf(blockFor(asNamed, "npm")).slice(0, 2), ["7", "example-org"]);
 });
 
+test("several additional groups render in the order the same map renders in as named-dependabot-groups", () => {
+  const groups = { zeta: ["z"], alpha: ["a"], mid: ["m"] };
+  const added = renderWith({ additionalDependabotGroups: groups });
+  const asNamed = renderWith({ namedDependabotGroups: groups });
+  for (const eco of DEPENDABOT_ECOSYSTEMS) {
+    const names = groupNamesOf(blockFor(added, eco)).slice(0, 3);
+    assert.deepEqual(names, ["zeta", "alpha", "mid"], eco);
+    assert.deepEqual(names, groupNamesOf(blockFor(asNamed, eco)).slice(0, 3), eco);
+  }
+});
+
 test("with neither dependabot-cooldown-exclude nor additional-dependabot-groups set, the whole file is the baseline text", () => {
   const blocks = DEPENDABOT_ECOSYSTEMS.map((eco) => {
     const rich = ["npm", "pip"].includes(eco);
@@ -1133,6 +1144,69 @@ test("renderDependabotYml rejects an additional group name in use, or an ignored
     messageOf(() => parseOrgConfig(JSON.stringify(config))),
     message,
   );
+});
+
+test("a dependabot-ignore pattern in both an additional and a named group is rejected naming the additional one", () => {
+  const mine = { mine: ["vite"] };
+  const config = { "additional-dependabot-groups": mine, "dependabot-ignore": ["vite"] };
+  for (const reject of [
+    () => renderWith({ additionalDependabotGroups: mine, dependabotIgnore: ["vite"] }),
+    () => parseOrgConfig(JSON.stringify(config)),
+  ]) {
+    assert.throws(
+      reject,
+      /"dependabot-ignore": pattern "vite" appears in "additional-dependabot-groups" group "mine"/,
+    );
+  }
+});
+
+test("an additional group name that YAML reads as a name in use is rejected, whatever spaces or quotes surround it", () => {
+  const inUse = (name) =>
+    `org config "additional-dependabot-groups": group name ${JSON.stringify(name)} is already used by another rendered group`;
+  for (const name of ["aws-cdk ", "\taws-cdk", '"aws-cdk"', "'aws-cdk'", ' "npm-security" ']) {
+    const groups = { [name]: ["p"] };
+    assert.equal(
+      messageOf(() => renderWith({ additionalDependabotGroups: groups })),
+      inUse(name),
+    );
+    assert.equal(
+      messageOf(() => parseOrgConfig(JSON.stringify({ "additional-dependabot-groups": groups }))),
+      inUse(name),
+    );
+  }
+  for (const name of ["__GH_REPO__ ", '"__GH_REPO__"']) {
+    const options = { additionalDependabotGroups: { [name]: ["p"] } };
+    assert.equal(
+      messageOf(() => renderWith(options, { ...CTX, repo: "codeql-action" })),
+      inUse(name),
+    );
+    assert.doesNotThrow(() => renderWith(options, { ...CTX, repo: "else" }));
+  }
+  // The name already in use can be the one carrying the spaces or quotes.
+  for (const [first, second] of [
+    ["own ", "own"],
+    ['"own"', "own"],
+  ]) {
+    assert.equal(
+      messageOf(() =>
+        renderWith({
+          additionalDependabotGroups: { [second]: ["p"] },
+          namedDependabotGroups: { [first]: ["q"] },
+        }),
+      ),
+      inUse(second),
+    );
+    assert.equal(
+      messageOf(() =>
+        renderWith({ additionalDependabotGroups: { [first]: ["p"], [second]: ["q"] } }),
+      ),
+      inUse(second),
+    );
+  }
+  // YAML keeps a space inside the quotes, and a quote with no partner.
+  for (const name of ['"aws-cdk "', "aws-cdk'"]) {
+    assert.doesNotThrow(() => renderWith({ additionalDependabotGroups: { [name]: ["p"] } }));
+  }
 });
 
 test("an additional group whose per-repo token renders as a name in use on the repo is rejected there", () => {
