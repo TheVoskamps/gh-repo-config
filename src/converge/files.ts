@@ -151,7 +151,7 @@ const RENDERED_WORKFLOWS: readonly string[] = [
 const AUTO_REBASE_WORKFLOW_ASSET = "auto-rebase-prs.yml";
 
 /**
- * The workflows that run as the org's PR-automation App (issue #25).
+ * The workflows that run as the org's PR-automation App.
  * Rendered separately from {@link RENDERED_WORKFLOWS} because they carry
  * per-org App-identity placeholders, and some of them
  * {@link PR_AUTOMATION_CONSTANTS} (via {@link renderPrAutomationTemplate}),
