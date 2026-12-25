@@ -85,11 +85,13 @@ export {
   describePrivateCodeSecurityProvenanceFailure,
   describeStaleConfigurations,
   describeConvergeResult,
+  describeLabelResult,
   type SweepReport,
   type SweepRepoResult,
   type SweepConvergeResult,
   type SweepGhasResult,
   type SweepDefaultSetupResult,
+  type SweepLabelResult,
   type SweepRulesetResult,
   type SweepOptions,
 } from "./sweep.js";
@@ -122,6 +124,7 @@ export {
   DEPENDABOT_REGISTRY_ECOSYSTEMS,
   DEFAULT_NAMED_DEPENDABOT_GROUPS,
   DEFAULT_PR_AUTOMATION_IDENTITY,
+  DO_NOT_MERGE_LABEL,
   NAMED_DEPENDABOT_GROUPS,
   PR_AUTOMATION_CONSTANTS,
   REPO_CONTEXT_TOKENS,
@@ -195,6 +198,14 @@ export {
   type DefaultSetupConvergeResult,
   type StaleConfigurationsResult,
 } from "./converge/default-setup.js";
+
+export {
+  LabelsClient,
+  convergeDoNotMergeLabel,
+  type LabelsClientOptions,
+  type NewLabel,
+  type LabelConvergeResult,
+} from "./github/labels.js";
 
 export {
   RulesetsClient,

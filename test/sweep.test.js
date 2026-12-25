@@ -5,6 +5,9 @@ import {
   runSweepFromEnv,
   convergeGhasSettings,
   convergeDefaultSetup,
+  convergeDoNotMergeLabel,
+  LabelsClient,
+  DO_NOT_MERGE_LABEL,
   CODE_SECURITY_ENABLE_RETRY_DELAYS_MS,
   describeDefaultModeProvenanceFailure,
   describePrivateCodeSecurityProvenanceFailure,
@@ -284,6 +287,106 @@ test("a file-converge failure marks the repo failed even when convergeGhas succe
   assert.equal(report.ghasResults[0].repo, "fixture-opt-in");
 });
 
+/**
+ * Sweep one due repo, the real label step running against a fake labels API
+ * that answers the read with `readStatus` and the create with
+ * `createStatus`, beside stubs of the other converge steps that record
+ * which of them ran.
+ */
+async function labelSweep({ readStatus, createStatus = 201, dryRun = false }) {
+  const client = fakeClient({
+    defaultMode: "opt-out",
+    repos: [{ repo: "fixture-due", mode: "opt-in", version: "0.1.0" }],
+  });
+  const requests = [];
+  const labelsClient = new LabelsClient({
+    token: "test-token",
+    fetch: async (_url, init = {}) => {
+      const method = init.method ?? "GET";
+      requests.push(method);
+      const status = method === "GET" ? readStatus : createStatus;
+      return { ok: status < 300, status, statusText: "" };
+    },
+  });
+  const ran = [];
+  const logs = [];
+  const report = await runSweep(client, "TheVoskamps", V, {
+    dryRun,
+    log: (m) => logs.push(m),
+    converge: () => void ran.push("files"),
+    convergeGhas: () => void ran.push("ghas"),
+    convergeDefaultSetup: () => void ran.push("default-setup"),
+    convergeLabel: (repo) => convergeDoNotMergeLabel(labelsClient, "TheVoskamps", repo, dryRun),
+    convergeRuleset: () => void ran.push("ruleset"),
+  });
+  return { report, logs, ran, requests };
+}
+
+test("a created label is reported on the repo's log line and in the sweep report", async () => {
+  const { report, logs, ran, requests } = await labelSweep({ readStatus: 404 });
+  assert.deepEqual(requests, ["GET", "POST"]);
+  assert.deepEqual(report.labelResults, [
+    { repo: "fixture-due", result: { label: DO_NOT_MERGE_LABEL, outcome: "created" } },
+  ]);
+  assert.ok(logs.includes(`  fixture-due: label ${DO_NOT_MERGE_LABEL}: created`));
+  assert.deepEqual(ran, ["files", "ghas", "default-setup", "ruleset"]);
+  assert.deepEqual(report.stamped, ["fixture-due"]);
+});
+
+test("a label the repo already has is reported as such and not written", async () => {
+  const { report, logs, requests } = await labelSweep({ readStatus: 200 });
+  assert.deepEqual(requests, ["GET"]);
+  assert.equal(report.labelResults[0].result.outcome, "already-exists");
+  assert.ok(logs.includes(`  fixture-due: label ${DO_NOT_MERGE_LABEL}: already exists`));
+  assert.deepEqual(report.stamped, ["fixture-due"]);
+});
+
+for (const [name, statuses, reason] of [
+  ["read", { readStatus: 500 }, /label convergence failed: Failed to read label .*500/],
+  [
+    "create",
+    { readStatus: 404, createStatus: 403 },
+    /label convergence failed: Failed to create label .*403/,
+  ],
+]) {
+  test(`a failed label ${name} fails the repo, unstamped and with no ruleset step, and the other steps still run`, async () => {
+    const { report, ran } = await labelSweep(statuses);
+    assert.deepEqual(report.failed, ["fixture-due"]);
+    assert.match(report.results[0].reason, reason);
+    assert.deepEqual(report.labelResults, []);
+    assert.deepEqual(ran, ["files", "ghas", "default-setup"]);
+    assert.deepEqual(report.converged, []);
+    assert.deepEqual(report.stamped, []);
+  });
+}
+
+test("the label step still runs, and its result surfaces, when every other converge step fails", async () => {
+  const client = fakeClient({
+    defaultMode: "opt-out",
+    repos: [{ repo: "fixture-due", mode: "opt-in", version: "0.1.0" }],
+  });
+  const boom = () => {
+    throw new Error("boom");
+  };
+  const report = await runSweep(client, "TheVoskamps", V, {
+    log: () => {},
+    converge: boom,
+    convergeGhas: boom,
+    convergeDefaultSetup: boom,
+    convergeLabel: () => ({ label: DO_NOT_MERGE_LABEL, outcome: "created" }),
+  });
+  assert.equal(report.labelResults.length, 1);
+  assert.deepEqual(report.failed, ["fixture-due"]);
+});
+
+test("a dry run reports the label it would create and writes nothing", async () => {
+  const { report, logs, requests } = await labelSweep({ readStatus: 404, dryRun: true });
+  assert.deepEqual(requests, ["GET"]);
+  assert.equal(report.labelResults[0].result.outcome, "created");
+  assert.ok(logs.includes(`  fixture-due: label ${DO_NOT_MERGE_LABEL}: would be created`));
+  assert.deepEqual(report.failed, []);
+});
+
 test("a declared default of opt-in converges the unset repo", async () => {
   const client = fakeClient({
     defaultMode: "opt-in",
@@ -539,6 +642,13 @@ test("runSweepFromEnv drives runSweep against the real CURRENT_VERSION", async (
         json: async () => ({ next_analysis_url: null, confirm_delete_url: null }),
       };
     }
+    // Label convergence: the repo has no such label, so it is created.
+    if (url.endsWith(`/fixture-behind/labels/${DO_NOT_MERGE_LABEL}`) && method === "GET") {
+      return { ok: false, status: 404, statusText: "Not Found", json: async () => ({}) };
+    }
+    if (url.endsWith("/fixture-behind/labels") && method === "POST") {
+      return { ok: true, status: 201, statusText: "Created", json: async () => ({}) };
+    }
     // Org installations: resolve both the converger and AUTOMERGE App
     // slugs to app_ids for the ruleset bypass actors, with the
     // PR-automation App granted everything its preflight requires.
@@ -733,6 +843,12 @@ test("runSweepFromEnv drives runSweep against the real CURRENT_VERSION", async (
       "/language:actions",
     ]);
     assert.ok(!calls.some((c) => c.method === "DELETE" && c.url.endsWith("/analyses/12")));
+
+    // The label was absent, so it was created on the one due repo.
+    assert.deepEqual(report.labelResults, [
+      { repo: "fixture-behind", result: { label: DO_NOT_MERGE_LABEL, outcome: "created" } },
+    ]);
+    assert.equal(calls.filter((c) => c.method === "POST" && c.url.endsWith("/labels")).length, 1);
 
     // protect-main ruleset: no existing/org ruleset → created, with both
     // Apps resolved to bypass actors.

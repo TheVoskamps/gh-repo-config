@@ -46,7 +46,8 @@ export const CONVERGER_REQUIRED_PERMISSIONS: Readonly<Record<string, ConvergerPe
   contents: { level: "write", name: "Contents", scope: "repository" },
   // Creating or moving a ref onto a commit that touches .github/workflows/.
   workflows: { level: "write", name: "Workflows", scope: "repository" },
-  // POST …/pulls, and the GraphQL draft / ready-for-review mutations.
+  // POST …/pulls, the GraphQL draft / ready-for-review mutations,
+  // GET …/labels/{name} and POST …/labels.
   pull_requests: { level: "write", name: "Pull requests", scope: "repository" },
   // GET …/commits/{ref}/check-runs.
   checks: { level: "read", name: "Checks", scope: "repository" },

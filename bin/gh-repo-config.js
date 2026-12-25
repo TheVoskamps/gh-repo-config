@@ -6,8 +6,8 @@
 //   sweep    — run the selection-loop sweep over an org, reading the
 //              org custom properties that drive it, applying the
 //              precedence table + version and config-hash skip,
-//              converging each due repo's files and
-//              GHAS/merge-button settings,
+//              converging each due repo's files,
+//              GHAS/merge-button settings and do-not-merge label,
 //              stamping processed repos (slice 2, #13), and merging the
 //              converger's own green open PRs (#24). Reads config from
 //              the environment (GH_REPO_CONFIG_ORG, GH_REPO_CONFIG_TOKEN,
@@ -29,6 +29,7 @@ import {
   CURRENT_VERSION,
   describeConvergeResult,
   describeDefaultModeProvenanceFailure,
+  describeLabelResult,
   describePrivateCodeSecurityProvenanceFailure,
   describeStaleConfigurations,
   runPreflightFromEnv,
@@ -91,6 +92,13 @@ switch (command) {
         }
         if (result.outcome !== "skipped" && result.outcome !== "failed") {
           console.log(`  ${repo}: ${describeStaleConfigurations(result, report.dryRun)}`);
+        }
+      }
+      // The repos whose do-not-merge label the sweep created, or in a dry
+      // run would.
+      for (const { repo, result } of report.labelResults) {
+        if (result.outcome === "created") {
+          console.log(`  ${repo}: ${describeLabelResult(result, report.dryRun)}`);
         }
       }
       // protect-main ruleset convergence outcome (issue #16).
