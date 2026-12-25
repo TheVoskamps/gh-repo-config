@@ -30,7 +30,10 @@ export interface LabelsClientOptions {
   readonly fetch?: typeof fetch;
 }
 
-/** A label as {@link LabelsClient.createLabel} writes it. */
+/**
+ * {@link LabelsClient.createLabel} sends this object unmapped as the
+ * request's JSON body, so every property is named as the API names it.
+ */
 export interface NewLabel {
   readonly name: string;
   /** Six hex digits with no leading `#`, the form the API takes. */
