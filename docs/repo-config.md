@@ -58,7 +58,10 @@ pattern, and the detection may then leave out files at any depth.
 Some patterns are not read that way. One with nothing remaining, such as
 `**`, `//` or a single space, leaves every file out of the detection.
 One whose remainder has an empty, `.` or `..` segment, or that holds a
-NUL character, leaves nothing out of it.
+NUL character, leaves nothing out of it. One that holds a `?`, `[`, `]`
+or backslash also leaves out the path that has a backslash before each
+of those characters: `app/[id]` leaves out `app/\[id\]/h.py` as well as
+`app/[id]/h.py`.
 
 ### `allowed-nested-pnpm-roots`
 
