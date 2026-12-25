@@ -57,9 +57,9 @@
  *   its own (see {@link DesiredFile.honoredLocations}). Also unlike
  *   every other payload, their content is not an asset of this repo:
  *   it is the target org's own, looked up in the org's `.github` repo at
- *   sweep time and passed in via {@link DesiredFilesOptions.communityFiles}
- *   (issue #90). The org config and a repo's own settings only fill in
- *   parts of the other payloads.
+ *   sweep time and passed in via
+ *   {@link DesiredFilesOptions.communityFiles}. The org config and a
+ *   repo's own settings only fill in parts of the other payloads.
  */
 import { readAssetText } from "./assets.js";
 import type { RepoConfig } from "../config/repo-config.js";
