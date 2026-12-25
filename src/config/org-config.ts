@@ -85,9 +85,11 @@ export interface OrgConfig {
   readonly namedDependabotGroups?: NamedDependabotGroups;
   /**
    * Groups added ahead of the effective named groups, which they never
-   * replace. No name, as configured, is one a named or catch-all group
-   * uses; a per-repo token in a name can still render as one, which the
-   * render rejects.
+   * replace. They come first because Dependabot puts a dependency in the
+   * first group it matches. No name, as configured, is one a named or
+   * catch-all group uses, since a repeated name would be a duplicate key
+   * in the rendered `groups:` map. A per-repo token in a name can still
+   * render as another group's name, which the render rejects.
    */
   readonly additionalDependabotGroups?: NamedDependabotGroups;
   /**

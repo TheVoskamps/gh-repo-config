@@ -55,9 +55,11 @@ export interface OrgRenderOptions {
   /**
    * Groups rendered into every armed ecosystem's `groups:` map ahead of
    * the effective named groups, which they add to rather than replace.
-   * Checked by {@link assertAdditionalDependabotGroups}. Absent or empty
-   * adds none; a group whose pattern list is empty makes the render
-   * throw.
+   * They come first because Dependabot puts a dependency in the first
+   * group it matches, so an added group takes a dependency a named group
+   * also matches. Checked by {@link assertAdditionalDependabotGroups}.
+   * Absent or empty adds none; a group whose pattern list is empty makes
+   * the render throw.
    */
   readonly additionalDependabotGroups?: NamedDependabotGroups;
   /**
@@ -100,8 +102,10 @@ export interface OrgRenderOptions {
   readonly dependabotIgnore?: readonly string[];
   /**
    * Dependency-name patterns the cooldown does not delay, rendered as
-   * `exclude:` in every ecosystem's `cooldown:` block. Checked by
-   * {@link assertDependabotCooldownExclude}. Absent renders no `exclude:`.
+   * `exclude:` in every ecosystem's `cooldown:` block. The cooldown
+   * otherwise delays every dependency, the packages an org publishes
+   * itself included. Checked by {@link assertDependabotCooldownExclude}.
+   * Absent renders no `exclude:`.
    */
   readonly dependabotCooldownExclude?: readonly string[];
 }
@@ -858,8 +862,11 @@ const MAX_COOLDOWN_EXCLUDE = 150;
 /**
  * Check a `dependabot-cooldown-exclude` pattern list: it holds at least
  * one pattern and at most {@link MAX_COOLDOWN_EXCLUDE}, none empty and
- * none listed twice. Both `parseOrgConfig` and {@link renderDependabotYml}
- * run this.
+ * none listed twice. The maximum is Dependabot's own. An empty list would
+ * render a valueless `exclude:` key, and an empty or repeated pattern
+ * excludes nothing more, so each is a mistake in the org config. Both
+ * `parseOrgConfig` and {@link renderDependabotYml} run this, so a caller
+ * that renders without parsing cannot emit what the parse rejects.
  *
  * @throws naming `dependabot-cooldown-exclude`, and the pattern when it is
  *   a repeat.
@@ -888,19 +895,19 @@ export function assertDependabotCooldownExclude(patterns: readonly string[]): vo
 
 /**
  * Check that no `additional-dependabot-groups` name is one another
- * rendered group uses: an effective named group, or any armed ecosystem's
- * `-minor-and-patch` or `-security` catch-all. A repeated name would be a
- * duplicate key in the `groups:` map. Additional names are not compared
- * with one another. Both `parseOrgConfig` and {@link renderDependabotYml}
- * run this.
+ * rendered group uses: an effective named group, any armed ecosystem's
+ * `-minor-and-patch` or `-security` catch-all, or another additional
+ * group. A repeated name would be a duplicate key in the `groups:` map.
+ * Both `parseOrgConfig` and {@link renderDependabotYml} run this.
  *
  * @param namedGroups the effective named groups, as in
  *   {@link assertDependabotIgnore}.
  * @param resolveName maps a configured name to the name it renders as.
  *   {@link renderDependabotYml} resolves per-repo tokens with it, so an
- *   additional name that renders as a named or catch-all group's name on
- *   a repo is rejected there; the default compares names as configured.
- * @throws naming `additional-dependabot-groups` and the group.
+ *   additional name that renders as another group's name on a repo is
+ *   rejected there; the default compares names as configured.
+ * @throws naming `additional-dependabot-groups` and the group, by its
+ *   configured name.
  */
 export function assertAdditionalDependabotGroups(
   additionalGroups: NamedDependabotGroups,
@@ -912,11 +919,13 @@ export function assertAdditionalDependabotGroups(
     ...DEPENDABOT_ECOSYSTEMS.flatMap((eco) => [`${eco}-minor-and-patch`, `${eco}-security`]),
   ]);
   for (const name of Object.keys(additionalGroups)) {
-    if (taken.has(resolveName(name))) {
+    const rendered = resolveName(name);
+    if (taken.has(rendered)) {
       throw new Error(
         `org config "additional-dependabot-groups": group name ${JSON.stringify(name)} is already used by another rendered group`,
       );
     }
+    taken.add(rendered);
   }
 }
 

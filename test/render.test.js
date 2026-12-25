@@ -1144,6 +1144,21 @@ test("an additional group whose per-repo token renders as a name in use on the r
   assert.doesNotThrow(() => renderWith(options, { ...CTX, repo: "else" }));
 });
 
+test("two additional groups whose names resolve to the same name on a repo are rejected there", () => {
+  for (const [first, second] of [
+    ["example-sdk", "__GH_REPO__-sdk"],
+    ["__GH_REPO__-sdk", "example-sdk"],
+    ["__GH_ORG__-sdk", "__GH_REPO__-sdk"],
+  ]) {
+    const options = { additionalDependabotGroups: { [first]: ["p"], [second]: ["q"] } };
+    assert.equal(
+      messageOf(() => renderWith(options, { ...CTX, org: "example", repo: "example" })),
+      `org config "additional-dependabot-groups": group name "${second}" is already used by another rendered group`,
+    );
+    assert.doesNotThrow(() => renderWith(options, { ...CTX, org: "other", repo: "else" }));
+  }
+});
+
 const cronLines = (text) => text.split("\n").filter((l) => /^\s*- cron:/.test(l));
 
 test("renderAutoRebaseSchedule replaces the template's cron run, one line per entry, in order, at the items' indent", () => {
