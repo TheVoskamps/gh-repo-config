@@ -163,7 +163,11 @@ export interface SweepDefaultSetupResult {
   readonly result: DefaultSetupConvergeResult;
 }
 
-/** One repo's label-convergence outcome, keyed by repo name. */
+/**
+ * Pairs a {@link LabelConvergeResult} with its repo, which the result does
+ * not name, so {@link SweepReport.labelResults} can list many repos. A repo
+ * whose label step threw has no entry and is in {@link SweepReport.failed}.
+ */
 export interface SweepLabelResult {
   readonly repo: string;
   readonly result: LabelConvergeResult;

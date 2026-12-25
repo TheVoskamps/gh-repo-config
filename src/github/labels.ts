@@ -13,7 +13,11 @@
  */
 import { DO_NOT_MERGE_LABEL } from "../converge/render.js";
 
-/** Config for {@link LabelsClient}. */
+/**
+ * Only the token is required, and nothing here names a repo, so one client
+ * serves every repo in a sweep. The overrides let a test run the real
+ * client against a fake API.
+ */
 export interface LabelsClientOptions {
   /**
    * A bearer token with `Pull requests: write` (the converger App). The
@@ -34,7 +38,10 @@ export interface NewLabel {
   readonly description: string;
 }
 
-/** Reads and creates one repo's labels. */
+/**
+ * Can read and create a label but has no method to update or delete one,
+ * so a caller cannot use it to overwrite a label a maintainer customized.
+ */
 export class LabelsClient {
   private readonly token: string;
   private readonly apiBase: string;
@@ -89,7 +96,11 @@ export class LabelsClient {
   }
 }
 
-/** The outcome of converging one repo's label. */
+/**
+ * Describes a success only: {@link convergeDoNotMergeLabel} throws on a
+ * failure, so there is no failed `outcome` for a caller to check. It
+ * carries the label's name so a log line can say which label it is about.
+ */
 export interface LabelConvergeResult {
   readonly label: string;
   /** `created` under a dry run means the real run would create it. */
