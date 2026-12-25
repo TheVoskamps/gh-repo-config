@@ -213,10 +213,9 @@ decides whether a repo's version changes are tagged. It takes no part
 in selection, and the sweep neither reads nor writes it: the rendered
 `tag-on-version-merge` workflow reads it, on the repo it runs in.
 
-It is a `true_false` property whose `default_value` is `false`, which
-makes it `required: true` under the same GitHub constraint
-"Provisioning contract" gives. Defining it is optional: on an org
-without it, no repo is tagged.
+It is defined as a `true_false` property with `required: true` and a
+`default_value` of `false`. Defining it is optional: on an org without
+it, no repo is tagged.
 
 On a repo whose value is `true`, a push to the default branch that
 changes `version` in the root `package.json` gets the tag `v<version>`
