@@ -95,10 +95,11 @@ by hand or dropped from the file goes.
 
 The converger applies each name as written, and never looks up whether
 a check has reported under it. A required name that no check reports
-keeps every pull request on the repo from merging without a bypass of
-the ruleset. Require a job whose name will not change, such as one
-aggregate job that `needs:` the others, and rename a required job and
-its entry here together.
+blocks every pull request on the repo: none merges until an admin, or
+another bypass actor of the ruleset, bypasses the ruleset for it.
+Require a job whose name will not change, such as one aggregate job that
+`needs:` the others, and rename a required job and its entry here
+together.
 
 Where an org-level ruleset governs the repo's default branch, the repo
 has no `protect-main`, so `required-checks` has no effect there.
