@@ -2,7 +2,8 @@
 # (the full armed set, not just the detected ones) and concatenated into
 # __DEPENDABOT_ECOSYSTEMS__ in dependabot.yml. Dependabot no-ops on an
 # ecosystem whose manifest is absent, so arming the full set costs only a
-# longer file and covers a new manifest the moment it lands.
+# longer file and covers a new manifest the moment it lands, save for an
+# npm one outside a repo's own `dependabot-npm-directories`.
 #
 # This is the HARDENED generated baseline: cooldown soak,
 # versioning-strategy, recursive directory coverage, semver-major

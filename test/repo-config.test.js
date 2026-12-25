@@ -309,10 +309,11 @@ const FLOATING = JSON.stringify({ name: "x", dependencies: { "left-pad": "^1.3.0
 const CATALOG = JSON.stringify({ name: "x", dependencies: { "left-pad": "catalog:" } });
 const ROOT_WORKSPACE = "packages:\n  - '**'\ncatalog:\n  left-pad: 1.3.0\n";
 
-/** The gate's npm verdict on `files`, with `roots` allowed. */
-function npmGate(files, roots) {
+/** The gate's npm verdict on `files`, with `roots` allowed and `core.quotePath` as given. */
+function npmGate(files, roots, quotePath = true) {
   return withTempDir((dir) => {
     gitRepo(dir, files);
+    execFileSync("git", ["-C", dir, "config", "core.quotePath", String(quotePath)]);
     const config = roots === undefined ? {} : { allowedNestedPnpmRoots: roots };
     const { status, stdout, stderr } = runScript(rendered(GATE, config), dir, "npm");
     assert.equal(stderr, "");
@@ -342,13 +343,23 @@ test("the pinned gate accepts a nested pnpm root the repo lists and no other", (
 });
 
 test("the pinned gate accepts a listed root whose name git quotes", () => {
-  const names = ["tools/déploy", 'tools/"deploy"', "tools/back\\slash", "tools/a b"];
+  const names = [
+    "tools/déploy",
+    'tools/"deploy"',
+    "tools/back\\slash",
+    "tools/a b",
+    "tools/[ab]*?",
+    "tools/line\n",
+    " tools/deploy",
+  ];
   const root = { "pnpm-workspace.yaml": ROOT_WORKSPACE };
   const nest = (dirs) =>
     Object.fromEntries(dirs.map((dir) => [`${dir}/pnpm-workspace.yaml`, "packages: ['a']\n"]));
   for (const name of [...names, ...HOSTILE.map((s) => s.replaceAll("\0", ""))]) {
     const files = { ...root, ...nest([name]) };
     assert.equal(npmGate(files, [name]).status, 0, name);
+    assert.equal(npmGate(files, [name], false).status, 0, name);
+    assert.equal(npmGate(files, ["tools/other"], false).status, 1, name);
     // A listed path outside the repo takes nothing from the others.
     assert.equal(npmGate(files, ["../out", "..", "/abs", name]).status, 0, name);
     assert.equal(npmGate(files, ["tools/other"]).status, 1, name);
@@ -359,6 +370,55 @@ test("the pinned gate accepts a listed root whose name git quotes", () => {
     const rest = names.filter((other) => other !== name);
     assert.equal(npmGate(all, rest).status, 1, name);
   }
+});
+
+test("the pinned gate accepts no path but a listed root's own pnpm-workspace.yaml", () => {
+  const nested = "packages: ['a']\n";
+  const root = { "pnpm-workspace.yaml": ROOT_WORKSPACE };
+  // Each repo's files, the roots it lists, and the path the gate still refuses.
+  const cases = [
+    // A listed root may hold a directory of the workspace file's name.
+    [{ ...root, "tools/deploy/pnpm-workspace.yaml/pnpm-workspace.yaml": nested }, ["tools/deploy"]],
+    [
+      { ...root, "tools/deploy/pnpm-workspace.yaml/x/pnpm-workspace.yaml": nested },
+      ["tools/deploy"],
+    ],
+    // The gate lists every path that ends in the workspace file's name.
+    [{ ...root, "tools/deploy/xpnpm-workspace.yaml": nested }, ["tools/deploy"]],
+    // A listed name is no pattern.
+    [{ ...root, "tools/deploy/pnpm-workspace.yaml": nested }, ["tools/*", "tools/deplo?"]],
+    // The outer root is listed, and the one below it is not.
+    ...["tools/déploy", "tools/line\n"].map((name) => [
+      { [`tools/pnpm-workspace.yaml`]: nested, [`${name}/pnpm-workspace.yaml`]: nested },
+      ["tools"],
+    ]),
+    ...["tools/déploy", "tools/line\n"].map((name) => [
+      { [`${name}/pnpm-workspace.yaml`]: nested, [`${name}/a/pnpm-workspace.yaml`]: nested },
+      [name],
+    ]),
+  ];
+  for (const [files, roots] of cases) {
+    for (const quotePath of [true, false]) {
+      const { status, stdout } = npmGate(files, roots, quotePath);
+      const label = `${JSON.stringify([Object.keys(files), roots])} ${quotePath}\n${stdout}`;
+      assert.equal(status, 1, label);
+      assert.equal(stdout.match(/is an ancestor of/g)?.length, 1, label);
+    }
+  }
+});
+
+test("the pinned gate judges a nested root whose path starts with a hyphen", () => {
+  const files = {
+    "-tools/pnpm-workspace.yaml": "packages: ['a']\n",
+    "-tools/a/pnpm-workspace.yaml": "packages: ['a']\n",
+  };
+  withTempDir((dir) => {
+    gitRepo(dir, files);
+    const status = (roots) =>
+      runScript(rendered(GATE, { allowedNestedPnpmRoots: roots }), dir, "npm").status;
+    assert.equal(status(["-tools/a"]), 0);
+    assert.equal(status(["-tools"]), 1);
+  });
 });
 
 test("the pinned gate's other checks cover packages at and below an allowed root", () => {
@@ -408,6 +468,8 @@ test("the pinned gate's other checks cover packages at and below an allowed root
   // repo root still serves.
   assert.equal(gate({ "tools/other/package.json": CATALOG }).status, 0);
   assert.equal(gate({ "tools/deploy/package.json": CATALOG }).status, 0);
+  const directory = { "tools/deploy/pnpm-workspace.yaml/x": "x\n" };
+  assert.equal(gate({ ...directory, "tools/deploy/a/package.json": CATALOG }).status, 0);
 });
 
 test("an unresolved catalog reference names where the search for a root ended", () => {

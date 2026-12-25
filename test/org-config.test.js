@@ -968,7 +968,7 @@ test("a repo's own settings file reaches its files, its ruleset and its second s
   );
   assert.match(
     api.written(".github/scripts/dependency-pinned-gate.sh"),
-    /':\(literal\)tools\/deploy\/pnpm-workspace\.yaml'/,
+    / 'tools\/deploy\/pnpm-workspace\.yaml'/,
   );
   assert.match(api.written(".github/dependabot.yml"), /^ {6}- "\/web"$/m);
   const rule = api.rulesetBodies[0].rules.find((r) => r.type === "required_status_checks");

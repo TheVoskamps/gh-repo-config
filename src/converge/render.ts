@@ -32,7 +32,10 @@
  * Org-specific content is injected through {@link OrgRenderOptions}
  * (issue #87's multi-org fanout): every field is optional, and an
  * absent field renders the baked TheVoskamps default byte-for-byte, so
- * a caller that passes nothing gets exactly the single-org output.
+ * a caller that passes nothing gets exactly the single-org output. The
+ * npm directories a repo's own settings file lists are a separate
+ * parameter of {@link renderDependabotYml}. The other settings that file
+ * holds never pass through this module.
  */
 import { quoteScalar } from "./repo-settings.js";
 
@@ -690,9 +693,9 @@ export type NamedDependabotGroups = Readonly<Record<string, readonly string[]>>;
  * Rendered as ONE union block, identically, into every armed ecosystem's
  * `groups:` — not scoped per ecosystem. This mirrors the
  * arm-everything-unconditionally principle {@link DEPENDABOT_ECOSYSTEMS}
- * itself follows: uniform payload everywhere is what guarantees
- * repo-identity. A group whose patterns match nothing in a given
- * ecosystem is inert there (no PR, no error).
+ * itself follows: every managed repo of an org carries the same groups.
+ * A group whose patterns match nothing in a given ecosystem is inert
+ * there (no PR, no error).
  *
  * Named groups cover ALL update types (a lockstep family must move
  * together on majors too, unlike the `*-minor-and-patch` catch-alls).

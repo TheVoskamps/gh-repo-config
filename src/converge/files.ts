@@ -39,7 +39,8 @@
  *   workflow's `config-file:` line references), with the repo's own
  *   settings then put in the slots the asset carries
  *   (`repo-settings.ts`). `dependabot.yml` under `.github/` is the other
- *   bespoke-path rendered file.
+ *   bespoke-path rendered file, whose own render takes the repo's npm
+ *   directories.
  * - **verbatim `.yml` at a fixed non-workflow path** — shipped
  *   byte-for-byte, non-executable, at a bespoke path. The composite
  *   action `.github/actions/codeartifact-auth/action.yml` is the only
@@ -57,8 +58,8 @@
  *   every other payload, their content is not an asset of this repo:
  *   it is the target org's own, looked up in the org's `.github` repo at
  *   sweep time and passed in via {@link DesiredFilesOptions.communityFiles}
- *   (issue #90) — a deliberate, narrow exception to the
- *   no-external-source-of-truth contract, confined to this payload kind.
+ *   (issue #90). The org config and a repo's own settings only fill in
+ *   parts of the other payloads.
  */
 import { readAssetText } from "./assets.js";
 import type { RepoConfig } from "../config/repo-config.js";
@@ -478,8 +479,9 @@ export function buildDesiredFiles(
   const repoConfig = options.repoConfig ?? {};
 
   // dependabot.yml — composite ecosystem expansion under .github/. The
-  // render asserts its own templates resolved: an org-config value it
-  // passes through verbatim may hold a `__…__` run.
+  // render asserts its own templates resolved: an org-config value or one
+  // of the repo's npm directories, passed through verbatim, may hold a
+  // `__…__` run.
   const dependabot = renderDependabotYml(
     readAssetText("dependabot.yml"),
     readAssetText("ecosystem-block.yml"),

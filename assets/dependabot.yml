@@ -14,8 +14,9 @@
 #                            the full set adds no spurious update PRs — it
 #                            just means an ecosystem's first manifest is
 #                            covered the moment it lands, with nothing
-#                            re-installed. A `dependabot.yml` is therefore
-#                            ALWAYS written.
+#                            re-installed, save for an npm one outside a
+#                            repo's own `dependabot-npm-directories`. A
+#                            `dependabot.yml` is therefore ALWAYS written.
 #   __REGISTRIES_BLOCK__     The top-level `registries:` map holding every
 #                            registry in the org config's
 #                            `dependabot-registries`: names that are

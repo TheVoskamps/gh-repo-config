@@ -1117,6 +1117,7 @@ check_nested_pnpm_roots() {
     [ -z "$line" ] && continue
     roots+=("$line")
   done < <(git ls-files '*pnpm-workspace.yaml' | grep -vE "$EXCLUDE_RE" || true)
+  # allowed-nested-pnpm-roots renders here: read each path unquoted too.
 
   local found=0
   local i j a b
@@ -1125,8 +1126,8 @@ check_nested_pnpm_roots() {
       [ "$i" -eq "$j" ] && continue
       a="$(dirname "${roots[$i]}")"
       b="$(dirname "${roots[$j]}")"
-      [ "$a" = "$b" ] && continue
       # allowed-nested-pnpm-roots renders here: accept a listed root.
+      [ "$a" = "$b" ] && continue
       # b is an ancestor of a when a starts with "b/" (root at "." never
       # matches this, since every other root's dirname is non-empty and
       # can't equal "." -- a root literally at the repo root would make

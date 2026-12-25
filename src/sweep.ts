@@ -465,9 +465,9 @@ const CONVERGE_FAILED_REASON =
 
 /**
  * Why the merge pass leaves the PR on {@link CONVERGE_BRANCH} open on a repo
- * that was not due. Its stamp says the default branch already holds the
+ * that was not due. Its stamps say the default branch already holds the
  * current files, so the PR, such as an obsolete one someone reopened, could
- * only replace them, and the stamp would keep later sweeps from noticing.
+ * only replace them, and the stamps would keep later sweeps from noticing.
  */
 const CONVERGE_SKIPPED_REASON =
   "the repo is stamped current, so the PR may be outdated — left open until the repo is next converged";
@@ -1485,9 +1485,10 @@ export async function runSweep(
  *   merging.
  * - `GH_REPO_CONFIG_FILE` — path to the org config file (issue #91,
  *   `./config/org-config.js`), the source of every per-org value. Its
- *   hash is part of each converged repo's stamp. Unset or empty — the
- *   shape an unset Actions expression renders as — means every value
- *   takes its baked default and the stamp is the bare version. Set but
+ *   hash is part of each converged repo's `gh-repo-config-version` stamp.
+ *   Unset or empty — the shape an unset Actions expression renders as —
+ *   means every value takes its baked default and that stamp is the bare
+ *   version. Set but
  *   missing, unreadable, or malformed is a hard error before the first
  *   API call.
  * - `GH_REPO_CONFIG_SWEEPER_REPO` — the sweeper repo (`owner/repo`) this
@@ -1520,8 +1521,9 @@ export async function runSweepFromEnv(env: NodeJS.ProcessEnv = process.env): Pro
 
   // The render inputs the org config supplies, as one object handed to
   // every repo's converge alongside the community files. Each is
-  // optional in `OrgConfig` and optional in `DesiredFilesOptions`, so an
-  // org with no config file renders the baked defaults byte-for-byte.
+  // optional in `OrgConfig` and optional in `DesiredFilesOptions`, so with
+  // no config file each takes its baked default. The repo's own settings
+  // are not among them: they are added per repo, below.
   const renderOptions: OrgRenderOptions = {
     ...(config.namedDependabotGroups
       ? { namedDependabotGroups: config.namedDependabotGroups }

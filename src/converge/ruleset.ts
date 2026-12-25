@@ -2,8 +2,9 @@
  * The `protect-main` ruleset convergence step (issue #16). Pure API
  * mutation — no files, no PR. Creates or converges (in place) the
  * repo-level `protect-main` ruleset to the canonical shape carried in
- * `assets/protect-main-ruleset.json`, or defers (and deletes the repo
- * copy) when an org-level ruleset already governs the default branch.
+ * `assets/protect-main-ruleset.json`, plus the `required-checks` of the
+ * repo's own settings file, or defers (and deletes the repo copy) when an
+ * org-level ruleset already governs the default branch.
  *
  * The decision logic (build the desired body, detect an org ruleset,
  * semantic-compare desired vs existing) is factored into pure functions

@@ -30,8 +30,8 @@
  *   pin the repo holds newer, at its tag's commit, is kept.
  * - **No diff → no branch, no PR.** An already-converged repo gets no
  *   commit, and an open PR left on the work branch is closed: it was
- *   rendered from an earlier config or release, and merging it would undo
- *   the state this tick found converged.
+ *   rendered from an earlier config, repo settings file or release, and
+ *   merging it would undo the state this tick found converged.
  * - **Seed-if-absent, never overwrite (issue #18).** A community/
  *   governance {@link DesiredFile} (one carrying `honoredLocations`) is
  *   written only when the target has no copy at its own path nor at any

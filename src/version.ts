@@ -8,7 +8,8 @@
  *
  * The version is read from this package's own `package.json`, the one
  * source of truth for both the npm package version and the version part
- * of the stamp the sweep writes to target repos. `formatStamp` in
+ * of the `gh-repo-config-version` stamp the sweep writes to target repos.
+ * `formatStamp` in
  * `./stamp/decide.js` adds the org config file's hash to it, when there is
  * one.
  */

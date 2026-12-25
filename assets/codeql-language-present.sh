@@ -59,7 +59,8 @@
 #
 # Presence heuristics via `git ls-files` (tracked files only, so
 # gitignored generated/vendored trees never count; the grep excludes
-# vendored trees force-added by mistake). Swift is detected cheaply on
+# vendored trees force-added by mistake, and the repo's
+# `codeql-paths-ignore` the files it matches). Swift is detected cheaply on
 # Ubuntu here (a `git ls-files` for `*.swift`); ONLY when present does
 # --matrix add its macos-latest entry, so a Swift-less repo never
 # provisions macOS.
