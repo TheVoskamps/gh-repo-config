@@ -36,8 +36,10 @@
  * - **rendered `.yml` config at a fixed non-workflow path** — the same
  *   render + token assertion, but landing at a bespoke path (the CodeQL
  *   config lands at `.github/codeql/codeql-config.yml`, the path the
- *   workflow's `config-file:` line references). `dependabot.yml` under
- *   `.github/` is the other bespoke-path rendered file.
+ *   workflow's `config-file:` line references), with the repo's own
+ *   settings then put in the slots the asset carries
+ *   (`repo-settings.ts`). `dependabot.yml` under `.github/` is the other
+ *   bespoke-path rendered file.
  * - **verbatim `.yml` at a fixed non-workflow path** — shipped
  *   byte-for-byte, non-executable, at a bespoke path. The composite
  *   action `.github/actions/codeartifact-auth/action.yml` is the only
@@ -197,8 +199,9 @@ export const SWEEPER_WORKFLOW_PATH = ".github/workflows/sweep.yml";
 /**
  * A rendered `.yml` asset that lands at a fixed non-workflow path (not
  * under `.github/workflows/`): the asset name maps to an explicit target
- * path. Rendered and token-asserted the same as a workflow — the only
- * difference is the destination.
+ * path. Rendered and token-asserted the same as a workflow, after which
+ * {@link renderRepoSettings} puts the repo's own settings in the slots the
+ * asset carries.
  *
  * The CodeQL config must land at exactly the path the workflow's
  * `config-file:` line references (`./.github/codeql/codeql-config.yml`);
