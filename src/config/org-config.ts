@@ -105,8 +105,11 @@ export interface OrgConfig {
    */
   readonly dependabotIgnore?: readonly string[];
   /**
-   * Dependency-name patterns the Dependabot cooldown does not delay, none
-   * listed twice and no more than Dependabot accepts.
+   * Dependency-name patterns the Dependabot cooldown does not delay. The
+   * cooldown otherwise delays every dependency, the packages an org
+   * publishes itself included. None is listed twice, since a repeat
+   * excludes nothing more and so is a mistake in the config, and there are
+   * no more than Dependabot accepts.
    */
   readonly dependabotCooldownExclude?: readonly string[];
   /**
