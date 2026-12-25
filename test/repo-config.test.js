@@ -170,12 +170,13 @@ function gitRepo(dir, files) {
 }
 
 /** Run `script` as a file with bash in `cwd`: its exit status and output. */
-function runScript(script, cwd, ...args) {
+function runScript(script, cwd, arg, env = process.env) {
   return withTempDir((dir) => {
     const path = join(dir, "script.sh");
     writeFileSync(path, script);
-    const { status, stdout, stderr } = spawnSync("bash", [path, ...args], {
+    const { status, stdout, stderr } = spawnSync("bash", [path, arg], {
       cwd,
+      env,
       encoding: "utf8",
     });
     return { status, stdout, stderr };
@@ -404,6 +405,51 @@ test("the pinned gate accepts no path but a listed root's own pnpm-workspace.yam
       assert.equal(status, 1, label);
       assert.equal(stdout.match(/is an ancestor of/g)?.length, 1, label);
     }
+  }
+});
+
+test("the pinned gate compares a nested root's path byte by byte in every locale", () => {
+  // Each repo's directories holding a pnpm-workspace.yaml, one character per
+  // byte, and how many nested pairs the gate reports with `tools/é` listed.
+  const cases = [
+    // Neither a stray byte nor half of a character hides a nested root.
+    [["tools", "tools/\xff"], 1],
+    [["tools", "tools/\xc3"], 1],
+    [["tools", "tools/\xc3\xa9\xff"], 1],
+    [["a\xff", "a\xff/b"], 1],
+    [["a", "a/\xffnode_modules/b"], 1],
+    // The listed root is accepted, and a root below it is not.
+    [["tools", "tools/\xc3\xa9"], 0],
+    [["tools/\xc3\xa9", "tools/\xc3\xa9/\xff"], 1],
+    // A path under an excluded directory is left out.
+    [["a", "a/\xff/node_modules/b"], 0],
+    [["a", "a/node_modules/\xff"], 0],
+    [["a", "a/\xc3/cdk.out/\xff"], 0],
+    // Directories that differ in one byte are not nested.
+    [["a\xff", "a\xfe/b"], 0],
+    [["a\xc3", "a\xc3\xa9/b"], 0],
+  ];
+  const script = rendered(GATE, { allowedNestedPnpmRoots: ["tools/é"] });
+  for (const [dirs, count] of cases) {
+    withTempDir((dir) => {
+      gitRepo(dir, {});
+      // Tracked in the index alone, since macOS creates no file whose name is
+      // not valid UTF-8.
+      const entry = (path) => `100644 ${"1".repeat(40)}\t${path}/pnpm-workspace.yaml\0`;
+      execFileSync("git", ["-C", dir, "update-index", "-z", "--index-info"], {
+        input: Buffer.from(dirs.map(entry).join(""), "latin1"),
+      });
+      for (const quotePath of ["true", "false"]) {
+        execFileSync("git", ["-C", dir, "config", "core.quotePath", quotePath]);
+        for (const locale of ["C.UTF-8", "en_US.UTF-8", "C"]) {
+          const env = { ...process.env, LC_ALL: locale };
+          const { status, stdout } = runScript(script, dir, "npm", env);
+          const label = `${JSON.stringify(dirs)} ${quotePath} ${locale}\n${stdout}`;
+          assert.equal(stdout.match(/is an ancestor of/g)?.length ?? 0, count, label);
+          assert.equal(status, count === 0 ? 0 : 1, label);
+        }
+      }
+    });
   }
 });
 

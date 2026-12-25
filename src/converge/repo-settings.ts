@@ -157,13 +157,17 @@ const SLOTS: Readonly<Record<string, readonly Slot[]>> = {
       // `-z` prints every path as it is, so `paths` holds that form, to
       // compare. `roots` keeps the quoted form, which is one line whatever the
       // path holds, to print.
+      //
+      // A path is bytes in no particular encoding, and bash reads and matches
+      // by the locale's characters. `LC_ALL=C` makes every later line of the
+      // function, the other slot's included, compare byte by byte.
       key: PNPM_KEY,
       field: "allowedNestedPnpmRoots",
       comment: `# ${PNPM_KEY} renders here: read each path unquoted too.`,
       count: 1,
       render: () =>
         [
-          `local paths=() path allowed; roots=()`,
+          `local LC_ALL=C paths=() path allowed; roots=()`,
           `while IFS= read -r -d '' path <&3 && IFS= read -r line; do`,
           `  [[ "$path" =~ $EXCLUDE_RE ]] || { paths+=("$path"); roots+=("$line"); }`,
           `done 3< <(git ls-files -z '*pnpm-workspace.yaml') < <(git ls-files '*pnpm-workspace.yaml')`,
