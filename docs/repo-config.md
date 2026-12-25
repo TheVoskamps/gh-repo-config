@@ -43,12 +43,15 @@ The list is rendered into two files:
 A pattern leaves the same files out of both, so a language whose only
 source sits under ignored paths is neither detected nor analyzed.
 
-The detection reads a pattern this way: `*` stops at a `/`, a `**`
-segment spans any number of directories, every other character is
-literal, a leading or trailing `/` and a trailing `**` change nothing,
-and whatever the pattern matches is left out with everything below it. A
-pattern with an empty, `.` or `..` segment leaves nothing out of the
-detection.
+The detection first drops the whitespace around a pattern, then one
+leading and one trailing `/`, then any trailing `**` segments. It reads
+what remains this way: `*` stops at a `/`, a `**` segment spans any
+number of directories, every other character is literal, and whatever
+the pattern matches is left out with everything below it.
+
+A pattern with nothing remaining, such as `**`, `//` or a single space,
+leaves every file out of the detection. One whose remainder has an
+empty, `.` or `..` segment leaves nothing out of it.
 
 ### `allowed-nested-pnpm-roots`
 
@@ -106,11 +109,14 @@ file's bytes, so an edit that changes no value, such as whitespace,
 makes the repo due as well.
 
 An edit starts no sweep: the repo waits for the next scheduled or
-dispatched run. That run opens or updates the repo's converger pull
-request with the files the settings render. The ruleset follows once
-those files are on the default branch, in the same run where the pull
-request merges in it and in a later one otherwise. An edit on any other
-branch is not read.
+dispatched run. Where a file the settings render differs from the
+default branch, that run opens or updates the repo's converger pull
+request with those files. The ruleset follows once they are on the
+default branch, in the same run where the pull request merges in it and
+in a later one otherwise. Where no rendered file differs, as after an
+edit to `required-checks` alone on a converged repo, the run opens no
+pull request and updates the ruleset itself. An edit on any other branch
+is not read.
 
 A pull request that needs a setting at once may make the same edit to
 the rendered file alongside the settings change. The next converge then
