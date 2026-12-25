@@ -72,8 +72,9 @@ login.
    - the converger App, which renders, opens, and merges the converger
      PRs, converges repo settings and the `protect-main` ruleset, and
      reads and writes the org custom properties;
-   - the PR-automation App, which the rendered `auto-enable-automerge`
-     and `auto-rebase-prs` workflows run as on every managed repo.
+   - the PR-automation App, which the rendered workflows run as on
+     every managed repo when they rebase and merge pull requests, or
+     tag a version change.
 
    Then name the PR-automation App in `gh-repo-config.json` under
    `pr-automation-identity` (see "Org config keys" below), and commit
@@ -109,6 +110,14 @@ login.
      converged: at the next converger release, after the next merged
      change to `gh-repo-config.json`, or at once after the repo's
      `gh-repo-config-version` is cleared.
+   - Org custom property `gh-repo-config-tag-on-version-merge`,
+     optional: `true_false`, `required: true`, with a `default_value`
+     of `false`. On a repo whose value is `true`, a push to the default
+     branch that changes `version` in the root `package.json` gets the
+     tag `v<version>`, created as the PR-automation App so that the
+     repo's own release workflow starts on it. Nothing else is created,
+     and any other value tags nothing. Without the property, no repo is
+     tagged.
 
 4. **Enable the sweep workflow**, which `consumer-init.sh` left
    disabled:

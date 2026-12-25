@@ -81,13 +81,13 @@ from a secret holding the App's Client ID, never the deprecated
 managed repo. The Client ID and the numeric App ID are different
 values, so the secret is a different secret, not a renamed one.
 
-## The PR-automation workflows stay split by event
+## The rebase and auto-merge workflows stay split by event
 
-`auto-rebase-prs.yml` owns every trigger but `pull_request`, and
-`auto-enable-automerge.yml` owns `pull_request` alone. Neither is
-merged into the other or retired: the converger has no delete path, so
-a retired rendered workflow keeps running, and billing, on every
-managed repo.
+Of the work that rebases and merges PRs, `auto-rebase-prs.yml` owns
+every trigger but `pull_request`, and `auto-enable-automerge.yml` owns
+`pull_request` alone. Neither is merged into the other or retired: the
+converger has no delete path, so a retired rendered workflow keeps
+running, and billing, on every managed repo.
 
 ## The sweeper workflow's policy bullets follow `writer.ts`
 

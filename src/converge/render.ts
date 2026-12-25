@@ -54,9 +54,9 @@ export interface OrgRenderOptions {
   readonly namedDependabotGroups?: NamedDependabotGroups;
   /**
    * The org's PR-automation App identity (issue #89): the App the
-   * rendered `auto-enable-automerge.yml` / `auto-rebase-prs.yml` run as,
-   * the org secrets that carry its credentials, and the git identity
-   * its rebase commits use. Defaults to
+   * rendered `auto-enable-automerge.yml` / `auto-rebase-prs.yml` /
+   * `tag-on-version-merge.yml` run as, the org secrets that carry its
+   * credentials, and the git identity its rebase commits use. Defaults to
    * {@link DEFAULT_PR_AUTOMATION_IDENTITY}. Every org that runs its own
    * PR-automation App (which is every org other than the default's
    * owner — an App's owner holds its private key) must supply this.
@@ -364,9 +364,9 @@ export const PR_AUTOMATION_CONSTANTS: Readonly<Record<string, string>> = {
 };
 
 /**
- * Render a PR-automation template (`auto-enable-automerge.yml` or
- * `auto-rebase-prs.yml`): substitute the fixed
- * {@link PR_AUTOMATION_CONSTANTS}, the org's {@link PrAutomationIdentity}
+ * Render a PR-automation template (`auto-enable-automerge.yml`,
+ * `auto-rebase-prs.yml` or `tag-on-version-merge.yml`): substitute the
+ * fixed {@link PR_AUTOMATION_CONSTANTS}, the org's {@link PrAutomationIdentity}
  * (including its `__BOT_SLUG__` pattern), and — last, so a token inside
  * the bot-slug pattern resolves too — the three tokens
  * {@link renderTemplate} already resolves

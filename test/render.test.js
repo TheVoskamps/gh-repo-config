@@ -434,7 +434,11 @@ test("target-branch reflects the per-repo default branch", () => {
 });
 
 test("renderPrAutomationTemplate resolves all fixed constants, per-repo tokens, and __BOT_SLUG__ with no unresolved placeholders", () => {
-  for (const name of ["auto-enable-automerge.yml", "auto-rebase-prs.yml"]) {
+  for (const name of [
+    "auto-enable-automerge.yml",
+    "auto-rebase-prs.yml",
+    "tag-on-version-merge.yml",
+  ]) {
     const out = renderPrAutomationTemplate(readAssetText(name), CTX);
     assert.doesNotThrow(() => assertNoUnresolvedTokens(out, name));
   }
@@ -506,7 +510,11 @@ test("PR_AUTOMATION_CONSTANTS carries only the org-agnostic contract constants; 
 });
 
 test("renderPrAutomationTemplate with no options, {} options, or the default identity renders byte-identical output, and that output is the default identity (issue #89)", () => {
-  for (const name of ["auto-rebase-prs.yml", "auto-enable-automerge.yml"]) {
+  for (const name of [
+    "auto-rebase-prs.yml",
+    "auto-enable-automerge.yml",
+    "tag-on-version-merge.yml",
+  ]) {
     const template = readAssetText(name);
     const bare = renderPrAutomationTemplate(template, CTX);
     assert.equal(renderPrAutomationTemplate(template, CTX, {}), bare);
@@ -538,7 +546,11 @@ const ORG_IDENTITY = {
 };
 
 test("an org-supplied identity replaces every identity token and leaves the contract constants untouched (issue #89)", () => {
-  for (const name of ["auto-rebase-prs.yml", "auto-enable-automerge.yml"]) {
+  for (const name of [
+    "auto-rebase-prs.yml",
+    "auto-enable-automerge.yml",
+    "tag-on-version-merge.yml",
+  ]) {
     const template = readAssetText(name);
     const out = renderPrAutomationTemplate(template, CTX, {
       prAutomationIdentity: ORG_IDENTITY,
