@@ -376,7 +376,8 @@ test("the pinned gate accepts a listed root whose name git quotes", () => {
 test("the pinned gate accepts no path but a listed root's own pnpm-workspace.yaml", () => {
   const nested = "packages: ['a']\n";
   const root = { "pnpm-workspace.yaml": ROOT_WORKSPACE };
-  // Each repo's files, the roots it lists, and the path the gate still refuses.
+  // Each repo's files and the roots it lists. The gate refuses exactly one
+  // nested path in each.
   const cases = [
     // A listed root may hold a directory of the workspace file's name.
     [{ ...root, "tools/deploy/pnpm-workspace.yaml/pnpm-workspace.yaml": nested }, ["tools/deploy"]],
