@@ -51,8 +51,9 @@
  * pure-API concern in that same branch. Its stale `/language:*`
  * configuration deletion runs again after the merge pass for a repo whose
  * converger PR merged this tick, since that merge can be what puts the
- * deletion's required `codeql.yml` on the default branch. Creating the
- * label the PR-automation workflows read is a fourth.
+ * deletion's required `codeql.yml` on the default branch. The
+ * label convergence step, which creates the label the PR-automation
+ * workflows read, is another pure-API concern in that branch.
  *
  * The `protect-main` ruleset convergence step (issue #16) is different:
  * it runs in a SEPARATE pass AFTER the merge pass, because it must not
@@ -1132,7 +1133,7 @@ export async function runSweep(
       }
 
       // Label convergence: a pure API mutation, independent concern in its
-      // own try/catch alongside the three above.
+      // own try/catch alongside file + GHAS + default-setup.
       let labelOk = true;
       try {
         const labelResult = await convergeLabel(repo.repo);
