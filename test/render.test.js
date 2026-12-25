@@ -899,6 +899,354 @@ test("dependabot-ignore absent renders byte-identical to the templates without i
   assert.doesNotMatch(before, /exclude-patterns/);
 });
 
+const renderWith = (options, ctx = CTX) =>
+  renderDependabotYml(
+    readAssetText("dependabot.yml"),
+    readAssetText("ecosystem-block.yml"),
+    ctx,
+    options,
+  );
+
+/** The names of a block's groups, in rendered order. */
+const groupNamesOf = (block) =>
+  block
+    .split("\n")
+    .filter((l) => /^ {6}\S.*:$/.test(l))
+    .map((l) => l.trim().slice(0, -1));
+
+/** The lines of one group in a block, its name line excluded. */
+function groupLines(block, name) {
+  const lines = block.split("\n");
+  const start = lines.indexOf(`      ${name}:`);
+  assert.notEqual(start, -1, `${name} in\n${block}`);
+  let end = start + 1;
+  while (end < lines.length && lines[end].startsWith("        ")) end++;
+  return lines.slice(start + 1, end);
+}
+
+/** The message `fn` throws. */
+function messageOf(fn) {
+  let message;
+  assert.throws(fn, (err) => {
+    message = err.message;
+    return true;
+  });
+  return message;
+}
+
+test("dependabot-cooldown-exclude renders its patterns, in order and verbatim, as exclude: in every cooldown: block", () => {
+  const out = renderWith({
+    dependabotCooldownExclude: ["@example-org/*", "a__FOO__", "__GH_REPO__-x"],
+  });
+  for (const eco of DEPENDABOT_ECOSYSTEMS) {
+    const tiers = ["npm", "pip"].includes(eco)
+      ? "      semver-major-days: 14\n      semver-minor-days: 7\n      semver-patch-days: 7\n"
+      : "";
+    const block = blockFor(out, eco);
+    assert.ok(
+      block.includes(
+        `    cooldown:\n${tiers}      default-days: 7\n      exclude:\n` +
+          '        - "@example-org/*"\n        - "a__FOO__"\n        - "__GH_REPO__-x"\n' +
+          "    open-pull-requests-limit: 10\n",
+      ),
+      block,
+    );
+  }
+  assert.doesNotMatch(renderWith({}), /^ +exclude:/m);
+});
+
+test("renderDependabotYml rejects a bad dependabot-cooldown-exclude naming the key, and accepts 150 patterns", () => {
+  const many = Array.from({ length: 151 }, (_, i) => `p${i}`);
+  for (const [bad, expected] of [
+    [[], /"dependabot-cooldown-exclude": must hold between 1 and 150 /],
+    [many, /"dependabot-cooldown-exclude": must hold between 1 and 150 .*got 151/],
+    [["a", ""], /"dependabot-cooldown-exclude": every pattern must be a non-empty string/],
+    [["a", "b", "a"], /"dependabot-cooldown-exclude": pattern "a" is listed more than once/],
+  ]) {
+    assert.throws(() => renderWith({ dependabotCooldownExclude: bad }), expected);
+  }
+  assert.match(renderWith({ dependabotCooldownExclude: many.slice(0, 150) }), /^ {8}- "p149"$/m);
+});
+
+test("additional-dependabot-groups renders ahead of the effective named groups in every ecosystem block", () => {
+  const additionalDependabotGroups = { "example-org": ["@example-org/*"], 7: ["seven"] };
+  for (const namedDependabotGroups of [undefined, { zed: ["z"], 123: ["n"] }, {}]) {
+    const out = renderWith({ additionalDependabotGroups, namedDependabotGroups });
+    for (const eco of DEPENDABOT_ECOSYSTEMS) {
+      const block = blockFor(out, eco);
+      assert.deepEqual(
+        groupNamesOf(block),
+        [
+          // The order the same map renders in as named-dependabot-groups.
+          "7",
+          "example-org",
+          ...Object.keys(namedDependabotGroups ?? DEFAULT_NAMED_DEPENDABOT_GROUPS),
+          `${eco}-minor-and-patch`,
+          `${eco}-security`,
+        ],
+        eco,
+      );
+      assert.deepEqual(groupLines(block, "example-org"), [
+        "        patterns:",
+        '          - "@example-org/*"',
+      ]);
+    }
+    const added =
+      '      7:\n        patterns:\n          - "seven"\n' +
+      '      example-org:\n        patterns:\n          - "@example-org/*"\n';
+    assert.equal(out.replaceAll(added, ""), renderWith({ namedDependabotGroups }));
+  }
+  const asNamed = renderWith({ namedDependabotGroups: additionalDependabotGroups });
+  assert.deepEqual(groupNamesOf(blockFor(asNamed, "npm")).slice(0, 2), ["7", "example-org"]);
+});
+
+test("several additional groups render in the order the same map renders in as named-dependabot-groups", () => {
+  const groups = { zeta: ["z"], alpha: ["a"], mid: ["m"] };
+  const added = renderWith({ additionalDependabotGroups: groups });
+  const asNamed = renderWith({ namedDependabotGroups: groups });
+  for (const eco of DEPENDABOT_ECOSYSTEMS) {
+    const names = groupNamesOf(blockFor(added, eco)).slice(0, 3);
+    assert.deepEqual(names, ["zeta", "alpha", "mid"], eco);
+    assert.deepEqual(names, groupNamesOf(blockFor(asNamed, eco)).slice(0, 3), eco);
+  }
+});
+
+/**
+ * The built-in groups as every ecosystem block renders them, spelled out
+ * rather than taken from the registry so a change to the registry fails.
+ */
+const BUILT_IN_GROUPS_TEXT = `      codeql-action:
+        patterns:
+          - "github/codeql-action/*"
+      aws-cdk:
+        patterns:
+          - "aws-cdk"
+          - "aws-cdk-lib"
+          - "@aws-cdk/*"
+          - "constructs"
+      vite-toolchain:
+        patterns:
+          - "vite"
+          - "@vitejs/*"
+          - "rollup"
+          - "typescript"
+          - "vue"
+          - "@vue/*"
+          - "@vitest/*"
+          - "vitest"
+      fastapi-stack:
+        patterns:
+          - "fastapi"
+          - "starlette"
+          - "pydantic"
+          - "pydantic-*"
+          - "pydantic_*"
+          - "uvicorn"
+          - "uvicorn-*"
+      sqlalchemy-stack:
+        patterns:
+          - "sqlalchemy"
+          - "alembic"
+          - "asyncpg"
+          - "psycopg"
+          - "psycopg2"
+          - "psycopg2-binary"
+      auth-stack:
+        patterns:
+          - "authlib"
+          - "python-jose"
+          - "python-jose[*]"
+          - "pyjwt"
+          - "cryptography"
+      aws-sdk:
+        patterns:
+          - "boto3"
+          - "botocore"
+          - "aiobotocore"
+          - "s3transfer"
+      test-stack:
+        patterns:
+          - "pytest"
+          - "pytest-*"`;
+
+test("with neither dependabot-cooldown-exclude nor additional-dependabot-groups set, the whole file is the baseline text", () => {
+  const blocks = DEPENDABOT_ECOSYSTEMS.map((eco) => {
+    const rich = ["npm", "pip"].includes(eco);
+    const actions = eco === "github-actions";
+    return [
+      `  - package-ecosystem: "${eco}"`,
+      ...(actions ? ['    directory: "/"'] : ["    directories:", '      - "**/*"']),
+      '    target-branch: "main"',
+      "    schedule:",
+      '      interval: "daily"',
+      ...(rich ? ["    versioning-strategy: increase"] : []),
+      "    cooldown:",
+      ...(rich
+        ? [
+            "      semver-major-days: 14",
+            "      semver-minor-days: 7",
+            "      semver-patch-days: 7",
+          ]
+        : []),
+      "      default-days: 7",
+      "    open-pull-requests-limit: 10",
+      ...(actions
+        ? []
+        : [
+            "    ignore:",
+            '      - dependency-name: "*"',
+            "        update-types:",
+            '          - "version-update:semver-major"',
+          ]),
+      "    groups:",
+      BUILT_IN_GROUPS_TEXT,
+      `      ${eco}-minor-and-patch:`,
+      "        update-types:",
+      '          - "minor"',
+      '          - "patch"',
+      `      ${eco}-security:`,
+      "        applies-to: security-updates",
+      "        patterns:",
+      '          - "*"',
+      "",
+    ].join("\n");
+  });
+  assert.equal(renderWith({}), `version: 2\nupdates:\n${blocks.join("")}`);
+});
+
+test("additional-dependabot-groups {} renders byte-identical to the key being absent", () => {
+  assert.equal(renderWith({ additionalDependabotGroups: {} }), renderWith({}));
+  assert.equal(
+    renderWith({ additionalDependabotGroups: {}, namedDependabotGroups: {} }),
+    renderWith({ namedDependabotGroups: {} }),
+  );
+});
+
+test("a per-repo token in an additional group's name or pattern resolves per repo", () => {
+  const tokens = "__GH_ORG__-__GH_REPO__-__DEFAULT_BRANCH__";
+  const options = { additionalDependabotGroups: { [tokens]: [`${tokens}-x`] } };
+  for (const ctx of [CTX, { org: "Other", repo: "else", defaultBranch: "trunk" }]) {
+    const resolved = `${ctx.org}-${ctx.repo}-${ctx.defaultBranch}`;
+    assert.deepEqual(groupLines(blockFor(renderWith(options, ctx), "npm"), resolved), [
+      "        patterns:",
+      `          - "${resolved}-x"`,
+    ]);
+  }
+});
+
+test("a NUL in an additional group's name renders as written", () => {
+  const out = renderWith({
+    additionalDependabotGroups: { "a\u00000\u0000b": ["x"] },
+    dependabotCooldownExclude: ["y"],
+  });
+  assert.ok(out.split("\n").includes("      a\u00000\u0000b:"));
+});
+
+test("dependabot-ignore excludes its patterns from each additional group", () => {
+  const out = renderWith({
+    additionalDependabotGroups: { one: ["1"], two: ["2"] },
+    dependabotIgnore: IGNORE,
+  });
+  for (const eco of DEPENDABOT_ECOSYSTEMS) {
+    for (const [name, pattern] of [
+      ["one", "1"],
+      ["two", "2"],
+    ]) {
+      assert.deepEqual(groupLines(blockFor(out, eco), name), [
+        "        patterns:",
+        `          - "${pattern}"`,
+        "        exclude-patterns:",
+        '          - "@acme/*"',
+        '          - "acme-core"',
+      ]);
+    }
+  }
+});
+
+test("renderDependabotYml rejects an additional group name in use, or an ignored pattern in one, with parseOrgConfig's message", () => {
+  const added = (name) => ({ [name]: ["p"] });
+  const names = [
+    ...Object.keys(DEFAULT_NAMED_DEPENDABOT_GROUPS).map((name) => [name, undefined]),
+    ["own", { own: ["q"] }],
+    ...DEPENDABOT_ECOSYSTEMS.flatMap((eco) => [
+      [`${eco}-minor-and-patch`, {}],
+      [`${eco}-security`, undefined],
+    ]),
+  ];
+  for (const [name, namedDependabotGroups] of names) {
+    const message = messageOf(() =>
+      renderWith({ additionalDependabotGroups: added(name), namedDependabotGroups }),
+    );
+    assert.ok(message.includes(`"additional-dependabot-groups": group name "${name}"`), message);
+    const config = {
+      "additional-dependabot-groups": added(name),
+      "named-dependabot-groups": namedDependabotGroups,
+    };
+    assert.equal(
+      messageOf(() => parseOrgConfig(JSON.stringify(config))),
+      message,
+    );
+  }
+  // A built-in name is free once named-dependabot-groups replaces them.
+  assert.doesNotThrow(() =>
+    renderWith({
+      additionalDependabotGroups: added("vite-toolchain"),
+      namedDependabotGroups: {},
+    }),
+  );
+
+  const message = messageOf(() =>
+    renderWith({ additionalDependabotGroups: added("g"), dependabotIgnore: ["p"] }),
+  );
+  assert.match(
+    message,
+    /"dependabot-ignore": pattern "p" appears in "additional-dependabot-groups" group "g"/,
+  );
+  const config = { "additional-dependabot-groups": added("g"), "dependabot-ignore": ["p"] };
+  assert.equal(
+    messageOf(() => parseOrgConfig(JSON.stringify(config))),
+    message,
+  );
+});
+
+test("a dependabot-ignore pattern in both an additional and a named group is rejected naming the additional one", () => {
+  const mine = { mine: ["vite"] };
+  const config = { "additional-dependabot-groups": mine, "dependabot-ignore": ["vite"] };
+  for (const reject of [
+    () => renderWith({ additionalDependabotGroups: mine, dependabotIgnore: ["vite"] }),
+    () => parseOrgConfig(JSON.stringify(config)),
+  ]) {
+    assert.throws(
+      reject,
+      /"dependabot-ignore": pattern "vite" appears in "additional-dependabot-groups" group "mine"/,
+    );
+  }
+});
+
+test("an additional group whose per-repo token renders as a name in use on the repo is rejected there", () => {
+  const options = { additionalDependabotGroups: { __GH_REPO__: ["p"] } };
+  assert.throws(
+    () => renderWith(options, { ...CTX, repo: "aws-cdk" }),
+    /"additional-dependabot-groups": group name "__GH_REPO__" is already used/,
+  );
+  assert.doesNotThrow(() => renderWith(options, { ...CTX, repo: "else" }));
+});
+
+test("two additional groups whose names resolve to the same name on a repo are rejected there", () => {
+  for (const [first, second] of [
+    ["example-sdk", "__GH_REPO__-sdk"],
+    ["__GH_REPO__-sdk", "example-sdk"],
+    ["__GH_ORG__-sdk", "__GH_REPO__-sdk"],
+  ]) {
+    const options = { additionalDependabotGroups: { [first]: ["p"], [second]: ["q"] } };
+    assert.equal(
+      messageOf(() => renderWith(options, { ...CTX, org: "example", repo: "example" })),
+      `org config "additional-dependabot-groups": group name "${second}" is already used by another rendered group`,
+    );
+    assert.doesNotThrow(() => renderWith(options, { ...CTX, org: "other", repo: "else" }));
+  }
+});
+
 const cronLines = (text) => text.split("\n").filter((l) => /^\s*- cron:/.test(l));
 
 test("renderAutoRebaseSchedule replaces the template's cron run, one line per entry, in order, at the items' indent", () => {

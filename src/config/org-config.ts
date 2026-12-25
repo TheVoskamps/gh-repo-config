@@ -35,6 +35,8 @@
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import {
+  assertAdditionalDependabotGroups,
+  assertDependabotCooldownExclude,
   assertDependabotIgnore,
   DEFAULT_NAMED_DEPENDABOT_GROUPS,
   dependabotRegistryEcosystems,
@@ -82,6 +84,15 @@ export interface OrgConfig {
    */
   readonly namedDependabotGroups?: NamedDependabotGroups;
   /**
+   * Groups added ahead of the effective named groups, which they never
+   * replace. They come first because Dependabot puts a dependency in the
+   * first group it matches. No name, as configured, is one a named or
+   * catch-all group uses, since a repeated name would be a duplicate key
+   * in the rendered `groups:` map. A per-repo token in a name can still
+   * render as another group's name, which the render rejects.
+   */
+  readonly additionalDependabotGroups?: NamedDependabotGroups;
+  /**
    * The org's private Dependabot registries, each a flat definition
    * carrying a `type` that `DEPENDABOT_REGISTRY_ECOSYSTEMS` maps, every
    * field value a non-empty string or a boolean.
@@ -89,9 +100,18 @@ export interface OrgConfig {
   readonly dependabotRegistries?: DependabotRegistries;
   /**
    * Dependency-name patterns Dependabot never updates, none listed
-   * twice and none appearing verbatim in the effective named groups.
+   * twice and none appearing verbatim in the effective named groups or
+   * the additional ones.
    */
   readonly dependabotIgnore?: readonly string[];
+  /**
+   * Dependency-name patterns the Dependabot cooldown does not delay. The
+   * cooldown otherwise delays every dependency, the packages an org
+   * publishes itself included. None is listed twice, since a repeat
+   * excludes nothing more and so is a mistake in the config, and there are
+   * no more than Dependabot accepts.
+   */
+  readonly dependabotCooldownExclude?: readonly string[];
   /**
    * The org's own PR-automation App. Every sub-key is required together
    * with the rest — mixing one org's App with another's secret names is
@@ -154,8 +174,10 @@ const warnOnStderr: OrgConfigWarningSink = (warning) => {
 /** Top-level keys this converger version understands. */
 const KNOWN_KEYS = [
   "named-dependabot-groups",
+  "additional-dependabot-groups",
   "dependabot-registries",
   "dependabot-ignore",
+  "dependabot-cooldown-exclude",
   "pr-automation-identity",
   "auto-rebase-schedule",
   "sweep-schedule",
@@ -212,44 +234,60 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function parseNamedGroups(raw: unknown): NamedDependabotGroups {
+/**
+ * Validate the group map under `key`. Every groups key parses through
+ * here, so all of them take the same shape.
+ */
+function parseGroups(
+  key: "named-dependabot-groups" | "additional-dependabot-groups",
+  raw: unknown,
+): NamedDependabotGroups {
   if (!isPlainObject(raw)) {
-    throw new Error(
-      'org config "named-dependabot-groups": must be an object mapping group name to a pattern array',
-    );
+    throw new Error(`org config "${key}": must be an object mapping group name to a pattern array`);
   }
-  const groups: Record<string, string[]> = {};
-  for (const [name, patterns] of Object.entries(raw)) {
-    if (!Array.isArray(patterns) || patterns.length === 0) {
-      throw new Error(
-        `org config "named-dependabot-groups.${name}": must be a non-empty array of patterns`,
-      );
-    }
-    for (const pattern of patterns) {
-      if (typeof pattern !== "string" || pattern.length === 0) {
-        throw new Error(
-          `org config "named-dependabot-groups.${name}": every pattern must be a non-empty string`,
-        );
-      }
-    }
-    groups[name] = [...(patterns as string[])];
-  }
-  return groups;
+  return Object.fromEntries(
+    Object.entries(raw).map(([name, patterns]) => [
+      name,
+      parsePatterns(`${key}.${name}`, patterns),
+    ]),
+  );
 }
 
-function parseIgnore(raw: unknown, namedGroups: NamedDependabotGroups | undefined): string[] {
+/** Validate the non-empty array of non-empty patterns under `key`. */
+function parsePatterns(key: string, raw: unknown): string[] {
   if (!Array.isArray(raw) || raw.length === 0) {
-    throw new Error(
-      'org config "dependabot-ignore": must be a non-empty array of dependency-name patterns',
-    );
+    throw new Error(`org config "${key}": must be a non-empty array of patterns`);
   }
   for (const pattern of raw) {
     if (typeof pattern !== "string" || pattern.length === 0) {
-      throw new Error('org config "dependabot-ignore": every pattern must be a non-empty string');
+      throw new Error(`org config "${key}": every pattern must be a non-empty string`);
     }
   }
-  const patterns = [...(raw as string[])];
-  assertDependabotIgnore(patterns, namedGroups ?? DEFAULT_NAMED_DEPENDABOT_GROUPS);
+  return [...(raw as string[])];
+}
+
+function parseAdditionalGroups(
+  raw: unknown,
+  namedGroups: NamedDependabotGroups,
+): NamedDependabotGroups {
+  const groups = parseGroups("additional-dependabot-groups", raw);
+  assertAdditionalDependabotGroups(groups, namedGroups);
+  return groups;
+}
+
+function parseIgnore(
+  raw: unknown,
+  namedGroups: NamedDependabotGroups,
+  additionalGroups: NamedDependabotGroups | undefined,
+): string[] {
+  const patterns = parsePatterns("dependabot-ignore", raw);
+  assertDependabotIgnore(patterns, namedGroups, additionalGroups);
+  return patterns;
+}
+
+function parseCooldownExclude(raw: unknown): string[] {
+  const patterns = parsePatterns("dependabot-cooldown-exclude", raw);
+  assertDependabotCooldownExclude(patterns);
   return patterns;
 }
 
@@ -438,9 +476,12 @@ function parsePolicy(raw: unknown): SweeperUpdatePolicy {
  * @returns the resolved config.
  * @throws Error naming the offending key when any value fails its key's
  *   check — a wrong shape, a `dependabot-ignore` pattern repeated or
- *   found in an effective named group, a schedule entry GitHub Actions
- *   rejects, or a `pr-automation-identity` value that can render a
- *   `__…__` run — or when the text is not a JSON object.
+ *   found in an effective named group or an additional one, a
+ *   `dependabot-cooldown-exclude` pattern repeated or one too many, an
+ *   `additional-dependabot-groups` name another rendered group uses, a
+ *   schedule entry GitHub Actions rejects, or a `pr-automation-identity`
+ *   value that can render a `__…__` run — or when the text is not a JSON
+ *   object.
  */
 export function parseOrgConfig(
   text: string,
@@ -462,12 +503,29 @@ export function parseOrgConfig(
 
   const namedDependabotGroups =
     "named-dependabot-groups" in parsed
-      ? parseNamedGroups(parsed["named-dependabot-groups"])
+      ? parseGroups("named-dependabot-groups", parsed["named-dependabot-groups"])
+      : undefined;
+  const effectiveNamedGroups = namedDependabotGroups ?? DEFAULT_NAMED_DEPENDABOT_GROUPS;
+  const additionalDependabotGroups =
+    "additional-dependabot-groups" in parsed
+      ? parseAdditionalGroups(parsed["additional-dependabot-groups"], effectiveNamedGroups)
       : undefined;
   const config: OrgConfig = {
     ...(namedDependabotGroups !== undefined ? { namedDependabotGroups } : {}),
+    ...(additionalDependabotGroups !== undefined ? { additionalDependabotGroups } : {}),
     ...("dependabot-ignore" in parsed
-      ? { dependabotIgnore: parseIgnore(parsed["dependabot-ignore"], namedDependabotGroups) }
+      ? {
+          dependabotIgnore: parseIgnore(
+            parsed["dependabot-ignore"],
+            effectiveNamedGroups,
+            additionalDependabotGroups,
+          ),
+        }
+      : {}),
+    ...("dependabot-cooldown-exclude" in parsed
+      ? {
+          dependabotCooldownExclude: parseCooldownExclude(parsed["dependabot-cooldown-exclude"]),
+        }
       : {}),
     ...("dependabot-registries" in parsed
       ? { dependabotRegistries: parseRegistries(parsed["dependabot-registries"]) }

@@ -280,6 +280,108 @@ test("a dependabot-ignore pattern in an effective named group is a hard error na
   );
 });
 
+test("dependabot-cooldown-exclude resolves to its patterns, in order, up to 150 of them", () => {
+  const patterns = Array.from({ length: 150 }, (_, i) => `p${150 - i}`);
+  const config = parseOrgConfig(JSON.stringify({ "dependabot-cooldown-exclude": patterns }));
+  assert.deepEqual(config.dependabotCooldownExclude, patterns);
+  assert.equal(parseOrgConfig("{}").dependabotCooldownExclude, undefined);
+});
+
+test("a malformed dependabot-cooldown-exclude is a hard error naming the key", () => {
+  const rejects = (value, expected) =>
+    assert.throws(
+      () => parseOrgConfig(JSON.stringify({ "dependabot-cooldown-exclude": value })),
+      expected,
+    );
+  for (const bad of ["@acme/*", {}, null, 3, []]) {
+    rejects(bad, /"dependabot-cooldown-exclude": must be a non-empty array/);
+  }
+  for (const entry of ["", 7, null, ["x"]]) {
+    rejects(["ok", entry], /"dependabot-cooldown-exclude": every pattern must be a non-empty/);
+  }
+  rejects(
+    Array.from({ length: 151 }, (_, i) => `p${i}`),
+    /"dependabot-cooldown-exclude": must hold between 1 and 150 .*got 151/,
+  );
+  rejects(
+    ["a", "@acme/*", "@acme/*"],
+    /"dependabot-cooldown-exclude": pattern "@acme\/\*" is listed more than once/,
+  );
+});
+
+test("additional-dependabot-groups resolves to its map and leaves named-dependabot-groups alone", () => {
+  // Parsed from text: an object literal's __proto__ is no own key.
+  const config = parseOrgConfig(
+    '{"additional-dependabot-groups": {"example-org": ["@example-org/*"], "__proto__": ["p"]}}',
+  );
+  assert.deepEqual(Object.entries(config.additionalDependabotGroups), [
+    ["example-org", ["@example-org/*"]],
+    ["__proto__", ["p"]],
+  ]);
+  assert.equal(config.namedDependabotGroups, undefined);
+  assert.deepEqual(
+    parseOrgConfig(JSON.stringify({ "additional-dependabot-groups": {} }))
+      .additionalDependabotGroups,
+    {},
+  );
+  assert.equal(parseOrgConfig("{}").additionalDependabotGroups, undefined);
+});
+
+test("a malformed additional-dependabot-groups is a hard error naming the key, and the group at fault", () => {
+  const rejects = (value, expected) =>
+    assert.throws(
+      () => parseOrgConfig(JSON.stringify({ "additional-dependabot-groups": value })),
+      expected,
+    );
+  for (const bad of [[], "g", 3, null]) {
+    rejects(bad, /"additional-dependabot-groups": must be an object/);
+  }
+  for (const bad of ["p", [], null, {}]) {
+    rejects({ g: bad }, /"additional-dependabot-groups\.g": must be a non-empty array/);
+  }
+  for (const entry of ["", 7, null]) {
+    rejects({ g: ["ok", entry] }, /"additional-dependabot-groups\.g": every pattern must be/);
+  }
+});
+
+test("an additional-dependabot-groups name another rendered group uses is a hard error naming both", () => {
+  const rejects = (name, extra = {}) =>
+    assert.throws(
+      () =>
+        parseOrgConfig(
+          JSON.stringify({ "additional-dependabot-groups": { [name]: ["p"] }, ...extra }),
+        ),
+      (err) => err.message.includes(`"additional-dependabot-groups": group name "${name}"`),
+    );
+  rejects("aws-cdk");
+  rejects("own", { "named-dependabot-groups": { own: ["q"] } });
+  rejects("docker-minor-and-patch");
+  rejects("npm-security", { "named-dependabot-groups": {} });
+  // Not a built-in name in effect, nor one inherited by every object.
+  for (const name of ["aws-cdk", "toString"]) {
+    const config = parseOrgConfig(
+      JSON.stringify({
+        "additional-dependabot-groups": { [name]: ["p"] },
+        "named-dependabot-groups": {},
+      }),
+    );
+    assert.deepEqual(config.additionalDependabotGroups, { [name]: ["p"] });
+  }
+});
+
+test("a dependabot-ignore pattern in an additional group is a hard error naming both keys", () => {
+  assert.throws(
+    () =>
+      parseOrgConfig(
+        JSON.stringify({
+          "additional-dependabot-groups": { "example-org": ["@example-org/*"] },
+          "dependabot-ignore": ["@example-org/*"],
+        }),
+      ),
+    /"dependabot-ignore": pattern "@example-org\/\*" appears in "additional-dependabot-groups" group "example-org"/,
+  );
+});
+
 // Both schedule keys, driven through the same cases: they accept and
 // reject exactly the same entries, with the same messages.
 for (const [key, field] of [
@@ -876,6 +978,8 @@ test("a populated config file reaches every consumer", async () => {
       "named-dependabot-groups": { "acme-sdk": ["@acme/*"] },
       "dependabot-registries": REGISTRIES_JSON,
       "dependabot-ignore": ["@acme/internal-*"],
+      "dependabot-cooldown-exclude": ["@example-org/*"],
+      "additional-dependabot-groups": { "example-org": ["@example-org/*"] },
       "pr-automation-identity": IDENTITY_JSON,
       "auto-rebase-schedule": ["0 9 * * 1-5", "0 21 * * 1-5"],
       "version-pin": `v${CURRENT_VERSION}`,
@@ -907,6 +1011,12 @@ test("a populated config file reaches every consumer", async () => {
   // So does dependabot-ignore.
   assert.match(dependabot, /^ {6}- dependency-name: "@acme\/internal-\*"$/m);
   assert.match(dependabot, /^ {8}exclude-patterns:\n {10}- "@acme\/internal-\*"$/m);
+  // And dependabot-cooldown-exclude and additional-dependabot-groups.
+  assert.match(dependabot, /^ {6}exclude:\n {8}- "@example-org\/\*"$/m);
+  assert.match(
+    dependabot,
+    /^ {4}groups:\n {6}example-org:\n {8}patterns:\n {10}- "@example-org\/\*"$/m,
+  );
 
   // pr-automation-identity reaches the rendered workflows...
   const workflow = api.written(".github/workflows/auto-rebase-prs.yml");

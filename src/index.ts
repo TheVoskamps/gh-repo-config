@@ -119,6 +119,8 @@ export {
   unresolvedTokenWitness,
   renderNamedGroupsBlock,
   assertDependabotIgnore,
+  assertDependabotCooldownExclude,
+  assertAdditionalDependabotGroups,
   prAutomationIdentityTokens,
   DEPENDABOT_ECOSYSTEMS,
   DEPENDABOT_REGISTRY_ECOSYSTEMS,
