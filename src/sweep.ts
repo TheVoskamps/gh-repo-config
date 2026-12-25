@@ -258,7 +258,9 @@ export interface SweepReport {
   /**
    * Per-repo label-convergence outcome: whether the sweep created the label
    * (under `dryRun`, would have) or found it there. Only present for repos
-   * whose `convergeLabel` step returned a result.
+   * whose `convergeLabel` step returned a result. This lets a caller name
+   * the repos that gained the label, which {@link converged} and
+   * {@link stamped} do not tell apart from those that already had it.
    */
   readonly labelResults: readonly SweepLabelResult[];
   /**
@@ -829,11 +831,12 @@ export interface SweepOptions {
   /**
    * Injectable label-convergence step. A pure API mutation run alongside
    * {@link converge}, {@link convergeGhas} and {@link convergeDefaultSetup}
-   * in the same `converge`-decision branch, in its own try/catch: a thrown
-   * error marks the repo `failed` and skips the ruleset step and stamping,
-   * but does not discard the other steps' results. `runSweepFromEnv` wires
-   * in the real {@link convergeDoNotMergeLabel}. A stub returning nothing
-   * contributes no {@link SweepReport.labelResults} entry.
+   * in the same `converge`-decision branch, in its own try/catch so a
+   * thrown error does not discard the other steps' results. That error
+   * marks the repo `failed` and skips the ruleset step and stamping, so the
+   * next sweep retries the repo. `runSweepFromEnv` wires in the real
+   * {@link convergeDoNotMergeLabel}. A stub returning nothing contributes
+   * no {@link SweepReport.labelResults} entry.
    */
   readonly convergeLabel?: (
     repo: string,

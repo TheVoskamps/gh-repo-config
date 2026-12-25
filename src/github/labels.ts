@@ -83,7 +83,10 @@ export class LabelsClient {
     return true;
   }
 
-  /** Create the label, throwing on any non-2xx. */
+  /**
+   * Create the label. Any non-2xx throws, so a caller never reports as
+   * created a label the API refused.
+   */
   async createLabel(owner: string, repo: string, label: NewLabel): Promise<void> {
     const url = `${this.apiBase}/repos/${owner}/${repo}/labels`;
     const res = await this.doFetch(url, {
@@ -106,7 +109,10 @@ export class LabelsClient {
  */
 export interface LabelConvergeResult {
   readonly label: string;
-  /** `created` under a dry run means the real run would create it. */
+  /**
+   * `created` under a dry run means the real run would create it, so a dry
+   * run shows which repos the real run would write to.
+   */
   readonly outcome: "created" | "already-exists";
 }
 
