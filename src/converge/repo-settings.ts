@@ -49,9 +49,10 @@ function quoteShell(value: string): string {
 /**
  * The git pathspecs that exclude the files CodeQL leaves out for one
  * `paths-ignore` pattern. In CodeQL `*` stops at a `/`, a `**` segment spans
- * any number of directories, every other character is literal, a leading or
- * trailing `/` and a trailing `**` change nothing, and whatever a pattern
- * matches is left out with everything below it.
+ * any number of directories, and every other character is literal. The
+ * whitespace around a pattern, one leading and one trailing `/`, and any
+ * trailing `**` are dropped. Whatever the rest matches is left out with
+ * everything below it, and a pattern with nothing left leaves out every file.
  *
  * None for a pattern that matches no tracked path. Git would resolve a `.`
  * or `..` segment rather than match it, and refuses one that leaves the
@@ -193,19 +194,40 @@ const SLOTS: Readonly<Record<string, readonly Slot[]>> = {
       },
     },
     {
+      // The manifest arrives as `git ls-files` prints it, C-quoted where its
+      // path needs it, and its directory as `dirname` in a command
+      // substitution gives it, wrong for a leading `-` or a trailing newline.
+      // Both are taken from the path itself instead, so that the walks start
+      // in the manifest's own directory and meet the listed root above it.
+      //
+      // Only a quoted path starts with `"`. Read one character per byte, it is
+      // a Python string literal, whose escapes include every one git writes.
+      //
+      // `os.fsdecode` gives a listed root the form Python gives an argument's
+      // bytes in any locale, so the two compare equal.
+      key: PNPM_KEY,
+      field: "allowedNestedPnpmRoots",
+      comment: `# ${PNPM_KEY} renders here: list the roots, and read the manifest's path unquoted.`,
+      count: 1,
+      render: (values) => {
+        const roots = normalizedRoots(values).map((root) => `${quoteScalar(root)},`);
+        return [
+          `allowed_roots = [os.fsdecode(r.encode()) for r in (${roots.join(" ")})]`,
+          `if manifest.startswith('"'): import ast; manifest = os.fsdecode(` +
+            `ast.literal_eval(os.fsencode(manifest).decode("latin-1")).encode("latin-1"))`,
+          `dirpath = os.path.dirname(manifest) or "."`,
+        ].map((line) => `${line}  ${settingTag(PNPM_KEY)}`);
+      },
+    },
+    {
       key: PNPM_KEY,
       field: "allowedNestedPnpmRoots",
       comment: `# ${PNPM_KEY} renders here: walk no higher than a listed root.`,
       count: 2,
-      render: (values) => {
-        const roots = normalizedRoots(values);
-        return roots.length === 0
-          ? []
-          : [
-              `if os.path.relpath(cur, abs_root) in (${roots.map((r) => `${quoteScalar(r)},`).join(" ")}) ` +
-                `and os.path.isfile(os.path.join(cur, "pnpm-workspace.yaml")): break  ${settingTag(PNPM_KEY)}`,
-            ];
-      },
+      render: () => [
+        `if os.path.relpath(cur, abs_root) in allowed_roots ` +
+          `and os.path.isfile(os.path.join(cur, "pnpm-workspace.yaml")): break  ${settingTag(PNPM_KEY)}`,
+      ],
     },
     {
       // Sits between two string literals, so its line adds an expression to
@@ -215,16 +237,11 @@ const SLOTS: Readonly<Record<string, readonly Slot[]>> = {
       field: "allowedNestedPnpmRoots",
       comment: `# ${PNPM_KEY} renders here: name the listed root the walk ended at.`,
       count: 1,
-      render: (values) => {
-        const roots = normalizedRoots(values);
-        return roots.length === 0
-          ? []
-          : [
-              `+ "".join(f"the allowed nested root {r}, short of " for r in sorted((r for r in ` +
-                `(${roots.map((r) => `${quoteScalar(r)},`).join(" ")}) if f"{dirpath}/".startswith(f"{r}/") ` +
-                `and os.path.isfile(os.path.join(r, "pnpm-workspace.yaml"))), key=len)[-1:]) +  ${settingTag(PNPM_KEY)}`,
-            ];
-      },
+      render: () => [
+        `+ "".join(f"the allowed nested root {r}, short of " for r in sorted((r for r in ` +
+          `allowed_roots if f"{dirpath}/".startswith(f"{r}/") ` +
+          `and os.path.isfile(os.path.join(r, "pnpm-workspace.yaml"))), key=len)[-1:]) +  ${settingTag(PNPM_KEY)}`,
+      ],
     },
   ],
   "test-dependency-pinned-gate.sh": [selfTestSlot(PNPM_KEY, "allowedNestedPnpmRoots", "GATE")],

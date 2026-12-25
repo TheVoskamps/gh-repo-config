@@ -227,6 +227,7 @@ classify_npm() {
 import fnmatch, json, os, re, sys
 
 manifest, dirpath = sys.argv[1], sys.argv[2]
+# allowed-nested-pnpm-roots renders here: list the roots, and read the manifest's path unquoted.
 with open(manifest) as f:
     data = json.load(f)
 

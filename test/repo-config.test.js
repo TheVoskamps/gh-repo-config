@@ -518,6 +518,57 @@ test("the pinned gate's other checks cover packages at and below an allowed root
   assert.equal(gate({ ...directory, "tools/deploy/a/package.json": CATALOG }).status, 0);
 });
 
+test("a package takes nothing from above a listed root whatever its path holds", () => {
+  const own = "packages:\n  - 'c'\ncatalog:\n  left-pad: 1.3.0\n";
+  const names = [
+    "-h",
+    "--",
+    "tools/-h",
+    "tools/déploy",
+    'tools/"deploy"',
+    'tools/é"\\',
+    "tools/back\\slash\\101",
+    "tools/[ab]*?",
+    "line\n",
+    "tools/line\n\n",
+    " tools/deploy ",
+    ...HOSTILE.map((s) => s.replaceAll("\0", "")),
+  ];
+  for (const name of names) {
+    // `c` is a member of the listed root's workspace, and `d\n` is not.
+    for (const at of [name, `${name}/c`, `${name}/d\n`]) {
+      for (const quotePath of [true, false]) {
+        withTempDir((dir) => {
+          gitRepo(dir, {
+            "pnpm-workspace.yaml": ROOT_WORKSPACE,
+            "pnpm-lock.yaml": "x\n",
+            [`${name}/pnpm-workspace.yaml`]: "packages:\n  - 'c'\n",
+            [`${at}/package.json`]: CATALOG,
+          });
+          execFileSync("git", ["-C", dir, "config", "core.quotePath", String(quotePath)]);
+          const script = rendered(GATE, { allowedNestedPnpmRoots: [name] });
+          const run = () => runScript(script, dir, "npm");
+          const label = `${JSON.stringify(at)} ${quotePath}`;
+
+          const above = run();
+          assert.equal(above.status, 1, label);
+          assert.match(
+            above.stdout,
+            /: unresolved catalog reference, missing lockfile\n/,
+            `${label}\n${above.stdout}`,
+          );
+
+          // The listed root's own catalog and lockfile serve its packages.
+          writeFileSync(join(dir, name, "pnpm-workspace.yaml"), own);
+          writeFileSync(join(dir, name, "pnpm-lock.yaml"), "x\n");
+          const { status, stdout } = run();
+          assert.equal(status, at.endsWith("/d\n") ? 1 : 0, `${label}\n${stdout}`);
+        });
+      }
+    }
+  }
+});
+
 test("an unresolved catalog reference names where the search for a root ended", () => {
   const files = {
     "package.json": CATALOG,
