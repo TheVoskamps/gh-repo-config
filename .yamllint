@@ -20,6 +20,7 @@ ignore: |
   .github/workflows/dependency-install-gate.yml
   .github/workflows/dependency-pinned-gate.yml
   .github/workflows/no-back-merging-guard.yml
+  .github/workflows/tag-on-version-merge.yml
 
 rules:
   # A `run:` block and a long `if:` expression cannot be rewrapped without changing what they run.
