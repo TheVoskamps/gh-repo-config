@@ -362,9 +362,9 @@ test("PR-automation workflows reference the AUTOMERGE secrets, and the REST-merg
 // while a check NAME costs nothing. Issue #77 collapsed the shapes that
 // paid jobs for names, and this table is what stops a re-split.
 //
-// The expected lists are the POST-collapse shapes. Against `main` before
-// #77 the payload rendered 13 jobs across these six workflows; it now
-// renders 7. Per workflow, what changed:
+// The expected lists are the POST-collapse shapes. #77 took the six
+// workflows the payload then held from 13 jobs to 7. Per workflow, why
+// its list is what it is:
 //   - dependency-install-gate: detect + gate + aggregator -> one job that
 //     is also the required check.
 //   - dependency-pinned-gate:  the same three -> one, likewise.
