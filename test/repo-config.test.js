@@ -465,10 +465,11 @@ test("no rendered workflow, script or action reads the settings file", () => {
 // ---------------------------------------------------------------------
 
 /**
- * Sweep `repos`, each `{ repo, mode, stamped, file }`: `stamped` its
- * settings stamp, `file` its settings file's text, absent for none, or an
- * `Error` its read throws. Every repo's version stamp is current. Returns
- * what the sweep read, wrote and reported.
+ * Set up a sweep of `repos`, each `{ repo, mode, stamped, file }`: `mode`
+ * defaults to `opt-in`, `stamped` is its settings stamp, and `file` is its
+ * settings file's text, absent for none, or an `Error` its read throws.
+ * Every repo's version stamp is current. The returned `run` sweeps and
+ * resolves to the report; the other fields record what it read and wrote.
  */
 async function sweep(repos, { defined = true, dryRun = false } = {}) {
   const log = { reads: [], cleared: [], converged: {}, rulesets: {}, stamps: {}, listed: [] };

@@ -12,8 +12,8 @@
  *
  * Custom-property REST shape:
  * - Read all repos' values (paginated): `GET /orgs/{org}/properties/values`.
- * - Read a property's schema (for its org-level default value):
- *   `GET /orgs/{org}/properties/schema/{name}`.
+ * - Read a property's schema (for its org-level default value, or to learn
+ *   whether the org defines it): `GET /orgs/{org}/properties/schema/{name}`.
  * - Write values in batches of up to 30 repos:
  *   `PATCH /orgs/{org}/properties/values`.
  */
