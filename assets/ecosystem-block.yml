@@ -53,6 +53,11 @@
 #                                default-days: 7). docker/github-actions do
 #                                NOT support semver tiers (Dependabot
 #                                rejects them) — `default-days: 7` only.
+#                                Every ecosystem then gets an `exclude:`
+#                                list of the patterns in the org config's
+#                                `dependabot-cooldown-exclude`, which the
+#                                soak does not delay; no `exclude:` when
+#                                none is set.
 #                                Cooldown applies to version updates only;
 #                                security PRs bypass it.
 #   __IGNORE_BLOCK__             An `ignore:` entry dropping semver-major
@@ -73,13 +78,16 @@
 #                                serves this ecosystem, in the top-level
 #                                `registries:` map's order; empty (line
 #                                dropped) when none does.
-#   __NAMED_GROUPS_BLOCK__       The org's named lockstep/stack groups,
+#   __NAMED_GROUPS_BLOCK__       The groups in the org config's
+#                                `additional-dependabot-groups`, then the
+#                                org's named lockstep/stack groups,
 #                                identical for every ecosystem — see the
 #                                `groups:` entries below.
 #
 # The `groups:` entries batch PRs per ecosystem:
-#   __NAMED_GROUPS_BLOCK__  the org's canonical registry of lockstep/
-#                        stack families (issue #36) — see below.
+#   __NAMED_GROUPS_BLOCK__  the org's additional groups, then its
+#                        canonical registry of lockstep/stack families
+#                        (issue #36) — see below.
 #   *-minor-and-patch    groups VERSION updates (applies-to defaults to
 #                        version-updates) so routine minor/patch bumps
 #                        land in one PR.
@@ -105,10 +113,16 @@
 # listing the named groups first guarantees a dependency that matches
 # both a named group and the catch-all lands in the named group.
 #
+# The groups in `additional-dependabot-groups` add to the named groups,
+# whether those are the built-in ones or the org's own
+# `named-dependabot-groups`, and render ahead of them for the same
+# first-match reason. They cover every update type, as named groups do,
+# and none may take the name of another rendered group.
+#
 # The `ignore:` entry drops semver-MAJOR version updates on every
 # ecosystem except github-actions (majors are reviewed/applied
-# deliberately, not auto-batched) — this does not apply to the named
-# lockstep groups above, which cover all update types including majors
+# deliberately, not auto-batched) — this does not apply to the additional
+# and named groups above, which cover all update types including majors
 # (a lockstep family must move together on majors too); Dependabot
 # groups bypass an ecosystem-level `ignore:` for any update that is part
 # of a group. github-actions carries no semver-major `ignore:` entry, so
@@ -118,9 +132,10 @@
 # runtime.
 #
 # Because a grouped update bypasses `ignore:`, each `dependabot-ignore`
-# pattern is also excluded from every group: the named groups carry it
-# in their own `exclude-patterns:`, and the `*-minor-and-patch` and
-# `*-security` catch-alls through __EXCLUDE_PATTERNS_BLOCK__.
+# pattern is also excluded from every group: the additional and named
+# groups carry it in their own `exclude-patterns:`, and the
+# `*-minor-and-patch` and `*-security` catch-alls through
+# __EXCLUDE_PATTERNS_BLOCK__.
 #
 # Indentation is two spaces because this block nests under `updates:`.
   - package-ecosystem: "__ECOSYSTEM__"
