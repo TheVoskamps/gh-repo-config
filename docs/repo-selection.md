@@ -205,3 +205,54 @@ branch, on the commit it would move it to.
 
 Let the next scheduled tick run, or dispatch the workflow without
 `dry-run`.
+
+## Tag a version change: `gh-repo-config-tag-on-version-merge`
+
+A second org custom property, `gh-repo-config-tag-on-version-merge`,
+decides whether a repo's version changes are tagged. It takes no part
+in selection, and the sweep neither reads nor writes it: the rendered
+`tag-on-version-merge` workflow reads it, on the repo it runs in.
+
+It is a `true_false` property whose `default_value` is `false`, which
+makes it `required: true` under the same GitHub constraint
+"Provisioning contract" gives. Defining it is optional: on an org
+without it, no repo is tagged.
+
+On a repo whose value is `true`, a push to the default branch that
+changes `version` in the root `package.json` gets the tag `v<version>`
+on the pushed commit. A `package.json` that first appears with a
+`version` counts as a change. The workflow creates the tag and nothing
+else: building a release stays the repo's own workflow, started by the
+tag. Where the tag already exists the run fails and the tag stays where
+it is, so a version is tagged once.
+
+Any other value, unset included, tags nothing, and the repo is tagged
+by hand. The flag is all or nothing: a repo that wants a tag on only
+some version changes leaves it `false`.
+
+Two decisions shape the mechanism:
+
+- **The property is read on every run.** The workflow ships on every
+  managed repo, whatever its value. The converger never deletes a file,
+  so a workflow rendered only where the property is `true` would keep
+  tagging after the property is cleared.
+- **The tag is created as the PR-automation App.** A tag pushed with a
+  workflow's default token starts no other workflow, so the repo's
+  release workflow would never run.
+
+Define the property, then opt a repo in:
+
+```bash
+ORG=<your-org>
+
+gh api -X PUT /orgs/$ORG/properties/schema/gh-repo-config-tag-on-version-merge \
+  -f value_type=true_false \
+  -F required=true \
+  -f default_value=false
+
+# Repeat per repo.
+gh api -X PATCH /orgs/$ORG/properties/values \
+  -f "repository_names[]=<repo>" \
+  -f "properties[][property_name]=gh-repo-config-tag-on-version-merge" \
+  -f "properties[][value]=true"
+```

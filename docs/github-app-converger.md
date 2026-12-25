@@ -96,9 +96,9 @@ the job stops before "Run sweep". What its log says decides what to do:
 ### The PR-automation App
 
 The "Run sweep" step fails with `Sweep failed: …` before any repo is
-read. The check covers the App the fanned-out `auto-enable-automerge`
-and `auto-rebase-prs` workflows run as: the one `pr-automation-identity`
-names in the sweeper repo's `gh-repo-config.json`, and
+read. The check covers the App every fanned-out workflow that mints an
+App token runs as: the one `pr-automation-identity` names in the
+sweeper repo's `gh-repo-config.json`, and
 `thevoskamps-pr-automations` when that key is absent.
 
 - **`The PR-automation App <slug> is not installed on <org>.`** —

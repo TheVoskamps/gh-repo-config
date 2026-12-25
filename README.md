@@ -40,9 +40,9 @@ unpacking or running anything from it.
 
 ### A release ships only what `main` merged
 
-Every org's sweep downloads the latest release, and a tag is pushed by
-hand, independently of any pull request, so the tag is the one point
-where unreviewed code could reach every managed repo. The release
+Every org's sweep downloads the latest release, and a tag can be pushed
+onto any commit, independently of any pull request, so the tag is the
+one point where unreviewed code could reach every managed repo. The release
 workflow therefore accepts only a tag at a merge commit on `main`'s
 first-parent history — a commit `main` reached by merging a pull request
 through its review and merge gates — and fails on any other tag, a

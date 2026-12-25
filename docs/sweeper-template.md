@@ -260,7 +260,8 @@ gh secret set AUTOMERGE_APP_PRIVATE_KEY --org "$ORG" --app dependabot \
 
 ### 4. Define the org custom properties
 
-Define exactly the properties below; no other takes part.
+The sweep needs every property below but
+`gh-repo-config-tag-on-version-merge`, which is optional.
 
 `gh-repo-config-mode` is a single-select over `opt-in` / `opt-out`,
 defined with `required: true` and a schema `default_value`. It must be
@@ -329,6 +330,12 @@ gh api -X PATCH "/orgs/$ORG/properties/values" \
   -f "properties[][property_name]=gh-repo-config-mode" \
   -f "properties[][value]=opt-in"
 ```
+
+`gh-repo-config-tag-on-version-merge` is optional, and the sweep neither
+reads nor writes it. It is a `true_false` property that opts a repo into
+having each version change on its default branch tagged `v<version>`.
+An org that leaves it undefined has no repo tagged, and it can be
+defined at any later time.
 
 ### 5. Enable the sweep workflow
 
