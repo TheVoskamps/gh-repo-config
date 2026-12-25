@@ -890,15 +890,16 @@ export function assertDependabotCooldownExclude(patterns: readonly string[]): vo
  * Check that no `additional-dependabot-groups` name is one another
  * rendered group uses: an effective named group, or any armed ecosystem's
  * `-minor-and-patch` or `-security` catch-all. A repeated name would be a
- * duplicate key in the `groups:` map. Both `parseOrgConfig` and
- * {@link renderDependabotYml} run this.
+ * duplicate key in the `groups:` map. Additional names are not compared
+ * with one another. Both `parseOrgConfig` and {@link renderDependabotYml}
+ * run this.
  *
  * @param namedGroups the effective named groups, as in
  *   {@link assertDependabotIgnore}.
  * @param resolveName maps a configured name to the name it renders as.
- *   {@link renderDependabotYml} resolves per-repo tokens with it, so names
- *   that differ in the config but render alike on a repo are rejected;
- *   the default compares names as configured.
+ *   {@link renderDependabotYml} resolves per-repo tokens with it, so an
+ *   additional name that renders as a named or catch-all group's name on
+ *   a repo is rejected there; the default compares names as configured.
  * @throws naming `additional-dependabot-groups` and the group.
  */
 export function assertAdditionalDependabotGroups(

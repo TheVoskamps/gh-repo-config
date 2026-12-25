@@ -86,8 +86,8 @@
 #
 # The `groups:` entries batch PRs per ecosystem:
 #   __NAMED_GROUPS_BLOCK__  the org's additional groups, then its
-#                        canonical registry of lockstep/stack families
-#                        (issue #36) — see below.
+#                        canonical registry of lockstep/stack families —
+#                        see below.
 #   *-minor-and-patch    groups VERSION updates (applies-to defaults to
 #                        version-updates) so routine minor/patch bumps
 #                        land in one PR.

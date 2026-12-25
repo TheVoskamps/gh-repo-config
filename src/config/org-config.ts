@@ -85,7 +85,9 @@ export interface OrgConfig {
   readonly namedDependabotGroups?: NamedDependabotGroups;
   /**
    * Groups added ahead of the effective named groups, which they never
-   * replace. No name is one another rendered group uses.
+   * replace. No name, as configured, is one a named or catch-all group
+   * uses; a per-repo token in a name can still render as one, which the
+   * render rejects.
    */
   readonly additionalDependabotGroups?: NamedDependabotGroups;
   /**
