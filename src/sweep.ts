@@ -12,8 +12,10 @@
  * alone due, and the settings read are the ones its converge renders. A
  * repo whose file cannot be read or is invalid is failed there and then:
  * nothing is written to it and its open converger PR is not merged.
- * A due repo's old stamp is cleared before its first write, so a repo
- * carries a stamp only while the converge that stamp names is complete.
+ * A due repo's old version stamp is cleared before its first write, so a
+ * repo carries one only while the converge that stamp names is complete.
+ * The settings-file stamp is left in place, since a repo without a version
+ * stamp is due whatever its settings-file stamp says.
  * `runSweep`'s `converge` step is an injectable callback — the
  * function itself stays convergence-agnostic and tests supply their own
  * stub. `runSweepFromEnv` wires in the real converge step (issue #14,
@@ -22,11 +24,11 @@
  * (issue #15), CodeQL default-setup, and the `protect-main` ruleset
  * (issue #16) all wire in the same way.
  *
- * Independent of the skip decision, every *managed* repo also
- * gets a merge pass: list the converger App's own open PRs on that
- * repo and settle each, merging the green ones it may. A repo can have an
- * unmerged converger PR sitting open regardless of whether it's due for a
- * new convergence this tick, so the merge pass runs over every repo whose
+ * Independent of the skip decision, every *managed* repo whose settings
+ * file was read also gets a merge pass: list the converger App's own open
+ * PRs on that repo and settle each, merging the green ones it may. A repo
+ * can have an unmerged converger PR sitting open regardless of whether it's
+ * due for a new convergence this tick, so the merge pass runs over every repo whose
  * decision is `converge` or `skip-current` — not just the ones
  * selected for `converge` this tick. Unmanaged (`skip-unmanaged`)
  * repos are never probed at all, their settings file included: the
