@@ -24,10 +24,10 @@ request in that repo, under that repo's own review.
 ## Keys
 
 The file is one JSON object. Every key is optional, and an absent key
-leaves what it governs at the standard payload. A value is a non-empty
-array of non-empty strings. Each string reaches the rendered file as
-literal data, whatever quotes, shell syntax or `__…__` run it holds: it
-is quoted where it lands, and no token in it is replaced.
+leaves what it governs as a repo without the file has it. A value is a
+non-empty array of non-empty strings. No string is run as code or read
+for tokens, whatever quotes, shell syntax or `__…__` run it holds: where
+one lands in a rendered file, it is quoted there as data.
 
 ### `codeql-paths-ignore`
 
@@ -40,34 +40,43 @@ The list is rendered into two files:
   languages the CodeQL workflow analyzes, as paths its detection leaves
   out.
 
-A pattern leaves the same files out of both, so a language whose only
-source sits under ignored paths is neither detected nor analyzed.
+A language whose only source is among the files the detection leaves
+out is not detected, and so not analyzed. `actions` is the exception:
+it needs no source and is always analyzed.
 
 The detection first drops the whitespace around a pattern, then one
 leading and one trailing `/`, then any trailing `**` segments. It reads
-what remains this way: `*` stops at a `/`, a `**` segment spans any
-number of directories, every other character is literal, and whatever
-the pattern matches is left out with everything below it.
+what remains this way: a `*` with no other `*` beside it stops at a `/`,
+a segment that is exactly `**` spans any number of directories, every
+other character is literal, and whatever the pattern matches is left out
+with everything below it.
 
-A pattern with nothing remaining, such as `**`, `//` or a single space,
-leaves every file out of the detection. One whose remainder has an
-empty, `.` or `..` segment leaves nothing out of it.
+Write `**` only as a whole segment. CodeQL's configuration does not
+allow it beside other characters, the converger does not reject such a
+pattern, and the detection may then leave out files at any depth.
+
+Some patterns are not read that way. One with nothing remaining, such as
+`**`, `//` or a single space, leaves every file out of the detection.
+One whose remainder has an empty, `.` or `..` segment, or that holds a
+NUL character, leaves nothing out of it.
 
 ### `allowed-nested-pnpm-roots`
 
 Repo-relative directories whose own `pnpm-workspace.yaml` may sit below
-another one. `.github/scripts/dependency-pinned-gate.sh` fails a repo
-that tracks one `pnpm-workspace.yaml` beneath another, and accepts the
-nested one in a listed directory. A nested one in any other directory
-still fails.
+another one. `.github/scripts/dependency-pinned-gate.sh` skips every
+`pnpm-workspace.yaml` under a `node_modules/`, `cdk.out/` or `.build/`
+directory. Among the rest, it fails a repo that tracks one beneath
+another, and accepts the nested one where it sits directly in a listed
+directory. A nested one in any other directory still fails.
 
 Every other check of the gate still covers the packages at or below a
-listed root. Where that root holds its own `pnpm-workspace.yaml`, such a
-package resolves its catalog references and its lockfile no higher than
-the nearest listed root, as pnpm does, so a catalog or lockfile above
-that root never satisfies the gate for it.
+listed root. A package at or below a listed root that holds its own
+`pnpm-workspace.yaml` resolves its catalog references and its lockfile
+no higher than the nearest such root, as pnpm does, so a catalog or
+lockfile above that root never satisfies the gate for it.
 
-A listed path that is absolute or leaves the repo is ignored.
+A listed path that is absolute, leaves the repo or holds a NUL character
+is ignored.
 
 ### `dependabot-npm-directories`
 
@@ -79,14 +88,15 @@ the listed directories, one added later included.
 ### `required-checks`
 
 Status check names the repo's `protect-main` ruleset requires, added to
-the standard ones. No key removes a standard check. A check the ruleset
-loses by hand is put back by the next converge, and a name dropped from
-the file is removed from the ruleset by it.
+the standard ones. No key removes a standard check. Each converge of the
+ruleset sets its required checks to the standard names and the listed
+ones, and no others: a check removed by hand comes back, and one added
+by hand or dropped from the file goes.
 
 The converger applies each name as written, and never looks up whether
 a check has reported under it. A required name that no check reports
-blocks every pull request on the repo until an admin bypasses the
-ruleset. Require a job whose name will not change, such as one
+keeps every pull request on the repo from merging without a bypass of
+the ruleset. Require a job whose name will not change, such as one
 aggregate job that `needs:` the others, and rename a required job and
 its entry here together.
 
@@ -97,26 +107,27 @@ has no `protect-main`, so `required-checks` has no effect there.
 
 Nothing reads the settings file when a workflow runs. The rendered files
 and the ruleset are its whole effect, so an edit does nothing until a
-sweep converges the repo.
+sweep reads it.
 
 The sweep hashes the file on the default branch of each managed repo,
-and converges a repo whose hash differs from the one its last completed
-converge stamped in the org custom property
-`gh-repo-config-repo-file-hash`. A repo with no file has that property
-unset. Adding the file, editing it, and deleting it each make the repo
-due at the next sweep, and make no other repo due. The hash is of the
-file's bytes, so an edit that changes no value, such as whitespace,
-makes the repo due as well.
+and compares the hash with the one the repo's last completed converge
+stamped in the org custom property `gh-repo-config-repo-file-hash`. A
+repo with no file compares as unset, which is how a completed converge
+leaves the property on such a repo. Where the two differ, that repo is
+due and no other repo is, which is how adding, editing or deleting the
+file reaches the next sweep. The hash is of the file's bytes, not its
+values, so a whitespace-only edit counts as an edit.
 
-An edit starts no sweep: the repo waits for the next scheduled or
-dispatched run. Where a file the settings render differs from the
-default branch, that run opens or updates the repo's converger pull
-request with those files. The ruleset follows once they are on the
-default branch, in the same run where the pull request merges in it and
-in a later one otherwise. Where no rendered file differs, as after an
-edit to `required-checks` alone on a converged repo, the run opens no
-pull request and updates the ruleset itself. An edit on any other branch
-is not read.
+An edit starts no sweep: the repo waits for the next run. Where a file
+the settings render differs from the default branch, a converge puts
+those files in the repo's converger pull request, opening one if none is
+open. The ruleset is converged only after they are on the default
+branch: at the earliest in the run where the sweep itself merges that
+pull request, and otherwise in a later one. Where no rendered file
+differs, as after an edit to `required-checks` alone on a converged
+repo, there is no pull request to wait for, and the same run can
+converge the ruleset. A dry run reports what it would do and writes
+none of it. An edit on any other branch is not read.
 
 A pull request that needs a setting at once may make the same edit to
 the rendered file alongside the settings change. The next converge then
@@ -125,8 +136,8 @@ converger renders is overwritten by that converge's pull request.
 
 The self-tests shipped beside the rendered scripts,
 `test-codeql-language-present.sh` and `test-dependency-pinned-gate.sh`,
-pass whatever the settings are: each tests a copy of its script without
-the lines the settings rendered.
+run the same cases whatever the settings are: each tests its script
+without the lines the settings rendered.
 
 ## An invalid file fails its repo
 
@@ -156,4 +167,4 @@ The sweep writes nothing to a repo it fails this way: no file, setting,
 ruleset or stamp. It does not merge the repo's open converger pull
 request either, since that pull request may hold files the settings no
 longer render. The other repos are still swept, the run exits non-zero,
-and each later sweep fails the repo again until the file is fixed.
+and each later sweep fails the repo again while the same fault stands.
