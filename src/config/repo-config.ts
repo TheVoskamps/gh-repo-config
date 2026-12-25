@@ -12,7 +12,13 @@
 import { createHash } from "node:crypto";
 import type { ContentsClient } from "../github/contents.js";
 
-/** Where a managed repo keeps its settings file, on its default branch. */
+/**
+ * Where a managed repo keeps its settings file, relative to the repo's root.
+ * The sweep reads it on the default branch alone, so that a setting takes
+ * effect only once it has landed there. Errors and the script lines a
+ * setting renders name this same path, so that a maintainer who meets either
+ * knows which file to change.
+ */
 export const REPO_CONFIG_PATH = ".github/gh-repo-config.json";
 
 /**
@@ -34,7 +40,12 @@ export interface RepoConfig {
   readonly requiredChecks?: readonly string[];
 }
 
-/** One read of a repo's settings file. */
+/**
+ * One read of a repo's settings file. The settings and the hash travel
+ * together because the hash is stamped on the repo as the content it was
+ * converged to: a hash from a second read could name an edit that was never
+ * rendered, and the repo would then not come due for it.
+ */
 export interface RepoConfigRead {
   /** The parsed settings, empty when the repo has no file. */
   readonly config: RepoConfig;

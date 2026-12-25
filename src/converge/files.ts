@@ -458,8 +458,8 @@ export function sweeperPolicyReleasesHold(
  * deterministic.
  *
  * @param ctx the per-repo substitution values.
- * @param options the per-org inputs (issue #87's multi-org fanout) and the
- *   repo's own settings, which default to none:
+ * @param options the per-org inputs and the repo's own settings, which
+ *   default to none:
  *   the render inputs pass through to the render pipeline, every one
  *   optional with a baked default, so omitting them yields the
  *   single-org rendered payload byte-for-byte; `communityFiles` is the

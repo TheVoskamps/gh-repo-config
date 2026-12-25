@@ -390,6 +390,38 @@ test("the pinned gate's other checks cover packages at and below an allowed root
   assert.equal(gate({ "tools/deploy/package.json": CATALOG }).status, 0);
 });
 
+test("an unresolved catalog reference names where the search for a root ended", () => {
+  const files = {
+    "package.json": CATALOG,
+    "tools/deploy/pnpm-workspace.yaml": "packages: ['a']\n",
+    "tools/deploy/b/package.json": CATALOG,
+    "tools/deploy/b/c/pnpm-workspace.yaml": "packages: ['a']\n",
+    "tools/deploy/b/c/d/package.json": CATALOG,
+    "tools/deployed/package.json": CATALOG,
+    "tools/empty/package.json": CATALOG,
+  };
+  const searches = (roots) =>
+    [...npmGate(files, roots).stdout.matchAll(/consulted the path from (.*)\)$/gm)]
+      .map((m) => m[1])
+      .sort();
+  const toRepoRoot = [
+    ". up to the repo root",
+    "tools/deploy/b up to the repo root",
+    "tools/deploy/b/c/d up to the repo root",
+    "tools/deployed up to the repo root",
+    "tools/empty up to the repo root",
+  ];
+  assert.deepEqual(searches(undefined), toRepoRoot);
+  assert.deepEqual(searches([".", "tools", "tools/empty", ...HOSTILE]), toRepoRoot);
+  assert.deepEqual(searches(["tools/deploy/b/c", "./tools//deploy/", "tools/empty"]), [
+    ". up to the repo root",
+    "tools/deploy/b up to the allowed nested root tools/deploy, short of the repo root",
+    "tools/deploy/b/c/d up to the allowed nested root tools/deploy/b/c, short of the repo root",
+    "tools/deployed up to the repo root",
+    "tools/empty up to the repo root",
+  ]);
+});
+
 // Without settings the scripts and their self-tests ship as the assets are,
 // which CI runs directly.
 test("the shipped self-tests pass beside scripts rendered with settings that cover their fixtures", () => {
@@ -420,7 +452,8 @@ test("no rendered workflow, script or action reads the settings file", () => {
     repoConfig,
     sweeperRepo: "Org/other",
   })) {
-    // The path may appear in a comment only.
+    // The path may appear only in a comment, or on a line holding `grep`: a
+    // self-test greps for the comment that ends each line a setting renders.
     const code = content.split("\n").map((line) => line.replace(/(^|\s)#.*$/, ""));
     const named = code.filter((line) => line.includes(REPO_CONFIG_PATH) && !line.includes("grep"));
     assert.deepEqual(named, [], path);

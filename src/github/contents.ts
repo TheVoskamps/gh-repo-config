@@ -37,8 +37,8 @@
  * - List / create PRs: `GET|POST /repos/{o}/{r}/pulls`.
  * - Close a PR, or replace its body: `PATCH /repos/{o}/{r}/pulls/{n}`.
  * - Single-file read by path, absent-tolerant (the community-file seed
- *   source in the org's `.github` repo, issue #90, and a managed repo's own
- *   settings file): `GET /repos/{o}/{r}/contents/{path}`.
+ *   source in the org's `.github` repo, and a managed repo's own settings
+ *   file): `GET /repos/{o}/{r}/contents/{path}`.
  *
  * Two operations have no REST surface at all and are the module's only
  * GraphQL calls: flipping an already-open PR's draft state either way

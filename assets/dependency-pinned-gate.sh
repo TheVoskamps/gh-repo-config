@@ -687,6 +687,7 @@ for block_label, pkg_name, spec in catalog_refs:
             f'{block_label}: {pkg_name} = "{spec}" (unresolved catalog '
             f"reference -- no ancestor pnpm-workspace.yaml covers this "
             f"manifest; consulted the path from {dirpath or '.'} up to "
+            # allowed-nested-pnpm-roots renders here: name the listed root the walk ended at.
             f"the repo root)",
         ))
     elif not resolved:

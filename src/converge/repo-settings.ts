@@ -175,6 +175,25 @@ const SLOTS: Readonly<Record<string, readonly Slot[]>> = {
             ];
       },
     },
+    {
+      // Sits between two string literals, so its line adds an expression to
+      // them: empty unless the walk above ended at a listed root, which is
+      // the nearest one at or above the manifest.
+      key: PNPM_KEY,
+      field: "allowedNestedPnpmRoots",
+      comment: `# ${PNPM_KEY} renders here: name the listed root the walk ended at.`,
+      count: 1,
+      render: (values) => {
+        const roots = normalizedRoots(values);
+        return roots.length === 0
+          ? []
+          : [
+              `+ "".join(f"the allowed nested root {r}, short of " for r in sorted((r for r in ` +
+                `(${roots.map((r) => `${quoteScalar(r)},`).join(" ")}) if f"{dirpath}/".startswith(f"{r}/") ` +
+                `and os.path.exists(os.path.join(r, "pnpm-workspace.yaml"))), key=len)[-1:]) +  ${settingTag(PNPM_KEY)}`,
+            ];
+      },
+    },
   ],
   "test-dependency-pinned-gate.sh": [selfTestSlot(PNPM_KEY, "allowedNestedPnpmRoots", "GATE")],
 };
