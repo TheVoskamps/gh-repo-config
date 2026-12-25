@@ -79,8 +79,9 @@
 #     actions/create-github-app-token's `client-id:` input takes.
 #   - The org custom properties defined at the org level:
 #     gh-repo-config-mode (required, with a schema default_value — the
-#     sweep exits non-zero on one carrying none) and
-#     gh-repo-config-version.
+#     sweep exits non-zero on one carrying none),
+#     gh-repo-config-version, and gh-repo-config-repo-file-hash, a string
+#     the sweep exits non-zero without.
 #   - `gh-repo-config.json` present at this repo's root.
 name: sweep
 
@@ -93,7 +94,8 @@ on:
     # covers 08:00 Eastern through 12:00 Pacific year-round,
     # over-covering by an hour at the seasonal edges. The
     # sweep is idempotent — a repo already stamped at the running
-    # version and config is skipped — so over-running is harmless.
+    # version, config and settings file is skipped — so over-running is
+    # harmless.
     - cron: "0 12-20 * * 1-5"
   push:
     # Every branch, because a trigger filter cannot name the repo's

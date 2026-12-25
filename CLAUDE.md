@@ -4,8 +4,10 @@ Org-wide repo-configuration converger: TypeScript, Node >=22, ESM. A
 scheduled sweep renders the payloads under `assets/` onto every managed
 repo in an org through one converger PR per repo, converges each repo's
 settings and `protect-main` ruleset through the API, and stamps the repo
-with this package's `version` and a hash of the org's
-`gh-repo-config.json`.
+with this package's `version`, a hash of the org's
+`gh-repo-config.json`, and a hash of the repo's own optional settings
+file, `.github/gh-repo-config.json`. A repo is due when any of them has
+changed since its stamps.
 
 ## Commands
 
@@ -38,7 +40,8 @@ fanned-out workflows need. That preflight is
   under `assets/`, `.github/workflows/` or `template/`, or acting on the
   sweeper template repo. Kernel: the file under `assets/` is the
   payload, and this repo's own rendered copy of it under `.github/` is
-  sweep output that is never hand-edited.
+  sweep output that is never hand-edited, save for the edit a change to
+  this repo's `.github/gh-repo-config.json` renders, made in the same PR.
 - `docs/rules/converger-source.md` — read before editing a file under
   `src/`, `bin/`, or `test/`. Kernel: a sweeper-repo converger PR is
   held for a human by two locks, its draft state and the merge pass's

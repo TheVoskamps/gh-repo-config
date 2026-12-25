@@ -2,11 +2,12 @@
 #
 # dependency-pinned-gate.sh
 #
-# Installed verbatim (no placeholders) at
-# <repo-root>/.github/scripts/dependency-pinned-gate.sh by the
-# converger (VERBATIM_SCRIPTS in src/converge/files.ts), alongside its
-# workflow at
-# <repo-root>/.github/workflows/dependency-pinned-gate.yml.
+# Installed at <repo-root>/.github/scripts/dependency-pinned-gate.sh by
+# the converger (SCRIPTS in src/converge/files.ts), alongside its workflow
+# at <repo-root>/.github/workflows/dependency-pinned-gate.yml. It has no
+# placeholders. The one part that differs between repos is the
+# `allowed-nested-pnpm-roots` slots, filled from the repo's own settings
+# file when the converger renders the script.
 #
 # Strict EXACT-VERSION gate over the repo's dependency manifests,
 # discovered at RUNTIME from the tracked git tree (not a hardcoded path
@@ -85,7 +86,10 @@
 # pnpm-workspace.yaml is an ancestor of another tracked
 # pnpm-workspace.yaml, that is a violation, independent of catalogs or
 # declared dependencies -- pnpm uses the nearest root only, and nesting
-# makes catalog-reference resolution ambiguous.
+# makes catalog-reference resolution ambiguous. A root the repo lists
+# under `allowed-nested-pnpm-roots` is accepted: a package at or below it
+# resolves its catalog references and its lockfile no higher than that
+# root, as pnpm does, and every other check still covers it.
 #
 # Inputs:
 #   $1 -- mode: "npm", "pip", "actions", "docker", "go", or "--present"
@@ -577,7 +581,7 @@ def workspace_covers(relpath, globs):
 # gate's call site through cwd -- classify_one() is always invoked with
 # cwd at the repo root per the run loop below), looking for an ancestor
 # that has BOTH a lockfile AND a workspace declaration covering the
-# manifest's directory.
+# manifest's directory. The walk ends at the nearest allowed nested root.
 def find_workspace_root_lockfile(dirpath):
     repo_root = os.getcwd()
     abs_dir = os.path.abspath(dirpath)
@@ -590,6 +594,7 @@ def find_workspace_root_lockfile(dirpath):
         return False
     cur = abs_dir
     while True:
+        # allowed-nested-pnpm-roots renders here: walk no higher than a listed root.
         parent = os.path.dirname(cur)
         if parent == cur:
             break  # filesystem root, stop
@@ -623,8 +628,9 @@ def find_workspace_root_lockfile(dirpath):
 #      at the FIRST ancestor pnpm-workspace.yaml whose `packages:` globs
 #      cover the manifest's directory (pnpm uses the nearest root only,
 #      never merges nested roots -- see the nested-workspace-roots check
-#      below, which supplies the premise this walk depends on: nesting
-#      cannot occur). Coverage is REQUIRED at this tier -- only the
+#      below, which supplies the premise this walk depends on: a root is
+#      nested only where the repo allows it, and the walk goes no higher
+#      than such a root). Coverage is REQUIRED at this tier -- only the
 #      manifest's own directory gets the unconditional pass in tier 1.
 # Returns (covering_root_dir, resolved, defined_labels):
 #   - covering_root_dir: the dir of the resolving root (own directory or
@@ -655,6 +661,7 @@ def resolve_catalog_ref(dirpath, label):
     # Tier 2: ancestors, coverage required, stop at first covering root.
     cur = abs_dir
     while True:
+        # allowed-nested-pnpm-roots renders here: walk no higher than a listed root.
         parent = os.path.dirname(cur)
         if parent == cur:
             break  # filesystem root, stop
@@ -1098,9 +1105,11 @@ classify_one() {
 # merges nested roots, so nesting is unsupported/fragile, and it is also
 # the premise the catalog-reference resolution walk above depends on
 # (stopping at the first covering root is only sound when nesting cannot
-# occur). Runs whether or not any `catalog:` reference or any dependency
-# declaration appears anywhere in the repo. Prints one `VIOLATION:` line
-# per nested pair and returns non-zero when any is found.
+# occur, or occurs only at a root that walk goes no higher than). A root
+# listed under `allowed-nested-pnpm-roots` may sit below another. Runs
+# whether or not any `catalog:` reference or any dependency declaration
+# appears anywhere in the repo. Prints one `VIOLATION:` line per nested
+# pair and returns non-zero when any is found.
 check_nested_pnpm_roots() {
   local roots=()
   while IFS= read -r line; do
@@ -1116,6 +1125,7 @@ check_nested_pnpm_roots() {
       a="$(dirname "${roots[$i]}")"
       b="$(dirname "${roots[$j]}")"
       [ "$a" = "$b" ] && continue
+      # allowed-nested-pnpm-roots renders here: accept a listed root.
       # b is an ancestor of a when a starts with "b/" (root at "." never
       # matches this, since every other root's dirname is non-empty and
       # can't equal "." -- a root literally at the repo root would make

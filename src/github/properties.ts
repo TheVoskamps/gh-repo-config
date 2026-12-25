@@ -18,7 +18,7 @@
  *   `PATCH /orgs/{org}/properties/values`.
  */
 
-/** Names of the org custom properties the sweep reads, in one place. */
+/** Names of the org custom properties the sweep reads and writes, in one place. */
 export const PROPERTY_NAMES = {
   /**
    * Selection, at both levels: a repo's own `opt-in`/`opt-out`/unset
@@ -32,6 +32,12 @@ export const PROPERTY_NAMES = {
    * unfinished.
    */
   version: "gh-repo-config-version",
+  /**
+   * Per-repo stamp of the settings file the last full converge applied: the
+   * hash `readRepoConfig` gives, unset when the repo had no file. Written
+   * only together with {@link PROPERTY_NAMES.version}.
+   */
+  repoFileHash: "gh-repo-config-repo-file-hash",
   /**
    * Whether the sweep enables Code Security on a private repo, at both
    * levels like {@link PROPERTY_NAMES.mode}: a repo's own `enable` or
@@ -81,6 +87,8 @@ export interface RepoPropertyValues {
   readonly mode: string | undefined;
   /** `gh-repo-config-version`, or `undefined` when unset. */
   readonly version: string | undefined;
+  /** `gh-repo-config-repo-file-hash`, or `undefined` when unset. */
+  readonly repoFileHash: string | undefined;
   /** `gh-repo-config-private-code-security`, or `undefined` when unset. */
   readonly privateCodeSecurity: string | undefined;
 }
@@ -149,7 +157,7 @@ export interface OrgPropertiesClientOptions {
  *
  * The read path collapses the API's per-property array into the per-repo
  * values the control plane cares about (`mode`, `version`,
- * `privateCodeSecurity`); each fallback default is read separately from
+ * `repoFileHash`, `privateCodeSecurity`); each fallback default is read separately from
  * its property's schema.
  */
 export class OrgPropertiesClient {
@@ -204,25 +212,52 @@ export class OrgPropertiesClient {
     return this.readSchemaDefault(PROPERTY_NAMES.privateCodeSecurity);
   }
 
-  private async readSchemaDefault(name: string): Promise<DefaultModeRead> {
+  /**
+   * Check that the org defines `gh-repo-config-repo-file-hash`. A stamp
+   * naming an undefined property is rejected, so without this check the
+   * sweep would converge every due repo and then stamp none of them.
+   *
+   * @throws naming the property and the org when it is not defined, or when
+   *   the schema read fails.
+   */
+  async assertRepoFileHashDefined(): Promise<void> {
+    if ((await this.readSchema(PROPERTY_NAMES.repoFileHash)) === undefined) {
+      throw new Error(
+        `Org custom property ${PROPERTY_NAMES.repoFileHash} is not defined on ${this.org}. ` +
+          `Define it as a string property, then re-run.`,
+      );
+    }
+  }
+
+  /** Read a property's schema, or `undefined` when the org does not define it. */
+  private async readSchema(name: string): Promise<{ default_value?: string | null } | undefined> {
     const url = `${this.apiBase}/orgs/${this.org}/properties/schema/${name}`;
     const res = await this.doFetch(url, { headers: this.headers() });
     if (res.status === 404) {
-      return { provenance: "not-defined" };
+      return undefined;
     }
     if (!res.ok) {
-      throw new Error(`Failed to read ${name} schema: ${res.status} ${res.statusText}`);
+      throw new Error(
+        `Failed to read ${name} schema on ${this.org}: ${res.status} ${res.statusText}`,
+      );
     }
-    const body = (await res.json()) as { default_value?: string | null };
-    const raw = body.default_value;
+    return (await res.json()) as { default_value?: string | null };
+  }
+
+  private async readSchemaDefault(name: string): Promise<DefaultModeRead> {
+    const schema = await this.readSchema(name);
+    if (schema === undefined) {
+      return { provenance: "not-defined" };
+    }
+    const raw = schema.default_value;
     return typeof raw === "string"
       ? { provenance: "set", raw }
       : { provenance: "defined-no-value" };
   }
 
   /**
-   * Read every repo's `mode`, `version` and `privateCodeSecurity` values in
-   * one paginated sweep of `GET /orgs/{org}/properties/values`. Repos with
+   * Read the {@link PROPERTY_NAMES} values of every repo in one paginated
+   * sweep of `GET /orgs/{org}/properties/values`. Repos with
    * none of them set still appear (the values endpoint lists all repos),
    * so the sweep sees brand-new/unstamped repos too.
    */
@@ -261,13 +296,17 @@ export class OrgPropertiesClient {
       repo: raw.repository_name,
       mode: find(PROPERTY_NAMES.mode),
       version: find(PROPERTY_NAMES.version),
+      repoFileHash: find(PROPERTY_NAMES.repoFileHash),
       privateCodeSecurity: find(PROPERTY_NAMES.privateCodeSecurity),
     };
   }
 
   /**
-   * Stamp a set of repos with a `gh-repo-config-version` value, batching
-   * at GitHub's 30-repos-per-call limit for
+   * Stamp a set of repos with one `gh-repo-config-version` value and each
+   * repo's own `gh-repo-config-repo-file-hash`, both in the same write, so
+   * no repo is left holding one stamp without the other. One write gives
+   * every repo in it the same values, so repos are grouped by hash, then
+   * batched at GitHub's 30-repos-per-call limit for
    * `PATCH /orgs/{org}/properties/values`.
    *
    * A mid-batch failure does not lose track of the batches that already
@@ -279,22 +318,41 @@ export class OrgPropertiesClient {
    *
    * @param repoNames repo names (without owner) to stamp.
    * @param version   the value to write to `gh-repo-config-version`.
+   * @param repoFileHashes the settings-file hash of each repo that has a
+   *   file. A repo absent from it has the property unset.
    */
-  async stampVersion(repoNames: readonly string[], version: string): Promise<void> {
+  async stampVersion(
+    repoNames: readonly string[],
+    version: string,
+    repoFileHashes: ReadonlyMap<string, string> = new Map(),
+  ): Promise<void> {
+    const byHash = new Map<string | null, string[]>();
+    for (const repo of repoNames) {
+      const hash = repoFileHashes.get(repo) ?? null;
+      byHash.set(hash, [...(byHash.get(hash) ?? []), repo]);
+    }
+    const batches: { hash: string | null; repos: string[] }[] = [];
+    for (const [hash, repos] of byHash) {
+      for (let i = 0; i < repos.length; i += MAX_REPOS_PER_BATCH) {
+        batches.push({ hash, repos: repos.slice(i, i + MAX_REPOS_PER_BATCH) });
+      }
+    }
     const stamped: string[] = [];
-    for (let i = 0; i < repoNames.length; i += MAX_REPOS_PER_BATCH) {
-      const chunk = repoNames.slice(i, i + MAX_REPOS_PER_BATCH);
-      const res = await this.patchVersion(chunk, version);
+    for (const [i, { hash, repos }] of batches.entries()) {
+      const res = await this.patchValues(repos, {
+        [PROPERTY_NAMES.version]: version,
+        [PROPERTY_NAMES.repoFileHash]: hash,
+      });
       if (!res.ok) {
-        const notAttempted = repoNames.slice(i + chunk.length);
         throw new PartialStampError(
-          `Failed to stamp ${chunk.length} repo(s) with ${PROPERTY_NAMES.version}=${version}: ${res.status} ${res.statusText}`,
+          `Failed to stamp ${repos.length} repo(s) with ${PROPERTY_NAMES.version}=${version}, ` +
+            `${PROPERTY_NAMES.repoFileHash}=${hash ?? "(unset)"}: ${res.status} ${res.statusText}`,
           stamped,
-          chunk,
-          notAttempted,
+          repos,
+          batches.slice(i + 1).flatMap((batch) => batch.repos),
         );
       }
-      stamped.push(...chunk);
+      stamped.push(...repos);
     }
   }
 
@@ -302,12 +360,14 @@ export class OrgPropertiesClient {
    * Unset one repo's `gh-repo-config-version`, which makes the repo due on
    * every sweep until {@link stampVersion} stamps it again. The sweep calls
    * it before the first write of a converge, so a converge that does not
-   * finish cannot leave the repo holding an earlier config's stamp.
+   * finish cannot leave the repo holding an earlier config's stamp. The
+   * settings-file hash stays: a repo with no version stamp is due whatever
+   * that hash says.
    *
    * @throws when the write fails; the old stamp may then still stand.
    */
   async clearVersion(repoName: string): Promise<void> {
-    const res = await this.patchVersion([repoName], null);
+    const res = await this.patchValues([repoName], { [PROPERTY_NAMES.version]: null });
     if (!res.ok) {
       throw new Error(
         `Failed to clear ${PROPERTY_NAMES.version} on ${repoName}: ${res.status} ${res.statusText}`,
@@ -315,14 +375,20 @@ export class OrgPropertiesClient {
     }
   }
 
-  /** Write one batch's `gh-repo-config-version`; the API reads `null` as unset. */
-  private patchVersion(repoNames: readonly string[], value: string | null): Promise<Response> {
+  /** Write one batch's property values, by name; the API reads `null` as unset. */
+  private patchValues(
+    repoNames: readonly string[],
+    values: Readonly<Record<string, string | null>>,
+  ): Promise<Response> {
     return this.doFetch(`${this.apiBase}/orgs/${this.org}/properties/values`, {
       method: "PATCH",
       headers: { ...this.headers(), "content-type": "application/json" },
       body: JSON.stringify({
         repository_names: repoNames,
-        properties: [{ property_name: PROPERTY_NAMES.version, value }],
+        properties: Object.entries(values).map(([property_name, value]) => ({
+          property_name,
+          value,
+        })),
       }),
     });
   }

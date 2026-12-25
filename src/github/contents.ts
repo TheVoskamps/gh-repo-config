@@ -37,8 +37,8 @@
  * - List / create PRs: `GET|POST /repos/{o}/{r}/pulls`.
  * - Close a PR, or replace its body: `PATCH /repos/{o}/{r}/pulls/{n}`.
  * - Single-file read by path, absent-tolerant (the community-file seed
- *   source in the org's `.github` repo, issue #90):
- *   `GET /repos/{o}/{r}/contents/{path}`.
+ *   source in the org's `.github` repo, issue #90, and a managed repo's own
+ *   settings file): `GET /repos/{o}/{r}/contents/{path}`.
  *
  * Two operations have no REST surface at all and are the module's only
  * GraphQL calls: flipping an already-open PR's draft state either way
@@ -53,7 +53,7 @@
 export const FILE_MODE = {
   /** Non-executable regular file (rendered YAML). */
   regular: "100644",
-  /** Executable regular file (verbatim scripts). */
+  /** Executable regular file (scripts). */
   executable: "100755",
 } as const;
 
@@ -538,6 +538,31 @@ export class ContentsClient {
       return Buffer.from(body.content, "base64").toString("utf8");
     }
     return body.content;
+  }
+
+  /**
+   * Read one file's raw bytes by path from a repo's default branch, or
+   * `undefined` on a 404. Unlike {@link ContentsClient.readFileIfPresent},
+   * nothing else reads as absence: a path that is not a file, and a file
+   * the API returns without inline content, as it does above 1 MB, both
+   * throw, so a caller never mistakes a file it could not read for none.
+   */
+  async readFileBytes(owner: string, repo: string, path: string): Promise<Buffer | undefined> {
+    const res = await this.doFetch(`${this.apiBase}/repos/${owner}/${repo}/contents/${path}`, {
+      headers: this.headers(),
+    });
+    if (res.status === 404) {
+      return undefined;
+    }
+    const what = `Failed to read ${path} from ${owner}/${repo}`;
+    const body = await this.json<RawContentsFile | RawContentsFile[]>(res, what);
+    if (Array.isArray(body) || body.type !== "file") {
+      throw new Error(`${what}: not a file`);
+    }
+    if (body.encoding !== "base64" || body.content === undefined) {
+      throw new Error(`${what}: no inline content (encoding ${JSON.stringify(body.encoding)})`);
+    }
+    return Buffer.from(body.content, "base64");
   }
 
   /** Read a blob's content as a UTF-8 string. */

@@ -9,6 +9,11 @@ goes into `assets/`. A workflow with no `assets/` counterpart is
 repo-own and hand-maintained here. A repo-own script goes under
 `scripts/`, never `.github/scripts/`.
 
+One exception: a PR that changes this repo's
+`.github/gh-repo-config.json` may make in the rendered copy the edit
+that settings change renders, because the next converge then finds
+nothing to change.
+
 ## `template/` holds only what every adopter's sweeper repo carries
 
 `release.yml` publishes `template/` as the whole tree of
@@ -31,12 +36,12 @@ on the repo `GH_REPO_CONFIG_SWEEPER_REPO` names. This repo carries no
 sweep workflow, and nothing sets that variable to this repo, so no
 sweep writes one here.
 
-## A repo-own required check is registered outside `protect-main`
+## A repo-own required check is listed in the repo's settings file
 
 A status check a repo-own workflow must pass is required through
-`.github/rulesets/repo-required-checks.json`, never through
-`assets/protect-main-ruleset.json`, whose required-check set the sweep
-converges on every managed repo and reverts on this one.
+`required-checks` in that repo's `.github/gh-repo-config.json`, never
+through `assets/protect-main-ruleset.json`, which every managed repo
+gets.
 
 ## No fanned-out workflow gains a job
 
@@ -48,23 +53,15 @@ from steps, not from separate jobs. `test/files.test.js`'s
 a job means editing that table, and the PR argues the billing cost
 there.
 
-## A payload takes no per-repo setting
+## A repo receives the payloads plus what the converger makes configurable
 
-A payload renders the same on every managed repo but for values derived
-from the repo itself and the org's `gh-repo-config.json`. What differs
-between repos is read by the rendered workflow when it runs: every
-Dependabot ecosystem is armed, the gates and CodeQL each detect what is
-present before they act, and `codeartifact-auth` acts on the
-`CODEARTIFACT_ROLE` Actions variable, set at org level and overridden
-at repo level, and no-ops where it is unset. A new payload reads its
-variance the same ways rather than adding a per-repo input to the
-converger. A repo's `gh-repo-config-private-code-security` value
-decides Code Security on a private repo, a setting the converger writes
-through the API, and never what a payload renders. Two payloads are decided by the repo itself: the sweeper
-workflow, which lands on one repo per org, by the repo's identity, and
-each seed-if-absent community file, such as `LICENSE`, by the repo's
-tree — it is skipped, never overwritten, wherever the repo already holds
-a copy at the root, under `.github/`, or under `docs/`.
+What a managed repo receives is this repo's payloads plus the
+configurability the converger defines at org and repo level. Two
+payloads are decided by the repo itself: the sweeper workflow, which
+lands on one repo per org, by the repo's identity, and each
+seed-if-absent community file, such as `LICENSE`, by the repo's tree —
+it is skipped, never overwritten, wherever the repo already holds a copy
+at the root, under `.github/`, or under `docs/`.
 
 ## A detection mode reports over stdout only
 

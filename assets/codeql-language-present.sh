@@ -2,11 +2,12 @@
 #
 # codeql-language-present.sh
 #
-# Installed verbatim (no placeholders) at
-# <repo-root>/.github/scripts/codeql-language-present.sh by the
-# converger (VERBATIM_SCRIPTS in src/converge/files.ts), alongside the
-# CodeQL workflow at
-# <repo-root>/.github/workflows/codeql.yml.
+# Installed at <repo-root>/.github/scripts/codeql-language-present.sh by
+# the converger (SCRIPTS in src/converge/files.ts), alongside the CodeQL
+# workflow at <repo-root>/.github/workflows/codeql.yml. It has no
+# placeholders. The one part that differs between repos is the
+# `codeql-paths-ignore` slot in ls_present, filled from the repo's own
+# settings file when the converger renders the script.
 #
 # Runtime language-presence detection for the CodeQL workflow. The
 # workflow's detect STEP calls this script in `--matrix` mode and splits
@@ -88,9 +89,12 @@ EXCLUDE_RE='(^|/)(node_modules|vendor|cdk\.out|\.build)/'
 ALL_LANGUAGES="javascript-typescript python go java-kotlin csharp c-cpp ruby rust swift actions"
 
 # ls_present <glob>...  -> exit 0 if any tracked, non-vendored file
-# matches at least one glob; exit 1 otherwise. Never prints.
+# matches at least one glob; exit 1 otherwise. Never prints. A file the
+# repo's `codeql-paths-ignore` leaves out of analysis does not count, so a
+# language found only among such files is absent.
 ls_present() {
   local hit
+  # codeql-paths-ignore renders here: leave out the files it matches.
   hit="$(git ls-files "$@" 2>/dev/null | grep -vE "$EXCLUDE_RE" | head -n 1)"
   [ -n "$hit" ]
 }

@@ -39,7 +39,7 @@
 # `pull_request` workflows (GitHub design, to prevent infinite
 # recursion), so neither ci.yml nor pin-shape.yml would ever run on
 # this workflow's own PRs, and those PRs could never satisfy the
-# ci-required / pin-shape-required checks the repo-required-checks
+# ci-required / pin-shape-required checks this repo's `protect-main`
 # ruleset requires -- see assets/auto-rebase-prs.yml's own Auth
 # section for the identical constraint on pushes.
 #

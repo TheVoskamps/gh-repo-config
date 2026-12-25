@@ -3,10 +3,15 @@
  * merge pass that makes fan-out runs unattended end to end (issue #24).
  *
  * Reads the org custom properties that drive the sweep, applies the
- * precedence table + version and config-hash skip to every repo,
- * converges each due repo, and re-stamps the converged repos with the
+ * precedence table + version, config-hash and settings-hash skip to every
+ * repo, converges each due repo, and re-stamps the converged repos with the
  * current release version and the org config file's hash, so a newer
  * release or a changed config file makes every managed repo due again.
+ * Each managed repo's own settings file is read before its decision. Its
+ * hash is a second stamp, so an edit to one repo's file makes that repo
+ * alone due, and the settings read are the ones its converge renders. A
+ * repo whose file cannot be read or is invalid is failed there and then:
+ * nothing is written to it and its open converger PR is not merged.
  * A due repo's old stamp is cleared before its first write, so a repo
  * carries a stamp only while the converge that stamp names is complete.
  * `runSweep`'s `converge` step is an injectable callback — the
@@ -24,8 +29,8 @@
  * new convergence this tick, so the merge pass runs over every repo whose
  * decision is `converge` or `skip-current` — not just the ones
  * selected for `converge` this tick. Unmanaged (`skip-unmanaged`)
- * repos are never probed at all: the converger has no business on a
- * repo selection ruled out — whether by its own `opt-out` value or by
+ * repos are never probed at all, their settings file included: the
+ * converger has no business on a repo selection ruled out — whether by its own `opt-out` value or by
  * an `opt-out` default it never overrode — so scoping is explicit in
  * the iteration rather than resting on the author filter alone. Two
  * kinds of PR the merge pass leaves alone however green they are, both
@@ -72,7 +77,12 @@
  * `gh-repo-config-private-code-security` value did not resolve, and a
  * repo whose stale-configuration deletion is unfinished.
  */
-import { normalizeDefaultMode, type DefaultMode } from "./config/selection.js";
+import {
+  normalizeDefaultMode,
+  normalizeMode,
+  resolveManaged,
+  type DefaultMode,
+} from "./config/selection.js";
 import { decideRepo, formatStamp, type RepoAction } from "./stamp/decide.js";
 import {
   OrgPropertiesClient,
@@ -137,6 +147,7 @@ import {
   readOrgConfig,
   type SweeperUpdatePolicy,
 } from "./config/org-config.js";
+import { readRepoConfig, type RepoConfig, type RepoConfigRead } from "./config/repo-config.js";
 import { CURRENT_VERSION } from "./version.js";
 
 /** One repo's outcome in a sweep run. */
@@ -309,17 +320,18 @@ export interface SweepReport {
    */
   readonly stamped: readonly string[];
   /**
-   * Repos that did not end the sweep successfully: the old stamp could
-   * not be cleared (and so nothing was converged), a converge step
+   * Repos that did not end the sweep successfully: the repo's settings file
+   * could not be read or is invalid, or the old stamp could not be cleared
+   * (and so nothing was converged), a converge step
    * (file, GHAS, default-setup, label or ruleset) threw or returned a `failed`
    * outcome, the post-merge stale-configuration deletion threw,
    * convergence succeeded but the subsequent `stampVersion` batch write
    * for that repo failed, or that repo's merge-pass work (listing or
    * evaluating/merging its open PRs) threw an unexpected error. This
    * sweep stamps none of them, and the next one must retry each. A repo
-   * that was not due, or whose old stamp could not be cleared, can still
-   * carry the stamp it had. A non-empty `failed` means the sweep as a
-   * whole did not fully succeed; see `runSweepFromEnv`'s exit-code
+   * that was not due, whose settings file failed, or whose old stamp could
+   * not be cleared, can still carry the stamp it had. A non-empty `failed`
+   * means the sweep as a whole did not fully succeed; see `runSweepFromEnv`'s exit-code
    * contract in `bin/gh-repo-config.js`. Does NOT include repos whose PRs are simply
    * `awaitingChecks` (red/pending/405-409/held for a human) — that
    * is expected and not a failure. {@link awaitingChecks} says what each
@@ -333,9 +345,9 @@ export interface SweepReport {
   /**
    * Converger-authored PRs merged this tick (all required checks green,
    * mergeable, merge-commit issued — or, under `dryRun`, would have
-   * been). The merge pass runs over every managed repo, whether or not
-   * the repo was due for convergence this tick, and never over an
-   * unmanaged one.
+   * been). The merge pass runs over every managed repo whose settings file
+   * did not fail it, whether or not the repo was due for convergence this
+   * tick, and never over an unmanaged one.
    */
   readonly merged: readonly MergeAttemptResult[];
   /**
@@ -376,9 +388,9 @@ export interface SweepReport {
 /**
  * Record a repo's outcome as `failed` in `results`, in place.
  *
- * Every per-step catch in {@link runSweep}, from the clearing of the old
- * stamp to the `PartialStampError` downgrade, needs to encode "this repo
- * did not end the sweep successfully, here's why" into the same `results`
+ * Every per-step catch in {@link runSweep} after a repo's decision, from the
+ * clearing of the old stamp to the `PartialStampError` downgrade, needs to
+ * encode "this repo did not end the sweep successfully, here's why" into the same `results`
  * array, so a re-sweep retries it. This is the one canonical way to do
  * that:
  *
@@ -756,10 +768,22 @@ export interface SweepOptions {
    * The org config file's hash (`OrgConfig.configHash`). It is part of
    * the value converged repos are stamped with, and a managed repo whose
    * stamp carries another hash, or none, is converged at any version.
-   * Absent means no config file: stamps are the bare version and the
-   * version alone decides.
+   * Absent means no config file: stamps are the bare version and carry no
+   * config hash to compare.
    */
   readonly configHash?: string;
+  /**
+   * Injectable read of one managed repo's own settings file, called once per
+   * managed repo per sweep, before that repo's decision. Its `hash` is
+   * compared with the repo's `gh-repo-config-repo-file-hash` and is the value
+   * a completed converge stamps there; its `config` is what
+   * {@link converge} and {@link convergeRuleset} are handed. A throw marks
+   * the repo `failed`, writes nothing to it, and leaves it out of the merge
+   * pass, since its open converger PR may hold files its settings no longer
+   * render. `runSweepFromEnv` wires in {@link readRepoConfig}. Absent, every
+   * repo reads as having no file.
+   */
+  readonly readRepoConfig?: (repo: string) => Promise<RepoConfigRead> | RepoConfigRead;
   /**
    * Injectable converge step. `runSweep` has no built-in default and
    * stays convergence-agnostic; `runSweepFromEnv` supplies the real
@@ -781,9 +805,13 @@ export interface SweepOptions {
    * merge pass leaves the PR on {@link CONVERGE_BRANCH} open. A stub that
    * returns nothing (the common case in tests that don't care about file
    * convergence) simply contributes no `convergeResults` entry, and any
-   * merge counts.
+   * merge counts. `repoConfig` is the repo's own settings, as
+   * {@link readRepoConfig} read them.
    */
-  readonly converge?: (repo: string) => Promise<ConvergeResult | void> | ConvergeResult | void;
+  readonly converge?: (
+    repo: string,
+    repoConfig: RepoConfig,
+  ) => Promise<ConvergeResult | void> | ConvergeResult | void;
   /**
    * Injectable GHAS/merge-button settings-convergence step (issue #15).
    * Like {@link converge}, stays convergence-agnostic here — tests
@@ -882,10 +910,12 @@ export interface SweepOptions {
    * stale-configuration deletion throwing, on the repo's
    * stale-configuration deletion not being unfinished, and on a private
    * repo's `gh-repo-config-private-code-security` value resolving. A
-   * thrown error marks the repo `failed` and skips stamping.
+   * thrown error marks the repo `failed` and skips stamping. `repoConfig` is
+   * the repo's own settings, from the same read {@link converge} was handed.
    */
   readonly convergeRuleset?: (
     repo: string,
+    repoConfig: RepoConfig,
   ) => Promise<RulesetConvergeResult | void> | RulesetConvergeResult | void;
   /** Injectable logger (defaults to `console`). */
   readonly log?: (message: string) => void;
@@ -925,6 +955,10 @@ export interface SweepOptions {
 /**
  * Run one full sweep against an org.
  *
+ * It throws before any write, dry run included, when the org does not define
+ * `gh-repo-config-repo-file-hash`, since no converged repo could then be
+ * stamped.
+ *
  * @param client the org custom-properties client (already authenticated).
  * @param version the converger version to compare stamps against and to
  *   stamp converged repos with, alongside
@@ -937,6 +971,7 @@ export async function runSweep(
   options: SweepOptions = {},
 ): Promise<SweepReport> {
   const log = options.log ?? ((m: string) => console.log(m));
+  const readSettings = options.readRepoConfig ?? (() => ({ config: {} }));
   const converge = options.converge ?? (() => {});
   const convergeGhas = options.convergeGhas ?? (() => {});
   const convergeDefaultSetupStep = options.convergeDefaultSetup ?? (() => {});
@@ -945,6 +980,8 @@ export async function runSweep(
   const convergeRulesetStep = options.convergeRuleset;
   const dryRun = options.dryRun ?? false;
   const stamp = formatStamp(version, options.configHash);
+
+  await client.assertRepoFileHashDefined();
 
   // Only a `set` read carries a value to normalize; both no-value
   // provenances feed `undefined` to the fail-safe collapse.
@@ -994,20 +1031,35 @@ export async function runSweep(
   // reason the merge pass reports: repos that were not due, and due ones where
   // it threw, or never started because the old stamp could not be cleared.
   const fileNotConverged = new Map<string, string>();
-  // Repos whose selection decision was NOT skip-unmanaged — i.e. the
-  // repo is managed, whether or not it happened to be due for
-  // convergence this tick. The merge pass (below) is scoped to this
-  // list explicitly, rather than resting on the author filter alone,
+  // Managed repos whose settings file was read, whether or not the repo
+  // happened to be due for convergence this tick. The merge pass (below) is
+  // scoped to this list explicitly, rather than resting on the author filter alone,
   // per issue #24's "per managed repo" step-1 scope: an unmanaged repo
   // must never be probed, even defensively.
   const managedRepos: RepoPropertyValues[] = [];
+  // Each of those repos' settings read, whose content its converge renders
+  // and whose hash its stamp then carries.
+  const settings = new Map<string, RepoConfigRead>();
 
   for (const repo of repos) {
+    if (resolveManaged(normalizeMode(repo.mode), defaultMode)) {
+      try {
+        settings.set(repo.repo, await readSettings(repo.repo));
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        const reason = `settings file failed: ${msg}`;
+        results.push({ repo: repo.repo, action: "failed", reason });
+        log(`  ${repo.repo}: failed, not converging — ${reason}`);
+        continue;
+      }
+    }
+    const repoConfig = settings.get(repo.repo)?.config ?? {};
     const decision = decideRepo(
-      { mode: repo.mode, version: repo.version },
+      { mode: repo.mode, version: repo.version, repoFileHash: repo.repoFileHash },
       defaultMode,
       version,
       options.configHash,
+      settings.get(repo.repo)?.hash,
     );
     results.push({ repo: repo.repo, action: decision.action, reason: decision.reason });
     log(`  ${repo.repo}: ${decision.action} — ${decision.reason}`);
@@ -1051,7 +1103,7 @@ export async function runSweep(
       // behavior for such stubs.
       let repoFileNoop = true;
       try {
-        const convergeResult = await converge(repo.repo);
+        const convergeResult = await converge(repo.repo, repoConfig);
         if (convergeResult) {
           convergeResults.push({ repo: repo.repo, result: convergeResult });
           repoFileNoop = convergeResult.noop;
@@ -1182,9 +1234,9 @@ export async function runSweep(
     if (!appSlug) {
       throw new Error("appSlug is required when mergeClient is supplied");
     }
-    // The merge pass runs over every *managed* repo, independent of
-    // that repo's skip decision — a stamped repo can still
-    // have an unmerged converger PR sitting open. Unmanaged repos are
+    // The merge pass runs over every *managed* repo whose settings file was
+    // read, independent of that repo's skip decision — a stamped repo can
+    // still have an unmerged converger PR sitting open. Unmanaged repos are
     // excluded from the iteration itself (not just filtered out by
     // author match), so an unmanaged repo is never probed at all.
     //
@@ -1299,7 +1351,7 @@ export async function runSweep(
         continue;
       }
       try {
-        const rulesetResult = await convergeRulesetStep(repo);
+        const rulesetResult = await convergeRulesetStep(repo, settings.get(repo)?.config ?? {});
         if (rulesetResult) {
           rulesetResults.push({ repo, result: rulesetResult });
           log(`  ${repo}: ${describeRulesetResult(rulesetResult)}`);
@@ -1342,7 +1394,11 @@ export async function runSweep(
   if (toStamp.length > 0 && !dryRun) {
     log(`Stamping ${toStamp.length} repo(s) with ${stamp}...`);
     try {
-      await client.stampVersion(toStamp, stamp);
+      const hashes = toStamp.flatMap((repo): [string, string][] => {
+        const hash = settings.get(repo)?.hash;
+        return hash === undefined ? [] : [[repo, hash]];
+      });
+      await client.stampVersion(toStamp, stamp, new Map(hashes));
       stamped = [...toStamp];
     } catch (err) {
       if (err instanceof PartialStampError) {
@@ -1409,7 +1465,8 @@ export async function runSweep(
  *
  * Before any repo is read, it throws when the PR-automation App is not
  * installed on the org or lacks a permission its workflows need
- * ({@link assertPrAutomationPermissions}), dry run included.
+ * ({@link assertPrAutomationPermissions}), or when {@link runSweep} finds
+ * `gh-repo-config-repo-file-hash` undefined on the org, dry run included.
  *
  * Required env:
  * - `GH_REPO_CONFIG_ORG` — the org to sweep.
@@ -1577,9 +1634,11 @@ export async function runSweepFromEnv(env: NodeJS.ProcessEnv = process.env): Pro
   return runSweep(client, org, CURRENT_VERSION, {
     dryRun,
     ...(config.configHash !== undefined ? { configHash: config.configHash } : {}),
-    converge: async (repo: string) =>
+    readRepoConfig: (repo: string) => readRepoConfig(contentsClient, org, repo),
+    converge: async (repo: string, repoConfig: RepoConfig) =>
       convergeRepoFiles(contentsClient, org, repo, dryRun, {
         ...renderOptions,
+        repoConfig,
         communityFiles: await resolveCommunityFiles(),
         // The sweeper-workflow payload (issue #92) lands on the one repo
         // named here, and only when the policy is not `off`.
@@ -1624,8 +1683,9 @@ export async function runSweepFromEnv(env: NodeJS.ProcessEnv = process.env): Pro
     // the ruleset (or delete-and-defer when an org ruleset governs).
     // Resolves the repo's default branch at call time and takes the App
     // bypass app_ids from the installations read before the sweep; a
-    // `code_quality` 422 is retried without that rule.
-    convergeRuleset: async (repo: string) => {
+    // `code_quality` 422 is retried without that rule. The repo's own
+    // `required-checks` are required beside the standard ones.
+    convergeRuleset: async (repo: string, repoConfig: RepoConfig) => {
       const defaultBranch = await contentsClient.getDefaultBranch(org, repo);
       const appBypass = resolveAppBypass();
       return convergeProtectMainRuleset(
@@ -1635,6 +1695,7 @@ export async function runSweepFromEnv(env: NodeJS.ProcessEnv = process.env): Pro
         defaultBranch,
         appBypass,
         dryRun,
+        repoConfig.requiredChecks,
       );
     },
     mergeClient,

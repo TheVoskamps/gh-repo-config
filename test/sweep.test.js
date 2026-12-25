@@ -20,7 +20,7 @@ import {
 } from "../dist/index.js";
 
 // A minimal fake of OrgPropertiesClient — runSweep only calls
-// readDefaultMode, readPrivateCodeSecurityDefault, readAllRepoValues,
+// assertRepoFileHashDefined, readDefaultMode, readPrivateCodeSecurityDefault, readAllRepoValues,
 // clearVersion, and stampVersion. `defaultMode` is the raw property value
 // the org carries; tests that care about provenance pass
 // `defaultModeRead` instead, which is the full discriminated union
@@ -30,6 +30,7 @@ function fakeClient({ defaultMode, defaultModeRead, codeSecurityRead, repos, sta
   const stamped = [];
   return {
     stamped,
+    assertRepoFileHashDefined: async () => {},
     readDefaultMode: async () => defaultModeRead ?? { provenance: "set", raw: defaultMode },
     readPrivateCodeSecurityDefault: async () =>
       codeSecurityRead ?? { provenance: "set", raw: "leave-as-is" },
@@ -716,7 +717,12 @@ test("runSweepFromEnv drives runSweep against the real CURRENT_VERSION", async (
     // The community-file seed lookup (issue #90) reads the org's
     // `.github` repo once for the whole sweep; an org without one 404s
     // every path, which seeds nothing and is not a failure.
-    if (url.includes("/repos/TheVoskamps/.github/contents/") && method === "GET") {
+    // Neither managed repo carries a settings file, which 404s the same way.
+    if (
+      (url.includes("/repos/TheVoskamps/.github/contents/") ||
+        url.endsWith("/contents/.github/gh-repo-config.json")) &&
+      method === "GET"
+    ) {
       return { ok: false, status: 404, statusText: "Not Found", json: async () => ({}) };
     }
     if (url.endsWith("/repos/TheVoskamps/fixture-behind") && method === "GET") {
@@ -809,19 +815,17 @@ test("runSweepFromEnv drives runSweep against the real CURRENT_VERSION", async (
     assert.deepEqual(report.failed, []);
     assert.equal(report.skippedCurrent, 1); // fixture-current, already at CURRENT_VERSION
     assert.ok(calls.some((c) => c.method === "PATCH"));
-    // The only org-level property write is the version stamp: no schema
+    // The only org-level property writes are the two stamps: the version
+    // cleared before the converge, then both written together. No schema
     // write, and no value write of any other property.
     const propertyWrites = calls.filter(
       (c) => c.url.includes("/properties/") && c.method !== "GET",
     );
-    assert.ok(propertyWrites.length > 0);
-    for (const write of propertyWrites) {
-      assert.ok(write.url.includes("/properties/values"));
-      assert.deepEqual(
-        JSON.parse(write.body).properties.map((p) => p.property_name),
-        ["gh-repo-config-version"],
-      );
-    }
+    assert.ok(propertyWrites.every((c) => c.url.includes("/properties/values")));
+    assert.deepEqual(
+      propertyWrites.map((c) => JSON.parse(c.body).properties.map((p) => p.property_name)),
+      [["gh-repo-config-version"], ["gh-repo-config-version", "gh-repo-config-repo-file-hash"]],
+    );
     // Both schema defaults are read.
     assert.ok(calls.some((c) => c.url.endsWith("/properties/schema/gh-repo-config-mode")));
     assert.ok(

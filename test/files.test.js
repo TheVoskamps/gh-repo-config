@@ -299,7 +299,7 @@ test("scripts are marked executable; yaml/config is not", () => {
   }
 });
 
-test("scripts ship byte-for-byte verbatim (no token substitution applied)", () => {
+test("with no repo settings, scripts ship byte-for-byte verbatim (no token substitution applied)", () => {
   const files = buildDesiredFiles(CTX);
   for (const f of files) {
     if (!f.path.endsWith(".sh")) continue;

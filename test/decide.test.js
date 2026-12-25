@@ -102,3 +102,37 @@ test("decideRepoFromRaw passes the config hash through", () => {
   assert.equal(action(HASH), "skip-current");
   assert.equal(action("ffffffff"), "converge");
 });
+
+test("a repo is due when its settings file's hash differs from the stamped one, file and stamp present or not", () => {
+  const decide = (stamped, current) =>
+    decideRepo(
+      { mode: "opt-in", version: V, repoFileHash: stamped },
+      "opt-out",
+      V,
+      undefined,
+      current,
+    );
+  assert.equal(decide(HASH, HASH).action, "skip-current");
+  assert.equal(decide(undefined, undefined).action, "skip-current");
+  assert.equal(decide(null, undefined).action, "skip-current", "an unset property reads as null");
+  assert.equal(decide("ffffffff", HASH).action, "converge", "edited");
+  assert.equal(decide(undefined, HASH).action, "converge", "added");
+  assert.equal(decide(HASH, undefined).action, "converge", "deleted");
+  assert.match(
+    decide(undefined, HASH).reason,
+    /settings file hash 0123abcd differs from the stamped \(unset\)/,
+  );
+  assert.match(
+    decide(HASH, undefined).reason,
+    /hash \(no file\) differs from the stamped 0123abcd/,
+  );
+});
+
+test("a differing settings hash leaves an unmanaged repo alone, and decideRepoFromRaw passes it through", () => {
+  const props = { version: V, repoFileHash: HASH };
+  const action = (mode, current) =>
+    decideRepoFromRaw({ ...props, mode }, "opt-out", V, undefined, current).action;
+  assert.equal(action("opt-out", "ffffffff"), "skip-unmanaged");
+  assert.equal(action("opt-in", "ffffffff"), "converge");
+  assert.equal(action("opt-in", HASH), "skip-current");
+});

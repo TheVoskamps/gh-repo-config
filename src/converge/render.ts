@@ -12,8 +12,8 @@
  *   identity render.
  * - {@link assertNoUnresolvedTokens} enforces that a **rendered
  *   template** carries no remaining `__…__` tokens; it is called on
- *   rendered templates only, never on verbatim scripts (a shell script
- *   may legitimately contain `__`-delimited words).
+ *   rendered templates only, never on scripts (a shell script may
+ *   legitimately contain `__`-delimited words).
  * - {@link renderDependabotYml} performs the composite expansion of
  *   `__DEPENDABOT_ECOSYSTEMS__`: one rendered copy of
  *   `ecosystem-block.yml` per armed ecosystem, with the variant parts
@@ -34,6 +34,7 @@
  * absent field renders the baked TheVoskamps default byte-for-byte, so
  * a caller that passes nothing gets exactly the single-org output.
  */
+import { quoteScalar } from "./repo-settings.js";
 
 /**
  * Optional per-org inputs to the render pipeline. Each field defaults
@@ -318,8 +319,8 @@ export function unresolvedTokenWitness(
  * The token shape mirrors the payload convention (double-underscore
  * delimited UPPER_SNAKE_CASE): `__` + one-or-more of `[A-Z0-9_]` + `__`.
  * This is only ever applied to rendered `.yml` templates — never to the
- * verbatim `.sh` scripts, whose contents are shipped byte-for-byte and
- * may legitimately contain `__`-delimited identifiers.
+ * `.sh` scripts, which may legitimately contain `__`-delimited
+ * identifiers.
  *
  * @param rendered the post-substitution template content.
  * @param label a human-readable name for the template, for the error.
@@ -1010,7 +1011,9 @@ function stripLeadingComments(text: string): string {
  * `__COOLDOWN_BLOCK__` ends with an `exclude:` list of `cooldownExclude`,
  * and carries none when that list is empty.
  * Registry names, `dependabot-ignore` patterns and `cooldownExclude`
- * patterns are rendered by `quote`.
+ * patterns are rendered by `quote`. `npmDirectories`, each item already a
+ * rendered scalar, is the whole `directories:` list of the npm block, and
+ * touches no other.
  */
 function renderEcosystemBlock(
   blockTemplate: string,
@@ -1022,6 +1025,7 @@ function renderEcosystemBlock(
   excludePatternsBlock: string,
   cooldownExclude: readonly string[],
   quote: QuoteScalar,
+  npmDirectories: readonly string[] | undefined,
 ): string {
   const cls = ecosystemClass(ecosystem);
 
@@ -1038,9 +1042,13 @@ function renderEcosystemBlock(
   const scheduleInterval = "daily";
 
   // __DIRECTORY_BLOCK__: github-actions uses a singular fixed directory;
-  // every other ecosystem uses a recursing root globstar.
+  // every other ecosystem uses a recursing root globstar, which a repo's
+  // own list replaces on npm.
+  const directories = (ecosystem === "npm" ? npmDirectories : undefined) ?? ['"**/*"'];
   const directoryBlock =
-    cls === "github-actions" ? 'directory: "/"' : 'directories:\n      - "**/*"';
+    cls === "github-actions"
+      ? 'directory: "/"'
+      : ["directories:", ...directories.map((d) => `      - ${d}`)].join("\n");
 
   // __VERSIONING_STRATEGY_BLOCK__: npm/pip only; empty (line dropped)
   // elsewhere.
@@ -1156,15 +1164,15 @@ function substituteBlockLine(placeholderLine: string, value: string): string {
  * template, and assert the result free of unresolved tokens (via
  * {@link assertNoUnresolvedTokens}).
  *
- * Every registry name, field name and string value, and every
- * `dependabot-ignore` and `dependabot-cooldown-exclude` pattern, is held
- * out of both the per-repo substitution and that assertion: each renders
- * as a placeholder that neither matches, and the placeholders are
- * replaced last, each value double-quoted. So such a value renders
- * verbatim on every repo, whatever `__…__` run it holds. A named or
- * additional group's name and patterns are not held out: they pass
- * through both, so a per-repo token in one resolves per repo and any
- * other `__…__` run fails the render.
+ * Every registry name, field name and string value, every
+ * `dependabot-ignore` and `dependabot-cooldown-exclude` pattern, and every
+ * one of the repo's own npm directories, is held out of both the per-repo
+ * substitution and that assertion: each renders as a placeholder that
+ * neither matches, and the placeholders are replaced last, each value
+ * double-quoted. So such a value renders verbatim on every repo, whatever
+ * `__…__` run it holds. A named or additional group's name and patterns
+ * are not held out: they pass through both, so a per-repo token in one
+ * resolves per repo and any other `__…__` run fails the render.
  *
  * @param outerTemplate raw `dependabot.yml` payload (with comment header).
  * @param blockTemplate raw `ecosystem-block.yml` payload (with header).
@@ -1172,6 +1180,8 @@ function substituteBlockLine(placeholderLine: string, value: string): string {
  * @param options per-org inputs; `namedDependabotGroups` defaults to
  *   {@link DEFAULT_NAMED_DEPENDABOT_GROUPS} when absent, and every other
  *   one read here to none.
+ * @param npmDirectories the repo's own `directories` for the npm entry, in
+ *   place of the recursive default. Absent keeps that default.
  * @throws when `dependabotIgnore` fails {@link assertDependabotIgnore},
  *   `dependabotCooldownExclude` fails
  *   {@link assertDependabotCooldownExclude}, or
@@ -1187,6 +1197,7 @@ export function renderDependabotYml(
   blockTemplate: string,
   ctx: RepoContext,
   options: OrgRenderOptions = {},
+  npmDirectories?: readonly string[],
 ): string {
   const namedGroups = options.namedDependabotGroups ?? DEFAULT_NAMED_DEPENDABOT_GROUPS;
   const additionalGroups = options.additionalDependabotGroups ?? {};
@@ -1205,10 +1216,12 @@ export function renderDependabotYml(
   );
   const delimiter = "\0".repeat(longestNulRun + 1);
   const verbatim: string[] = [];
-  const quote: QuoteScalar = (value) => {
-    verbatim.push(JSON.stringify(value));
+  const holdOut = (scalar: string): string => {
+    verbatim.push(scalar);
     return `${delimiter}${verbatim.length - 1}${delimiter}`;
   };
+  const quote: QuoteScalar = (value) => holdOut(JSON.stringify(value));
+  const directories = npmDirectories?.map((directory) => holdOut(quoteScalar(directory)));
   const ignorePatterns = options.dependabotIgnore ?? [];
   assertAdditionalDependabotGroups(additionalGroups, namedGroups, (name) =>
     renderTemplate(name, ctx),
@@ -1239,6 +1252,7 @@ export function renderDependabotYml(
       excludePatternsBlock,
       options.dependabotCooldownExclude ?? [],
       quote,
+      directories,
     ),
   );
   // Each block body already ends without a trailing newline; join with a
