@@ -189,12 +189,13 @@ replace the current files.
 
 The `auto-enable-automerge` and `auto-rebase-prs` workflows each managed
 repo carries leave alone a pull request that carries the `do-not-merge`
-label. They only test for the label, and a label a repo does not have
-cannot be put on a pull request, so on such a repo the opt-out would
-exist in name only. The sweep therefore reads the label on each repo it
-converges and creates it where the read answers 404, with color
-`B60205` and the description "Opts a pull request out of auto-merge and
-auto-rebase".
+label. They only test for the label and never create it, and no file
+the sweep delivers creates it either, so without this step a repo has
+the label only where a person made it by hand. The sweep therefore reads
+the label on each repo it converges and creates it where the read
+answers 404, with color `B60205` and the description "Opts a pull
+request out of auto-merge and auto-rebase", so the label the workflows
+test for is there to apply on every managed repo.
 
 A label the repo already has gets no write, whatever its color and
 description: those are a maintainer's to choose, and the workflows match
