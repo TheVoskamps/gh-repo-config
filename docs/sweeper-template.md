@@ -333,9 +333,9 @@ gh api -X PATCH "/orgs/$ORG/properties/values" \
 
 `gh-repo-config-tag-on-version-merge` is optional, and the sweep neither
 reads nor writes it. It is a `true_false` property that opts a repo into
-having each version change on its default branch tagged `v<version>`.
-An org that leaves it undefined has no repo tagged, and it can be
-defined at any later time.
+having each change to `version` in its root `package.json` on its
+default branch tagged `v<version>`. An org that leaves it undefined has
+no repo tagged, and it can be defined at any later time.
 
 ### 5. Enable the sweep workflow
 

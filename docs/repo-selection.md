@@ -231,7 +231,7 @@ some version changes leaves it `false`.
 
 Two decisions shape the mechanism:
 
-- **The property is read on every run.** The workflow ships on every
+- **The property is read at run time.** The workflow ships on every
   managed repo, whatever its value. The converger never deletes a file,
   so a workflow rendered only where the property is `true` would keep
   tagging after the property is cleared.
