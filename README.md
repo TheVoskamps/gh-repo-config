@@ -185,6 +185,29 @@ approving review and a code-owner review, so green checks alone do not
 merge it: approving a reopened obsolete pull request is what lets it
 replace the current files.
 
+### The sweep creates the `do-not-merge` label and never rewrites it
+
+The `auto-enable-automerge` and `auto-rebase-prs` workflows each managed
+repo carries leave alone a pull request that carries the `do-not-merge`
+label. They only test for the label and never create it, and no file
+the sweep delivers creates it either, so without this step a repo has
+the label only where a person made it by hand. The sweep therefore reads
+the label on each repo it converges and creates it where the read
+answers 404, with color `B60205` and the description "Opts a pull
+request out of auto-merge and auto-rebase", so the label the workflows
+test for is there to apply on every managed repo.
+
+A label the repo already has gets no write, whatever its color and
+description: those are a maintainer's to choose, and the workflows match
+the label by name alone. The name the sweep creates and the name
+rendered into the workflows come from one definition, so the two cannot
+differ.
+
+The repo's line in the sweep log says whether the label was created or
+already existed, and the closing summary names each repo whose label was
+created. A dry run makes the read alone and reports in both places the
+label it would create.
+
 ### The applied version and config are an org custom property
 
 Each converged repo is stamped, in the org custom property
@@ -221,10 +244,12 @@ concern ships from the same release and reads the same config file.
 
 ### A failed concern does not stop the others
 
-Within a repo, the file convergence, the security settings and the
-CodeQL default-setup write each run in their own error scope: a failure
-in one is recorded against the repo and the others still run, and the
-repo is left unstamped so the next tick retries it. A setting a repo's
+Within a repo, the file convergence, the security settings, the CodeQL
+default-setup write and the `do-not-merge` label step each run in their
+own error scope: a failure in one is recorded against the repo and the
+others still run. The `protect-main` ruleset step, which follows them,
+does not run for that repo, and the repo is left unstamped so the next
+tick retries it. A setting a repo's
 plan does not entitle it to is reported and skipped rather than failed.
 The exception is a private repo whose
 `gh-repo-config-private-code-security` resolves to `enable`: there a

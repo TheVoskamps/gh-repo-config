@@ -318,6 +318,13 @@ export function assertNoUnresolvedTokens(rendered: string, label: string): void 
 }
 
 /**
+ * The label that opts a pull request out of the PR automation. The rendered
+ * workflows test it and the sweep creates it on each managed repo, so both
+ * read this one definition.
+ */
+export const DO_NOT_MERGE_LABEL = "do-not-merge";
+
+/**
  * The fixed, org-agnostic constants the PR-automation templates
  * (`auto-enable-automerge.yml`, `auto-rebase-prs.yml`) substitute,
  * pinned by issue #25's placeholder table: merge method, do-not-merge
@@ -344,7 +351,7 @@ export function assertNoUnresolvedTokens(rendered: string, label: string): void 
 export const PR_AUTOMATION_CONSTANTS: Readonly<Record<string, string>> = {
   __MERGE_METHOD__: "MERGE",
   __REST_MERGE_METHOD__: "merge",
-  __DO_NOT_MERGE_LABEL__: "do-not-merge",
+  __DO_NOT_MERGE_LABEL__: DO_NOT_MERGE_LABEL,
   __REQUIRED_CHECK_WORKFLOW__: "no-back-merging-guard",
   __INSTALL_GATE_WORKFLOW__: "dependency-install-gate",
   // The install gate's single required-check job. It was the per-PM

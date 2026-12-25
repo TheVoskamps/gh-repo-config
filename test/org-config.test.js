@@ -706,6 +706,7 @@ function fakeApi() {
     if (url.includes("/code-scanning/default-setup") && method === "GET") {
       return ok({ state: "not-configured" });
     }
+    if (url.includes("/labels/")) return ok({});
     if (url.includes("/installations")) {
       return ok({
         installations: [

@@ -51,7 +51,9 @@
  * pure-API concern in that same branch. Its stale `/language:*`
  * configuration deletion runs again after the merge pass for a repo whose
  * converger PR merged this tick, since that merge can be what puts the
- * deletion's required `codeql.yml` on the default branch.
+ * deletion's required `codeql.yml` on the default branch. The
+ * label convergence step, which creates the label the PR-automation
+ * workflows read, is another pure-API concern in that branch.
  *
  * The `protect-main` ruleset convergence step (issue #16) is different:
  * it runs in a SEPARATE pass AFTER the merge pass, because it must not
@@ -64,7 +66,7 @@
  * other converger-authored PR, is DEFERRED (ruleset skipped) and
  * NOT stamped this tick; the next tick retries. This ordering gate
  * applies only when a ruleset step is injected — without one, every repo
- * whose file/GHAS/default-setup converge steps succeeded is stamped,
+ * whose file/GHAS/default-setup/label converge steps succeeded is stamped,
  * less a repo whose merge pass or post-merge stale-configuration deletion
  * threw, a private repo left unstamped because its
  * `gh-repo-config-private-code-security` value did not resolve, and a
@@ -114,6 +116,12 @@ import {
   type DefaultSetupConvergeResult,
   type StaleConfigurationsResult,
 } from "./converge/default-setup.js";
+import {
+  LabelsClient,
+  convergeDoNotMergeLabel,
+  type LabelConvergeResult,
+  type LabelsClientOptions,
+} from "./github/labels.js";
 import { RulesetsClient, type RulesetsClientOptions } from "./github/rulesets.js";
 import {
   convergeProtectMainRuleset,
@@ -154,6 +162,16 @@ export interface SweepGhasResult {
 export interface SweepDefaultSetupResult {
   readonly repo: string;
   readonly result: DefaultSetupConvergeResult;
+}
+
+/**
+ * Pairs a {@link LabelConvergeResult} with its repo, which the result does
+ * not name, so {@link SweepReport.labelResults} can list many repos. A repo
+ * whose label step threw has no entry and is in {@link SweepReport.failed}.
+ */
+export interface SweepLabelResult {
+  readonly repo: string;
+  readonly result: LabelConvergeResult;
 }
 
 /** One repo's `protect-main` ruleset convergence outcome, keyed by repo name. */
@@ -239,6 +257,14 @@ export interface SweepReport {
    */
   readonly defaultSetupResults: readonly SweepDefaultSetupResult[];
   /**
+   * Per-repo label-convergence outcome: whether the sweep created the label
+   * (under `dryRun`, would have) or found it there. Only present for repos
+   * whose `convergeLabel` step returned a result. This lets a caller name
+   * the repos that gained the label, which {@link converged} and
+   * {@link stamped} do not tell apart from those that already had it.
+   */
+  readonly labelResults: readonly SweepLabelResult[];
+  /**
    * Per-repo `protect-main` ruleset convergence outcome (issue #16) —
    * created / updated / unchanged / org-governed, plus any uninstalled
    * bypass Apps and whether `code_quality` was skipped. Only present for
@@ -285,7 +311,7 @@ export interface SweepReport {
   /**
    * Repos that did not end the sweep successfully: the old stamp could
    * not be cleared (and so nothing was converged), a converge step
-   * (file, GHAS, default-setup or ruleset) threw or returned a `failed`
+   * (file, GHAS, default-setup, label or ruleset) threw or returned a `failed`
    * outcome, the post-merge stale-configuration deletion threw,
    * convergence succeeded but the subsequent `stampVersion` batch write
    * for that repo failed, or that repo's merge-pass work (listing or
@@ -595,6 +621,20 @@ function withRerunStale(
 }
 
 /**
+ * One-line human-readable summary of a repo's {@link LabelConvergeResult},
+ * for the sweep's per-repo log line and the CLI's closing summary, so the
+ * two never word one outcome differently.
+ */
+export function describeLabelResult(result: LabelConvergeResult, dryRun: boolean): string {
+  switch (result.outcome) {
+    case "created":
+      return `label ${result.label}: ${dryRun ? "would be created" : "created"}`;
+    case "already-exists":
+      return `label ${result.label}: already exists`;
+  }
+}
+
+/**
  * One-line human-readable summary of a repo's
  * {@link RulesetConvergeResult}.
  */
@@ -790,6 +830,19 @@ export interface SweepOptions {
     codeSecurityEnabledThisPass: boolean,
   ) => Promise<DefaultSetupConvergeResult | void> | DefaultSetupConvergeResult | void;
   /**
+   * Injectable label-convergence step. A pure API mutation run alongside
+   * {@link converge}, {@link convergeGhas} and {@link convergeDefaultSetup}
+   * in the same `converge`-decision branch, in its own try/catch so a
+   * thrown error does not discard the other steps' results. That error
+   * marks the repo `failed` and skips the ruleset step and stamping, so the
+   * next sweep retries the repo. `runSweepFromEnv` wires in the real
+   * {@link convergeDoNotMergeLabel}. A stub returning nothing contributes
+   * no {@link SweepReport.labelResults} entry.
+   */
+  readonly convergeLabel?: (
+    repo: string,
+  ) => Promise<LabelConvergeResult | void> | LabelConvergeResult | void;
+  /**
    * Injectable stale `/language:*` configuration deletion, run after the
    * merge pass and before the ruleset pass and stamping, for each repo
    * whose converge steps all succeeded, whose merge pass did not throw,
@@ -824,7 +877,7 @@ export interface SweepOptions {
    * {@link convergeProtectMainRuleset}.
    *
    * When this option is **omitted**, there is no ruleset pass and no
-   * ordering gate: stamping is gated on the file/GHAS/default-setup
+   * ordering gate: stamping is gated on the file/GHAS/default-setup/label
    * converge steps, on neither the merge pass nor the post-merge
    * stale-configuration deletion throwing, on the repo's
    * stale-configuration deletion not being unfinished, and on a private
@@ -887,6 +940,7 @@ export async function runSweep(
   const converge = options.converge ?? (() => {});
   const convergeGhas = options.convergeGhas ?? (() => {});
   const convergeDefaultSetupStep = options.convergeDefaultSetup ?? (() => {});
+  const convergeLabel = options.convergeLabel ?? (() => {});
   const deleteStaleConfigurationsStep = options.deleteStaleConfigurations;
   const convergeRulesetStep = options.convergeRuleset;
   const dryRun = options.dryRun ?? false;
@@ -916,6 +970,7 @@ export async function runSweep(
   const convergeResults: SweepConvergeResult[] = [];
   const ghasResults: SweepGhasResult[] = [];
   const defaultSetupResults: SweepDefaultSetupResult[] = [];
+  const labelResults: SweepLabelResult[] = [];
   const rulesetResults: SweepRulesetResult[] = [];
   const rulesetDeferred: string[] = [];
   const codeSecurityUnstamped: string[] = [];
@@ -924,10 +979,10 @@ export async function runSweep(
   // in full, ruleset included, and withheld from the stamp alone, so the
   // tick after the property is provisioned converges them again.
   const codeSecurityUnresolvedRepos = new Set<string>();
-  // Repos whose per-repo converge steps (file + GHAS + default-setup) all
-  // succeeded this tick — the ones the stale-configuration rerun and the
-  // ruleset pass below run on, and the stamp candidates, pending the
-  // ruleset ordering gate and less a repo the merge pass or the rerun
+  // Repos whose per-repo converge steps (file + GHAS + default-setup +
+  // label) all succeeded this tick — the ones the stale-configuration
+  // rerun and the ruleset pass below run on, and the stamp candidates,
+  // pending the ruleset ordering gate and less a repo the merge pass or the rerun
   // throws on (which that pass removes from this list),
   // `codeSecurityUnresolvedRepos` and the repos whose stale-configuration
   // deletion is unfinished. Kept as an ordered list plus a per-repo record
@@ -1077,6 +1132,22 @@ export async function runSweep(
         markFailed(results, repo.repo, `default-setup convergence failed: ${msg}`);
       }
 
+      // Label convergence: a pure API mutation, independent concern in its
+      // own try/catch alongside file + GHAS + default-setup.
+      let labelOk = true;
+      try {
+        const labelResult = await convergeLabel(repo.repo);
+        if (labelResult) {
+          labelResults.push({ repo: repo.repo, result: labelResult });
+          log(`  ${repo.repo}: ${describeLabelResult(labelResult, dryRun)}`);
+        }
+      } catch (err) {
+        labelOk = false;
+        const msg = err instanceof Error ? err.message : String(err);
+        log(`  ${repo.repo}: label convergence failed, not stamping — ${msg}`);
+        markFailed(results, repo.repo, `label convergence failed: ${msg}`);
+      }
+
       // A private repo whose Code Security setting fell back to
       // `leave-as-is` only because the property is unprovisioned is not
       // stamped, so the tick after provisioning converges it.
@@ -1085,7 +1156,7 @@ export async function runSweep(
         repo.privateCodeSecurity === undefined &&
         codeSecurityDefaultRead.provenance !== "set";
 
-      if (!fileNotConverged.has(repo.repo) && ghasConvergeOk && defaultSetupOk) {
+      if (!fileNotConverged.has(repo.repo) && ghasConvergeOk && defaultSetupOk && labelOk) {
         convergedOk.push(repo.repo);
         fileConvergeNoop.set(repo.repo, repoFileNoop);
         if (codeSecurityUnresolved) codeSecurityUnresolvedRepos.add(repo.repo);
@@ -1315,6 +1386,7 @@ export async function runSweep(
     convergeResults,
     ghasResults,
     defaultSetupResults,
+    labelResults,
     rulesetResults,
     rulesetDeferred,
     staleConfigurationsUnfinished,
@@ -1434,6 +1506,12 @@ export async function runSweepFromEnv(env: NodeJS.ProcessEnv = process.env): Pro
   };
   const codeScanningClient = new CodeScanningClient(codeScanningClientOptions);
 
+  const labelsClientOptions: LabelsClientOptions = {
+    token,
+    ...(apiBase ? { apiBase } : {}),
+  };
+  const labelsClient = new LabelsClient(labelsClientOptions);
+
   const rulesetsClientOptions: RulesetsClientOptions = {
     token,
     ...(apiBase ? { apiBase } : {}),
@@ -1527,8 +1605,12 @@ export async function runSweepFromEnv(env: NodeJS.ProcessEnv = process.env): Pro
       convergeDefaultSetup(codeScanningClient, org, repo, dryRun, codeSecurityEnabled, {
         codeSecurityEnabledThisPass,
       }),
-    // The same deletion, again after the merge pass, for a repo whose
-    // converger PR merged this tick.
+    // The real label-convergence step: read the label the PR-automation
+    // workflows test, and create it on a 404. Throws on any other read
+    // failure and on a failed create.
+    convergeLabel: (repo: string) => convergeDoNotMergeLabel(labelsClient, org, repo, dryRun),
+    // The default-setup step's stale-configuration deletion, again after
+    // the merge pass, for a repo whose converger PR merged this tick.
     deleteStaleConfigurations: (repo: string) =>
       deleteStaleConfigurations(codeScanningClient, org, repo, dryRun),
     // The real `protect-main` ruleset convergence step (issue #16). Runs
