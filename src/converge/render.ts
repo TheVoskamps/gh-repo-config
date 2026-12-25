@@ -737,15 +737,16 @@ export const DEFAULT_NAMED_DEPENDABOT_GROUPS: NamedDependabotGroups = {
 
 /**
  * Render a {@link NamedDependabotGroups} registry into the multi-line
- * value `__NAMED_GROUPS_BLOCK__` substitutes to. Group keys sit at the
- * `groups:` map's key indent (6 spaces under `updates:` — siblings of
- * `*-minor-and-patch`), `patterns:` at 8, list items at 10. Per the
- * block-placeholder convention ({@link renderEcosystemBlock}), the
- * first line carries no leading indent — the template's placeholder
- * line supplies it — and continuation lines carry their own absolute
- * indent. An empty registry renders the empty string. Each group gets
- * an `exclude-patterns:` list of `excludePatterns` after its patterns,
- * and none when that list is empty. Group names render bare and every
+ * value `__NAMED_GROUPS_BLOCK__` substitutes to when no additional
+ * groups render ahead of it. Group keys sit at the `groups:` map's key
+ * indent (6 spaces under `updates:` — siblings of `*-minor-and-patch`),
+ * `patterns:` at 8, list items at 10. Per the block-placeholder
+ * convention ({@link renderEcosystemBlock}), the first line carries no
+ * leading indent — the template's placeholder line supplies it — and
+ * continuation lines carry their own absolute indent. An empty
+ * registry renders the empty string. Each group gets an
+ * `exclude-patterns:` list of `excludePatterns` after its patterns, and
+ * none when that list is empty. Group names render bare and every
  * pattern double-quoted, through {@link renderGroupsWithExclude}.
  *
  * @throws when any group's pattern list is empty.
@@ -761,13 +762,14 @@ export function renderNamedGroupsBlock(
 }
 
 /**
- * Render `groups` into the value `__NAMED_GROUPS_BLOCK__` substitutes
- * to, in the layout {@link renderNamedGroupsBlock} describes, placing
- * `exclude` after each group's patterns: an `exclude-patterns:` list as
- * {@link renderExcludePatternsBlock} renders it, or the empty string
- * for none. Each group name renders bare and each pattern
- * double-quoted. {@link renderNamedGroupsBlock} and
- * {@link renderDependabotYml} both render their groups through it.
+ * Render one map of groups in the layout {@link renderNamedGroupsBlock}
+ * describes, placing `exclude` after each group's patterns: an
+ * `exclude-patterns:` list as {@link renderExcludePatternsBlock} renders
+ * it, or the empty string for none. Each group name renders bare and
+ * each pattern double-quoted. {@link renderNamedGroupsBlock} renders its
+ * registry through it, and {@link renderDependabotYml} joins its output
+ * for the additional and the named groups into the value
+ * `__NAMED_GROUPS_BLOCK__` substitutes to.
  *
  * A group whose pattern list is empty is rejected, not rendered: the
  * only thing it could emit is a valueless `patterns:` key, which is not
