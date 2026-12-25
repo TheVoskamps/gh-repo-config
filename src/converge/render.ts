@@ -56,10 +56,9 @@ export interface OrgRenderOptions {
    * the effective named groups, which they add to rather than replace.
    * They come first because Dependabot puts a dependency in the first
    * group it matches, so an added group takes a dependency a named group
-   * also matches. Adding any restricts the characters every added and
-   * effective named group name may hold, as
-   * {@link assertAdditionalDependabotGroups} checks. Absent or empty adds
-   * none; a group whose pattern list is empty makes the render throw.
+   * also matches. Checked by {@link assertAdditionalDependabotGroups}.
+   * Absent or empty adds none; a group whose pattern list is empty makes
+   * the render throw.
    */
   readonly additionalDependabotGroups?: NamedDependabotGroups;
   /**
@@ -897,68 +896,38 @@ export function assertDependabotCooldownExclude(patterns: readonly string[]): vo
 }
 
 /**
- * A group name accepted while `additional-dependabot-groups` adds a group.
- * A leading `|` is excluded because YAML reads it as a block scalar.
- */
-const GROUP_NAME_PATTERN = /^(?!\|)[A-Za-z0-9._|-]*$/;
-
-/**
- * Check the group names an `additional-dependabot-groups` map renders
- * beside and adds. When it adds at least one group, every additional and
- * effective named group name must match {@link GROUP_NAME_PATTERN}: names
- * render as bare YAML keys, so a quote, comment, anchor, tag or escape
- * could make one read as another. No additional name may then be one
- * another rendered group uses: an effective named group, any armed
- * ecosystem's `-minor-and-patch` or `-security` catch-all, or another
- * additional group. A repeated name would be a duplicate key in the
- * `groups:` map. An empty map checks nothing, so the named groups alone
- * may take any name. Both `parseOrgConfig` and {@link renderDependabotYml}
- * run this.
+ * Check that no `additional-dependabot-groups` name is one another
+ * rendered group uses: an effective named group, any armed ecosystem's
+ * `-minor-and-patch` or `-security` catch-all, or another additional
+ * group. A repeated name would be a duplicate key in the `groups:` map.
+ * Both `parseOrgConfig` and {@link renderDependabotYml} run this.
  *
  * @param namedGroups the effective named groups, as in
  *   {@link assertDependabotIgnore}.
  * @param resolveName maps a configured name to the name it renders as.
- *   {@link renderDependabotYml} resolves per-repo tokens with it, so a
- *   name that resolves to a disallowed one, or an additional name that
- *   renders as another group's name, is rejected on that repo; the default
- *   leaves tokens unresolved.
- * @throws naming the key the group is set under and the group, by its
- *   configured name. A repeated name is reported under
- *   `additional-dependabot-groups`.
+ *   {@link renderDependabotYml} resolves per-repo tokens with it, so an
+ *   additional name that renders as another group's name on a repo is
+ *   rejected there; the default compares names as configured.
+ * @throws naming `additional-dependabot-groups` and the group, by its
+ *   configured name.
  */
 export function assertAdditionalDependabotGroups(
   additionalGroups: NamedDependabotGroups,
   namedGroups: NamedDependabotGroups,
   resolveName: (name: string) => string = (name) => name,
 ): void {
-  if (Object.keys(additionalGroups).length === 0) {
-    return;
-  }
-  const groupsByKey = {
-    "additional-dependabot-groups": additionalGroups,
-    "named-dependabot-groups": namedGroups,
-  };
-  for (const [key, groups] of Object.entries(groupsByKey)) {
-    for (const name of Object.keys(groups)) {
-      if (!GROUP_NAME_PATTERN.test(resolveName(name))) {
-        throw new Error(
-          `org config "${key}": group name ${JSON.stringify(name)} must render as only ASCII letters, digits, ".", "_", "-" and "|", not beginning with "|", while "additional-dependabot-groups" adds a group`,
-        );
-      }
-    }
-  }
   const taken = new Set([
     ...Object.keys(namedGroups).map(resolveName),
     ...DEPENDABOT_ECOSYSTEMS.flatMap((eco) => [`${eco}-minor-and-patch`, `${eco}-security`]),
   ]);
   for (const name of Object.keys(additionalGroups)) {
-    const resolved = resolveName(name);
-    if (taken.has(resolved)) {
+    const rendered = resolveName(name);
+    if (taken.has(rendered)) {
       throw new Error(
         `org config "additional-dependabot-groups": group name ${JSON.stringify(name)} is already used by another rendered group`,
       );
     }
-    taken.add(resolved);
+    taken.add(rendered);
   }
 }
 

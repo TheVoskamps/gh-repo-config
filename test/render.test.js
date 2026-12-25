@@ -1134,9 +1134,9 @@ test("a per-repo token in an additional group's name or pattern resolves per rep
   }
 });
 
-test("a NUL in a named group's name renders as written", () => {
+test("a NUL in an additional group's name renders as written", () => {
   const out = renderWith({
-    namedDependabotGroups: { "a\u00000\u0000b": ["x"] },
+    additionalDependabotGroups: { "a\u00000\u0000b": ["x"] },
     dependabotCooldownExclude: ["y"],
   });
   assert.ok(out.split("\n").includes("      a\u00000\u0000b:"));
@@ -1220,125 +1220,6 @@ test("a dependabot-ignore pattern in both an additional and a named group is rej
       reject,
       /"dependabot-ignore": pattern "vite" appears in "additional-dependabot-groups" group "mine"/,
     );
-  }
-});
-
-const badGroupName = (key, name) =>
-  `org config "${key}": group name ${JSON.stringify(name)} must render as only ASCII letters, digits, ".", "_", "-" and "|", not beginning with "|", while "additional-dependabot-groups" adds a group`;
-
-test("while a group is added, an added or named group name with a disallowed character is rejected by render and parse", () => {
-  const ascii = Array.from({ length: 128 }, (_, i) => String.fromCharCode(i));
-  const disallowed = ascii.filter((c) => !/[A-Za-z0-9._|-]/.test(c));
-  const names = [
-    ...[...disallowed, "é", "٣", "\u2028"].flatMap((c) => [`a${c}b`, `${c}a`, `a${c}`]),
-    "|",
-    "|a",
-    // Each of these reads as aws-cdk in YAML.
-    "aws-cdk ",
-    '"aws-cdk"',
-    "'aws-cdk'",
-    "aws-cdk: #x",
-    "&a aws-cdk",
-    "!!str aws-cdk",
-    '"aws\\x2dcdk"',
-  ];
-  for (const name of names) {
-    for (const [key, options] of [
-      ["additional-dependabot-groups", { additionalDependabotGroups: { [name]: ["p"] } }],
-      [
-        "named-dependabot-groups",
-        {
-          additionalDependabotGroups: { ok: ["p"] },
-          namedDependabotGroups: { fine: ["q"], [name]: ["r"] },
-        },
-      ],
-    ]) {
-      const config = {
-        "additional-dependabot-groups": options.additionalDependabotGroups,
-        "named-dependabot-groups": options.namedDependabotGroups,
-      };
-      assert.equal(
-        messageOf(() => renderWith(options)),
-        badGroupName(key, name),
-      );
-      assert.equal(
-        messageOf(() => parseOrgConfig(JSON.stringify(config))),
-        badGroupName(key, name),
-      );
-    }
-  }
-});
-
-test("while a group is added, group names of allowed characters are accepted and compared as plain strings", () => {
-  const allowed = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-|";
-  const additional = { [allowed]: ["p"], ".a": ["p"], _a: ["p"], "-a": ["p"], "AWS-CDK": ["p"] };
-  const named = { "aws-cdk": ["q"], [`x${allowed}`]: ["q"] };
-  const config = { "additional-dependabot-groups": additional, "named-dependabot-groups": named };
-  assert.doesNotThrow(() => parseOrgConfig(JSON.stringify(config)));
-  const out = renderWith({ additionalDependabotGroups: additional, namedDependabotGroups: named });
-  assert.deepEqual(groupNamesOf(blockFor(out, "npm")).slice(0, 7), [
-    ...Object.keys(additional),
-    ...Object.keys(named),
-  ]);
-});
-
-test("while a group is added, a group name whose per-repo token resolves to a disallowed character is rejected on that repo", () => {
-  const name = "__DEFAULT_BRANCH__-sdk";
-  for (const [key, options] of [
-    ["additional-dependabot-groups", { additionalDependabotGroups: { [name]: ["p"] } }],
-    [
-      "named-dependabot-groups",
-      { additionalDependabotGroups: { ok: ["p"] }, namedDependabotGroups: { [name]: ["q"] } },
-    ],
-  ]) {
-    assert.equal(
-      messageOf(() => renderWith(options, { ...CTX, defaultBranch: "release/1" })),
-      badGroupName(key, name),
-    );
-    assert.doesNotThrow(() => renderWith(options));
-  }
-  // The repo name's own characters are allowed; the comment after it is not.
-  const commented = { additionalDependabotGroups: { "__GH_REPO__: #": ["p"] } };
-  assert.equal(
-    messageOf(() => renderWith(commented, { ...CTX, repo: "aws-cdk" })),
-    badGroupName("additional-dependabot-groups", "__GH_REPO__: #"),
-  );
-});
-
-test("with additional-dependabot-groups absent or {}, named-dependabot-groups takes any group name", () => {
-  const names = [
-    "aws cdk",
-    '"quoted"',
-    "a: #x",
-    "&a b",
-    "!!str c",
-    "|d",
-    "é",
-    "e/f",
-    "npm-security",
-  ];
-  const named = Object.fromEntries(names.map((name) => [name, ["p"]]));
-  for (const additional of [undefined, {}]) {
-    const config = parseOrgConfig(
-      JSON.stringify({
-        "additional-dependabot-groups": additional,
-        "named-dependabot-groups": named,
-      }),
-    );
-    assert.deepEqual(config.namedDependabotGroups, named);
-    const out = renderWith({
-      additionalDependabotGroups: additional,
-      namedDependabotGroups: named,
-    });
-    const rendered = names.map((name) => `      ${name}:\n        patterns:\n          - "p"\n`);
-    for (const eco of DEPENDABOT_ECOSYSTEMS) {
-      assert.ok(
-        blockFor(out, eco).includes(
-          `    groups:\n${rendered.join("")}      ${eco}-minor-and-patch:\n`,
-        ),
-        eco,
-      );
-    }
   }
 });
 
