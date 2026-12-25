@@ -88,8 +88,11 @@ export interface OrgConfig {
    * replace. They come first because Dependabot puts a dependency in the
    * first group it matches. No name, as configured, is one a named or
    * catch-all group uses, since a repeated name would be a duplicate key
-   * in the rendered `groups:` map. A per-repo token in a name can still
-   * render as another group's name, which the render rejects.
+   * in the rendered `groups:` map. When there is at least one, every name
+   * here and among the effective named groups holds only ASCII letters,
+   * digits, `.`, `_`, `-` and `|`, and does not begin with `|`. A per-repo
+   * token in a name can still render as another group's name or as a
+   * character outside that set, which the render rejects.
    */
   readonly additionalDependabotGroups?: NamedDependabotGroups;
   /**
@@ -479,6 +482,7 @@ function parsePolicy(raw: unknown): SweeperUpdatePolicy {
  *   found in an effective named group or an additional one, a
  *   `dependabot-cooldown-exclude` pattern repeated or one too many, an
  *   `additional-dependabot-groups` name another rendered group uses, a
+ *   group name holding a character disallowed while that key adds a group, a
  *   schedule entry GitHub Actions rejects, or a `pr-automation-identity`
  *   value that can render a `__…__` run — or when the text is not a JSON
  *   object.
