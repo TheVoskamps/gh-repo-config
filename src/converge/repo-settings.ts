@@ -74,8 +74,9 @@ function codeqlPathspecs(pattern: string): string[] {
 }
 
 /**
- * The listed roots as `os.path.relpath` prints a directory. A root outside
- * the repo is dropped, since it names no tracked directory.
+ * The listed roots as `os.path.relpath` prints a directory, each once. A root
+ * that lies outside the repo or holds a NUL is dropped, since it names no
+ * tracked directory. {@link quoteShell} relies on the NUL being gone.
  */
 function normalizedRoots(roots: readonly string[]): string[] {
   return [
