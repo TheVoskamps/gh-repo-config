@@ -9,7 +9,7 @@
 # cheap `git ls-files` presence checks over the tracked tree and emits
 # the languages actually present at that moment; only those are handed
 # to CodeQL, so a language is analyzed IFF it is present in the tree
-# right now:
+# right now, outside the repo's `codeql-paths-ignore` patterns:
 #   - present + clean  -> it is analyzed and passes,
 #   - present + broken -> the job is red (blocking),
 #   - absent           -> NOT analyzed (fails OPEN — no phantom check).

@@ -966,7 +966,10 @@ test("a repo's own settings file reaches its files, its ruleset and its second s
     api.written(".github/scripts/codeql-language-present.sh"),
     /\(top,exclude,glob\)ios/,
   );
-  assert.match(api.written(".github/scripts/dependency-pinned-gate.sh"), /'tools\/deploy'/);
+  assert.match(
+    api.written(".github/scripts/dependency-pinned-gate.sh"),
+    /':\(literal\)tools\/deploy\/pnpm-workspace\.yaml'/,
+  );
   assert.match(api.written(".github/dependabot.yml"), /^ {6}- "\/web"$/m);
   const rule = api.rulesetBodies[0].rules.find((r) => r.type === "required_status_checks");
   assert.equal(rule.parameters.required_status_checks.at(-1).context, "ci");

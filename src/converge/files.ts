@@ -143,8 +143,9 @@ const RENDERED_WORKFLOWS: readonly string[] = [
   // The CodeQL advanced-setup workflow (issue #16). Carries only the
   // `__DEFAULT_BRANCH__` placeholder; its runtime detect step narrows
   // the analyzed set to the languages actually in the tracked tree
-  // (with `actions` as an unconditional floor, so the set is never
-  // empty), so it ships unconditionally like the guards.
+  // outside the repo's `codeql-paths-ignore` patterns (with `actions` as
+  // an unconditional floor, so the set is never empty), so it ships
+  // unconditionally like the guards.
   "codeql.yml",
 ];
 

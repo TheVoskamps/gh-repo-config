@@ -16,10 +16,11 @@
 # single `codeql-required` job's one init+analyze pair, and any
 # non-ubuntu language (today only swift, on macOS) drives the separate
 # `analyze-swift` job, which exists only when that set is non-empty. So
-# a language is analyzed IFF that language's source is in the tracked
-# tree at that moment. A language that lands AFTER setup is analyzed on
-# the next PR with nothing re-installed; an absent language is not
-# analyzed at all (fails OPEN — no phantom check).
+# a language is analyzed IFF the tracked tree holds that language's source
+# outside the repo's `codeql-paths-ignore` patterns at that moment. A
+# language that lands AFTER setup is analyzed on the next PR with nothing
+# re-installed; an absent language is not analyzed at all (fails OPEN — no
+# phantom check).
 #
 # Every mode below shares ONE `present()` predicate (a `git ls-files`
 # check per language, plus the unconditional `actions` floor), defined
@@ -99,7 +100,7 @@ ls_present() {
   [ -n "$hit" ]
 }
 
-# present <language> -> exit 0 when the language's source is in the tree.
+# present <language> -> exit 0 when ls_present finds the language's source.
 # `actions` is the unconditional floor (the converger always installs
 # workflows).
 present() {

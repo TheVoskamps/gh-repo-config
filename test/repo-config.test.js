@@ -341,6 +341,26 @@ test("the pinned gate accepts a nested pnpm root the repo lists and no other", (
   assert.match(stdout, /is an ancestor of tools\/deploy\/a\/pnpm-workspace/);
 });
 
+test("the pinned gate accepts a listed root whose name git quotes", () => {
+  const names = ["tools/déploy", 'tools/"deploy"', "tools/back\\slash", "tools/a b"];
+  const root = { "pnpm-workspace.yaml": ROOT_WORKSPACE };
+  const nest = (dirs) =>
+    Object.fromEntries(dirs.map((dir) => [`${dir}/pnpm-workspace.yaml`, "packages: ['a']\n"]));
+  for (const name of [...names, ...HOSTILE.map((s) => s.replaceAll("\0", ""))]) {
+    const files = { ...root, ...nest([name]) };
+    assert.equal(npmGate(files, [name]).status, 0, name);
+    // A listed path outside the repo takes nothing from the others.
+    assert.equal(npmGate(files, ["../out", "..", "/abs", name]).status, 0, name);
+    assert.equal(npmGate(files, ["tools/other"]).status, 1, name);
+  }
+  const all = { ...root, ...nest(names) };
+  assert.equal(npmGate(all, names).status, 0);
+  for (const name of names) {
+    const rest = names.filter((other) => other !== name);
+    assert.equal(npmGate(all, rest).status, 1, name);
+  }
+});
+
 test("the pinned gate's other checks cover packages at and below an allowed root", () => {
   // The repo root covers every package, with a lockfile and a catalog.
   const outer = {

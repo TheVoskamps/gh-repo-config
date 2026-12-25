@@ -73,13 +73,18 @@ function codeqlPathspecs(pattern: string): string[] {
   return [`:(top,exclude,glob)${glob}`, `:(top,exclude,glob)${glob}/**`];
 }
 
-/** The listed roots as `dirname` and `os.path.relpath` print a directory. */
+/**
+ * The listed roots as `os.path.relpath` prints a directory. A root outside
+ * the repo is dropped: it names no tracked directory, and git refuses a
+ * pathspec that leaves the repo, which fails the whole listing.
+ */
 function normalizedRoots(roots: readonly string[]): string[] {
   return [
     ...new Set(
       roots
         .filter((root) => !root.includes("\0"))
-        .map((root) => posix.normalize(root).replace(/(?<=.)\/$/, "")),
+        .map((root) => posix.normalize(root).replace(/(?<=.)\/$/, ""))
+        .filter((root) => !/^(\/|\.\.(\/|$))/.test(root)),
     ),
   ];
 }
@@ -147,16 +152,23 @@ const SLOTS: Readonly<Record<string, readonly Slot[]>> = {
   "test-codeql-language-present.sh": [selfTestSlot(CODEQL_KEY, "codeqlPathsIgnore", "DETECT")],
   "dependency-pinned-gate.sh": [
     {
+      // `git ls-files` C-quotes a path holding a non-ASCII character, a
+      // double quote or a backslash, and `core.quotePath` changes which. So
+      // the line has git list the allowed files too, and compares two paths
+      // quoted alike.
       key: PNPM_KEY,
       field: "allowedNestedPnpmRoots",
       comment: `# ${PNPM_KEY} renders here: accept a listed root.`,
       count: 1,
       render: (values) => {
-        const roots = normalizedRoots(values);
-        return roots.length === 0
+        const specs = normalizedRoots(values).map((root) =>
+          quoteShell(`:(literal)${posix.join(root, "pnpm-workspace.yaml")}`),
+        );
+        return specs.length === 0
           ? []
           : [
-              `case "$a" in ${roots.map(quoteShell).join("|")}) continue ;; esac ${settingTag(PNPM_KEY)}`,
+              `grep -qxF -e "\${roots[$i]}" <<< "$(git ls-files -- ${specs.join(" ")})" ` +
+                `&& continue ${settingTag(PNPM_KEY)}`,
             ];
       },
     },
