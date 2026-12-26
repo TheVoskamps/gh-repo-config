@@ -1169,7 +1169,9 @@ jobs:
           IFS=: read -r -a path_dirs <<< "$PATH"
           guarded+=("${path_dirs[@]}")
           writable=()
-          if ! found="$(sudo -n -u "$REGEN_USER" -- find "$REGEN_TOOLCHAIN" -writable -print -quit)" ||
+          # find fails where REGEN_USER cannot enter the directory it starts
+          # in, as it cannot this checkout's, so it starts in /.
+          if ! found="$(cd / && sudo -n -u "$REGEN_USER" -- find "$REGEN_TOOLCHAIN" -writable -print -quit)" ||
             [ -n "$found" ]; then
             writable+=("${found:-$REGEN_TOOLCHAIN}")
           fi

@@ -1583,7 +1583,8 @@ else
     sleep 2
     check "ay: the background process never wrote" test ! -s "$CONFINE_LATE_LOG"
   fi
-  sudo -n pkill -KILL -u "$REAL_USER"
+  # pkill exits 1 when the regen left no process to kill.
+  sudo -n pkill -KILL -u "$REAL_USER" || true
   sudo -n userdel "$REAL_USER"
   chmod 644 "$FAKE_CALL_LOG"
 fi

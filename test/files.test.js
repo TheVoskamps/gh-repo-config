@@ -2339,9 +2339,9 @@ test(
         },
       );
       assert.equal(run.status, 0, run.stdout + run.stderr);
-      assert.doesNotMatch(run.stdout, /skipping the lockfile-regen pass/, run.stdout);
-      assert.doesNotMatch(run.stdout, /::error::/, run.stdout);
-      assert.match(run.stdout, /^regen ran$/m, run.stdout);
+      assert.doesNotMatch(run.stdout, /skipping the lockfile-regen pass/, run.stdout + run.stderr);
+      assert.doesNotMatch(run.stdout, /::error::/, run.stdout + run.stderr);
+      assert.match(run.stdout, /^regen ran$/m, run.stdout + run.stderr);
     } finally {
       spawnSync("sudo", ["-n", "userdel", "lockfile-regen"]);
     }
