@@ -1298,7 +1298,7 @@ export async function runSweep(
   //     tick).
   // The gate applies only when a ruleset step is injected. Without one,
   // there is no ruleset pass, so `convergedOk` is the stamp candidates
-  // directly, before the withholdings below.
+  // directly, before the Code Security withholding below.
   const toStamp: string[] = [];
   if (convergeRulesetStep) {
     for (const repo of convergedOk) {
