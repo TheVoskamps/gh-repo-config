@@ -241,11 +241,11 @@ identical on both sides. Use CodeArtifact **upstream** relationships to
 reach a second repository; that solves the problem at the CodeArtifact
 layer rather than the package-manager layer.
 
-## 5. Nothing to provision — the credential is job-scoped
+## 5. Nothing to provision — the credential stays out of the working tree
 
 There is no repo-side prerequisite for the credential itself. **The
-action writes nothing into the working tree.** Every mechanism is
-job-scoped and reached by environment variable:
+action writes nothing into the working tree.** Every mechanism it sets
+up is job-scoped and reached by environment variable:
 
 | Package manager | Mechanism |
 | --- | --- |
@@ -271,10 +271,13 @@ writes cannot be committed, and the file it writes does not outlive the
 run. You do **not** need to add `.npmrc` to the repo's `.gitignore` for
 this action's sake.
 
-The lockfile-regen pass copies that file outside `$RUNNER_TEMP`, for the
-user its npm and pnpm run as. The copy is outside the working tree too,
-and a regen that is killed, or whose cleanup fails, leaves it on the
-runner.
+One copy of the token is not job-scoped. The lockfile-regen pass copies
+that file outside `$RUNNER_TEMP`, for the user its npm and pnpm run as,
+and points that user's `NPM_CONFIG_USERCONFIG` at the copy. The copy is
+outside the working tree too, so it cannot be committed either, but the
+runner's per-job wipe does not reach it: the regen removes it, and a
+regen that is killed, or whose cleanup fails, leaves it on the runner,
+where it outlives the job on a runner that keeps its filesystem.
 
 ### Coexisting with other registries
 
