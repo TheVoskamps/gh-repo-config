@@ -30,7 +30,12 @@ import type {
 /** The name of the default-branch ruleset this converger owns. */
 export const RULESET_NAME = "protect-main";
 
-/** The name of the ruleset this converger owns on the automated-merge branches. */
+/**
+ * The name of the ruleset this converger owns on the automated-merge
+ * branches. A repo's existing copy is found by this name alone, so it must
+ * equal the `name` in `assets/protect-automerge-branches-ruleset.json`: a
+ * copy created under another name would never be found again.
+ */
 export const AUTOMERGE_RULESET_NAME = "protect-automerge-branches";
 
 /** GitHub's symbolic ref for a repo's default branch. */

@@ -14,7 +14,7 @@
 //              file was read. Reads config from
 //              the environment (GH_REPO_CONFIG_ORG, GH_REPO_CONFIG_TOKEN,
 //              GH_REPO_CONFIG_APP_SLUG, GH_REPO_CONFIG_FILE — the
-//              per-org config file (#91) — optional
+//              per-org config file — optional
 //              GH_REPO_CONFIG_DRY_RUN and optional
 //              GH_REPO_CONFIG_SWEEPER_REPO, the
 //              owner/repo the sweep runs from); intended to be invoked by

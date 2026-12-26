@@ -69,7 +69,11 @@ export type SweeperUpdatePolicy = (typeof SWEEPER_UPDATE_POLICIES)[number];
  */
 export const DEFAULT_SWEEPER_UPDATE_POLICY: SweeperUpdatePolicy = "manual";
 
-/** An App the org config names by slug alone. */
+/**
+ * An App the org config names by slug alone. The App ID a ruleset bypass
+ * needs is left out because the sweep looks it up from the slug, so the
+ * config cannot pair a slug with another App's ID.
+ */
 export interface AppIdentity {
   /** The App's slug, unchecked against GitHub: the parse makes no API call. */
   readonly appName: string;

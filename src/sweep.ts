@@ -1682,8 +1682,8 @@ export async function runSweep(
  *   commits on a work branch from other authors'. The sweeper workflow,
  *   `assets/sweeper-sweep.yml`, already knows this — it's the App its
  *   token-mint step mints from.
- * - `GH_REPO_CONFIG_FILE` — path to the org config file (issue #91,
- *   `./config/org-config.js`), the source of every per-org value. Its
+ * - `GH_REPO_CONFIG_FILE` — path to the org config file
+ *   (`./config/org-config.js`), the source of every per-org value. Its
  *   hash is part of each converged repo's `gh-repo-config-version` stamp.
  *   A missing, unreadable, or malformed file is a hard error before the
  *   first API call.
