@@ -2024,14 +2024,13 @@ jobs:
             #     checks would still pass -- the check outcome depends on the
             #     PR's changes AND main's content, so something that landed on
             #     main after the pre-rebase checks ran can flip the rebased
-            #     head red while the rebase itself stays conflict-free (see
-            #     the job-level NOTE above). The force-push (on the App token)
-            #     re-triggers the rebased head's checks; a later workflow_run
-            #     sweep sees this PR current-with-base and merges it via the
-            #     already-current path above once those checks verify green
-            #     ON THE REBASED HEAD ITSELF. Cost: one extra check cycle;
-            #     benefit: no head is ever merged whose checks were not
-            #     evaluated on exactly that head.
+            #     head red while the rebase itself stays conflict-free. The
+            #     force-push (on the App token) re-triggers the rebased head's
+            #     checks; a later workflow_run sweep sees this PR
+            #     current-with-base and merges it via the already-current path
+            #     above once those checks verify green ON THE REBASED HEAD
+            #     ITSELF. Cost: one extra check cycle; benefit: no head is ever
+            #     merged whose checks were not evaluated on exactly that head.
             #   - behind, rebase leaves no commit -> every change in the PR is
             #     already on the base: delete its branch under the same lease,
             #     comment, and close the PR if GitHub has not already. If the
