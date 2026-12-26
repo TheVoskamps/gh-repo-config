@@ -1258,6 +1258,7 @@ test("dryRun is passed through to evaluateAndMerge so the merge pass never issue
   };
   const mergeClient = {
     listOwnOpenPullRequests: async () => [openPr],
+    listChangedFiles: async () => [],
     evaluateAndMerge: async (org, repo, pr, dryRun) => {
       dryRunFlags.push(dryRun);
       return {
@@ -1296,6 +1297,9 @@ const openPr = ({ number, branch, base = "main", draft = false, mergeable = true
 // The PR on the converge's own work branch, which lands the shipped workflow.
 const CONVERGE_PR = { number: 1, branch: CONVERGE_BRANCH, workflow: true };
 
+// The number of the PR a converge opens.
+const OPENED = 9;
+
 // The stale `/language:*` CodeQL configuration cleanup, driven through the
 // real default-setup step and deletion against an in-memory GitHub. Unless
 // its entry in `repos` sets them otherwise, a repo is behind (`version`),
@@ -1307,7 +1311,8 @@ const CONVERGE_PR = { number: 1, branch: CONVERGE_BRANCH, workflow: true };
 // of the repo's old stamp. `prs` are the converger's open PRs, newest first,
 // settled by the real merge client: merging one leaves its `workflow` on its
 // `base`, or the file untouched when it has none, and one that is not
-// `mergeable` is refused. The default branch requires the checks in
+// `mergeable` is refused; a `mergeable` of `null` is one GitHub has yet to
+// compute, which a merge call goes through on. The default branch requires the checks in
 // `required`, which never report. `opens`, when given, are the fields of the
 // PR the converge of a repo with none on its work branch opens.
 // `convergeFails` has that converge throw. `stampError`, when given, is what
@@ -1364,6 +1369,12 @@ function cleanupOrg(repos, { stampError } = {}) {
     if (path.startsWith("/rules/branches/")) return answer(200, []);
     if (/^\/commits\/[^/]+\/check-runs/.test(path)) return answer(200, { check_runs: [] });
     if (/^\/commits\/[^/]+\/status$/.test(path)) return answer(200, { statuses: [] });
+    const files = /^\/pulls\/(\d+)\/files\?/.exec(path);
+    if (files) {
+      const pr = at.prs.find((p) => p.number === Number(files[1]));
+      const filename = pr.workflow === undefined ? "README.md" : ".github/workflows/codeql.yml";
+      return answer(200, [{ filename }]);
+    }
     const pull = /^\/pulls\/(\d+)(\/merge)?$/.exec(path);
     if (pull) {
       const pr = at.prs.find((p) => p.number === Number(pull[1]));
@@ -1373,13 +1384,15 @@ function cleanupOrg(repos, { stampError } = {}) {
           merge_commit_sha: pr.mergeable ? `merge-${pr.number}` : null,
         });
       }
-      if (!pr.mergeable) return answer(405);
+      if (pr.mergeable === false) return answer(405);
       events.push(`merge ${repo}`);
       at.prs = at.prs.filter((p) => p !== pr);
       if (pr.base.ref === "main" && pr.workflow !== undefined) {
         at.workflow = pr.workflow;
         // Every other PR changing the file was based on what this replaced.
-        for (const other of at.prs) if (other.workflow !== undefined) other.mergeable = false;
+        for (const other of at.prs) {
+          if (other.base.ref === "main" && other.workflow !== undefined) other.mergeable = false;
+        }
       }
       return answer(200, { merged: true });
     }
@@ -1417,7 +1430,12 @@ function cleanupOrg(repos, { stampError } = {}) {
     if (state.get(repo).clearFails) throw new Error("Failed to clear: 500");
     events.push(`clear ${repo}`);
   };
-  const mergeClient = new MergeClient({ token: "t", apiBase: "https://api", fetch: doFetch });
+  const mergeClient = new MergeClient({
+    token: "t",
+    apiBase: "https://api",
+    fetch: doFetch,
+    sleep: async () => {},
+  });
   // The converge's outcome in the shape `convergeRepoFiles` returns it.
   const converge = (at, dryRun) => {
     if (at.convergeFails) throw new Error("converge failed");
@@ -1425,7 +1443,7 @@ function cleanupOrg(repos, { stampError } = {}) {
     let pr = at.prs.find((p) => p.head.ref === CONVERGE_BRANCH);
     if (pr === undefined && at.opens === undefined) return { noop: true, changed: [] };
     if (pr === undefined) {
-      pr = openPr({ ...CONVERGE_PR, number: 9, ...at.opens });
+      pr = openPr({ ...CONVERGE_PR, number: OPENED, ...at.opens });
       if (dryRun) {
         return { noop: false, changed, newPullRequest: { baseRef: "main", draft: pr.draft } };
       }
@@ -1752,8 +1770,29 @@ for (const [name, prField] of [
 }
 
 const OTHER_PR = { number: 2, branch: "other" };
+const CONFLICTING_PR = { ...OTHER_PR, mergeable: false };
 const OLD_WORKFLOW = "jobs:\n  codeql-required:\n";
 const UNLANDED = /codeql-required/;
+
+// What a sweep reports of a repo from its merge pass on, in the terms a dry
+// run and the real run share: a PR the real run opens has no number in a dry
+// run, which lists it only where it would merge.
+function afterConverge({ events, logs }, report) {
+  const listed = (attempts) =>
+    attempts.filter((a) => a.pr.number !== OPENED).map((a) => [a.pr.number, a.outcome]);
+  return {
+    merged: listed(report.merged),
+    left: listed(report.awaitingChecks),
+    openedAndMerged:
+      report.wouldOpenAndMerge.length + report.merged.filter((a) => a.pr.number === OPENED).length,
+    rulesets: events.filter((e) => e.startsWith("ruleset ")),
+    deferred: report.rulesetDeferred,
+    deferredLines: logs.filter((l) => l.includes("ruleset deferred")),
+    converged: report.converged,
+    failed: report.failed,
+    stale: report.staleConfigurationsResults,
+  };
+}
 
 // `skipped` is the reason both runs give, or absent where both name the
 // configuration.
@@ -1850,6 +1889,31 @@ for (const { name, skipped, ...repo } of [
     prs: [{ ...OTHER_PR, workflow: true, base: "release" }],
     skipped: UNLANDED,
   },
+  { name: "a due repo with no diff has another PR that conflicts", prs: [CONFLICTING_PR] },
+  { name: "a due repo with no diff has another PR that merges", prs: [OTHER_PR] },
+  {
+    name: "a PR the converge opens merges beside one that conflicts",
+    workflow: false,
+    opens: {},
+    prs: [CONFLICTING_PR],
+  },
+  {
+    name: "a PR the converge opens merges, and an older one changing other files does too",
+    workflow: false,
+    opens: {},
+    prs: [OTHER_PR],
+  },
+  {
+    name: "a PR the converge opens merges, and an older one changing its file on another branch does too",
+    workflow: false,
+    opens: {},
+    prs: [{ ...OTHER_PR, workflow: false, base: "release" }],
+  },
+  {
+    name: "the converge's open PR merges beside one that conflicts",
+    workflow: false,
+    prs: [CONFLICTING_PR, CONVERGE_PR],
+  },
   { name: "a due repo has default setup on", defaultSetup: "configured" },
   {
     name: "a stamped repo has default setup on",
@@ -1858,19 +1922,21 @@ for (const { name, skipped, ...repo } of [
     skipped: /default setup is configured/,
   },
 ]) {
-  test(`a dry run previews the cleanup the real sweep does: ${name}`, async () => {
+  test(`a dry run reports what the real sweep does from the merge pass on: ${name}`, async () => {
     const fixture = [{ repo: "fixture-a", ...repo }];
     const preview = cleanupOrg(fixture);
+    const actual = cleanupOrg(fixture);
 
     const dry = await preview.sweep({ dryRun: true });
-    const real = await cleanupOrg(fixture).sweep();
+    const real = await actual.sweep();
 
     // The stub ruleset step is the one thing here that a dry run calls.
     assert.deepEqual(
       preview.events.filter((e) => e !== "ruleset fixture-a"),
       [],
     );
-    assert.deepEqual(dry.staleConfigurationsResults, real.staleConfigurationsResults);
+    assert.deepEqual(afterConverge(preview, dry), afterConverge(actual, real));
+    assert.deepEqual(dry.converged, real.stamped);
     const [{ result }] = real.staleConfigurationsResults;
     assert.equal(result.warning, undefined);
     assert.deepEqual(result.deleted, skipped === undefined ? ["/language:go"] : []);
@@ -1878,6 +1944,36 @@ for (const { name, skipped, ...repo } of [
     else assert.match(result.skipped, skipped);
   });
 }
+
+test("a dry run that would open and merge a PR reports the ruleset and the stamp that follow", async () => {
+  const { events, logs, sweep } = cleanupOrg([{ repo: "fixture-a", workflow: false, opens: {} }]);
+
+  const report = await sweep({ dryRun: true });
+
+  assert.deepEqual(events, ["ruleset fixture-a"]);
+  assert.deepEqual(report.wouldOpenAndMerge, ["fixture-a"]);
+  assert.deepEqual(report.rulesetDeferred, []);
+  assert.deepEqual(report.converged, ["fixture-a"]);
+  assert.ok(logs.includes("  fixture-a: [dry-run] the PR it would open would be merged"));
+  assert.ok(logs.some((l) => l.startsWith("[dry-run] would stamp 1 repo(s)")));
+});
+
+test("a dry run fails a repo whose PR GitHub never says merges, and warns that its cleanup is unknown", async () => {
+  const { events, sweep } = cleanupOrg([
+    { repo: "fixture-a", prs: [{ ...OTHER_PR, mergeable: null }] },
+    { repo: "fixture-b" },
+  ]);
+
+  const report = await sweep({ dryRun: true });
+
+  assert.deepEqual(report.failed, ["fixture-a"]);
+  assert.deepEqual(report.merged, []);
+  assert.deepEqual(report.converged, ["fixture-b"]);
+  assert.deepEqual(events, ["ruleset fixture-b"]);
+  const [{ result }] = report.staleConfigurationsResults;
+  assert.deepEqual(result.deleted, []);
+  assert.match(result.warning, /not computed whether O\/fixture-a#2 merges/);
+});
 
 test("a stamp write that rejects still rejects the sweep, after the cleanup ran on due and stamped repos", async () => {
   const stampError = new TypeError("fetch failed");
@@ -1934,23 +2030,64 @@ test("a deletion step that throws is a warning on that repo, and the next repo's
   ]);
 });
 
+// The installations read every CLI sweep makes first, with the PR-automation
+// App granted everything its preflight requires.
+const INSTALLATIONS_ROUTE = [
+  /\/installations/,
+  200,
+  {
+    installations: [
+      {
+        app_id: 1,
+        app_slug: DEFAULT_PR_AUTOMATION_IDENTITY.appName,
+        permissions: PR_AUTOMATION_REQUIRED_PERMISSIONS,
+      },
+    ],
+  },
+];
+
+// Run the CLI's `sweep` against a server answering each GET from the first
+// of `routes`, each `[pattern, status, body]`, whose pattern its URL matches.
+// Returns what it prints from the closing summary on, and rejects on a
+// non-zero exit.
+async function cliSummary(routes, env = {}) {
+  const server = createServer((request, response) => {
+    const route =
+      request.method === "GET" ? routes.find(([pattern]) => pattern.test(request.url)) : undefined;
+    const [, status, body] = route ?? [
+      undefined,
+      418,
+      { message: `unexpected ${request.method} ${request.url}` },
+    ];
+    response.writeHead(status, { "content-type": "application/json" });
+    response.end(JSON.stringify(body));
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  try {
+    const { stdout } = await promisify(execFile)(
+      process.execPath,
+      [fileURLToPath(new URL("../bin/gh-repo-config.js", import.meta.url)), "sweep"],
+      {
+        env: {
+          GH_REPO_CONFIG_ORG: "O",
+          GH_REPO_CONFIG_TOKEN: "test-token",
+          GH_REPO_CONFIG_APP_SLUG: "test-converger",
+          GITHUB_API_URL: `http://127.0.0.1:${server.address().port}`,
+          ...env,
+        },
+      },
+    );
+    return stdout.slice(stdout.indexOf("Sweep complete:"));
+  } finally {
+    server.close();
+  }
+}
+
 test("the CLI names a repo with a cleanup warning in its summary, and exits zero", async () => {
   // Answers the requests a sweep of one stamped repo makes, with a 500 on
   // the analyses list.
   const routes = [
-    [
-      /\/installations/,
-      200,
-      {
-        installations: [
-          {
-            app_id: 1,
-            app_slug: DEFAULT_PR_AUTOMATION_IDENTITY.appName,
-            permissions: PR_AUTOMATION_REQUIRED_PERMISSIONS,
-          },
-        ],
-      },
-    ],
+    INSTALLATIONS_ROUTE,
     [/\/properties\/schema\//, 200, { default_value: "opt-in" }],
     [
       /\/properties\/values/,
@@ -1973,36 +2110,41 @@ test("the CLI names a repo with a cleanup warning in its summary, and exits zero
     [/\/code-scanning\/analyses\?/, 500, { message: "Server trouble." }],
     [/\/repos\/O\/fixture-current$/, 200, { default_branch: "main" }],
   ];
-  const server = createServer((request, response) => {
-    const route = routes.find(([pattern]) => pattern.test(request.url));
-    const [, status, body] = route ?? [undefined, 418, { message: `unexpected ${request.url}` }];
-    response.writeHead(status, { "content-type": "application/json" });
-    response.end(JSON.stringify(body));
-  });
-  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
-  try {
-    // Rejects on a non-zero exit.
-    const { stdout } = await promisify(execFile)(
-      process.execPath,
-      [fileURLToPath(new URL("../bin/gh-repo-config.js", import.meta.url)), "sweep"],
-      {
-        env: {
-          GH_REPO_CONFIG_ORG: "O",
-          GH_REPO_CONFIG_TOKEN: "test-token",
-          GH_REPO_CONFIG_APP_SLUG: "test-converger",
-          GITHUB_API_URL: `http://127.0.0.1:${server.address().port}`,
-        },
-      },
-    );
-    const summary = stdout.slice(stdout.indexOf("Sweep complete:"));
-    assert.match(summary, /^Sweep complete: .* 0 failed, .* 1 stale CodeQL deletion warning\(s\)/);
-    assert.match(
-      summary,
-      /^ {2}fixture-current: warning: .*: 500 .*: \{"message":"Server trouble\."\}$/m,
-    );
-  } finally {
-    server.close();
-  }
+  const summary = await cliSummary(routes);
+  assert.match(summary, /^Sweep complete: .* 0 failed, .* 1 stale CodeQL deletion warning\(s\)/);
+  assert.match(
+    summary,
+    /^ {2}fixture-current: warning: .*: 500 .*: \{"message":"Server trouble\."\}$/m,
+  );
+});
+
+test("the CLI's dry-run summary counts the stamp and the merge that follow a PR the real run would open", async () => {
+  // A due repo with an empty default branch that requires no checks. The dry
+  // run only reads, so the server refuses anything else.
+  const routes = [
+    INSTALLATIONS_ROUTE,
+    [/\/properties\/schema\//, 200, { default_value: "opt-in" }],
+    [/\/properties\/values/, 200, [{ repository_name: "fixture-due", properties: [] }]],
+    [/\/contents\//, 404, {}],
+    [/\/pulls\?/, 200, []],
+    [/\/rules\/branches\/main$/, 200, []],
+    [/\/rulesets(\?|$)/, 200, []],
+    [/\/git\/ref\/heads\/main$/, 200, { object: { sha: "base" } }],
+    [/\/git\/ref\//, 404, {}],
+    [/\/git\/trees\/base/, 200, { tree: [], truncated: false }],
+    [/\/code-scanning\/default-setup$/, 200, { state: "not-configured" }],
+    [/\/code-scanning\/analyses\?/, 200, []],
+    [/\/vulnerability-alerts$/, 404, {}],
+    [/\/automated-security-fixes$/, 200, { enabled: false, paused: false }],
+    [/\/labels\//, 404, {}],
+    [/\/repos\/O\/fixture-due$/, 200, { default_branch: "main" }],
+  ];
+
+  const summary = await cliSummary(routes, { GH_REPO_CONFIG_DRY_RUN: "true" });
+
+  assert.match(summary, /^Sweep complete: 1 stamped, .* 0 failed, 1 PR\(s\) merged, 0 PR\(s\) /);
+  assert.match(summary, / 0 ruleset\(s\) deferred, .*\(dry-run, no stamps or merges written\)$/m);
+  assert.match(summary, /^ {2}fixture-due: protect-main ruleset created/m);
 });
 
 // Issue #67: the default read reports provenance, so an operator can

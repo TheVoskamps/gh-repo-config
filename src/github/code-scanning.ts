@@ -24,10 +24,8 @@
  *   analysis; a deletion the client starts always carries `confirm_delete`.
  * - `GET  /repos/{o}/{r}` and `GET /repos/{o}/{r}/contents/{path}` — read
  *   the default branch's name and the CodeQL workflow on it, which gates
- *   the stale-configuration deletion.
- * - `GET  /repos/{o}/{r}/pulls/{number}` — read whether an open PR merges
- *   cleanly and the commit GitHub test-merged it as, so a dry run can read
- *   the CodeQL workflow that merge would leave.
+ *   the stale-configuration deletion. A dry run also reads the workflow at
+ *   the commit GitHub test-merged a PR as, to see what that merge would leave.
  */
 
 /** Config for {@link CodeScanningClient}. */
@@ -120,24 +118,8 @@ export interface DefaultBranchFile {
   readonly content?: string;
 }
 
-/**
- * One file as merging an open PR would leave it on the PR's base branch.
- * `computing` means GitHub has not worked out yet whether the PR merges, and
- * `conflicting` that it does not, so a merge call would be refused. `content`
- * is absent when the path would hold no regular file.
- */
-export type MergedFileResult =
-  | { readonly kind: "computing" }
-  | { readonly kind: "conflicting" }
-  | { readonly kind: "read"; readonly content?: string };
-
 interface RawRepo {
   readonly default_branch: string;
-}
-
-interface RawPullMergeability {
-  readonly mergeable: boolean | null;
-  readonly merge_commit_sha: string | null;
 }
 
 interface RawContentsFile {
@@ -241,41 +223,11 @@ export class CodeScanningClient {
   }
 
   /**
-   * Read the file at `path` as merging the open PR `number` now would leave
-   * it, from the commit GitHub test-merged the PR as. Any non-ok status but a
-   * 404 on the file throws with GitHub's response body.
-   */
-  async readFileAfterMerge(
-    owner: string,
-    repo: string,
-    number: number,
-    path: string,
-  ): Promise<MergedFileResult> {
-    const res = await this.doFetch(`${this.apiBase}/repos/${owner}/${repo}/pulls/${number}`, {
-      headers: this.headers(),
-    });
-    if (!res.ok) {
-      throw new Error(
-        `Failed to read ${owner}/${repo}#${number}: ${res.status} ${res.statusText}: ${await res.text()}`,
-      );
-    }
-    const pr = (await res.json()) as RawPullMergeability;
-    if (pr.mergeable === false) {
-      return { kind: "conflicting" };
-    }
-    if (pr.mergeable === null || pr.merge_commit_sha === null) {
-      return { kind: "computing" };
-    }
-    const content = await this.readFileAt(owner, repo, path, pr.merge_commit_sha);
-    return content === undefined ? { kind: "read" } : { kind: "read", content };
-  }
-
-  /**
    * Read the file at `path` on `ref`, a branch or commit SHA. `undefined` on
    * a 404 or when the path is not a regular file; any other non-ok status
    * throws with GitHub's response body.
    */
-  private async readFileAt(
+  async readFileAt(
     owner: string,
     repo: string,
     path: string,

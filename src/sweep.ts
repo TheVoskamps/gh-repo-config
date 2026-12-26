@@ -100,6 +100,7 @@ import {
   type RepoPropertyValues,
 } from "./github/properties.js";
 import {
+  MergeabilityUnknownError,
   MergeClient,
   type MergeAttemptResult,
   type MergeClientOptions,
@@ -359,15 +360,23 @@ export interface SweepReport {
    * mergeable, merge-commit issued — or, under `dryRun`, would have
    * been). The merge pass runs over every managed repo whose settings file
    * did not fail it, whether or not the repo was due for convergence this
-   * tick, and never over an unmanaged one.
+   * tick, and never over an unmanaged one. A PR a dry run found the real run
+   * would open and merge is in {@link wouldOpenAndMerge} instead.
    */
   readonly merged: readonly MergeAttemptResult[];
+  /**
+   * Repos whose file convergence PR the real run would both open and merge
+   * this tick. The PR has no number yet, so it has no {@link merged} entry.
+   * Empty unless `dryRun`, since a real run lists the PR it opened.
+   */
+  readonly wouldOpenAndMerge: readonly string[];
   /**
    * Converger-authored PRs left open this tick: a required check is red
    * (the escalation-to-human path), a required check is still pending
    * (not yet, retried next tick), the merge call itself was rejected
    * with a 405/409 between the read and the merge attempt (head moved /
-   * no-longer-mergeable — also retried next tick), the PR was listed at a
+   * no-longer-mergeable — also retried next tick), a dry run found that the
+   * call would be rejected because the PR conflicts, the PR was listed at a
    * head other than the commit this tick's converge left on its branch
    * (also retried next tick), the PR is on the converge branch of a repo
    * whose file convergence failed or never started (also retried next
@@ -561,19 +570,47 @@ async function settlePullRequest(
 
 /**
  * Whether the merge pass of a real run would merge the PR its file
- * convergence would open, as a dry run's `written` describes it. A draft is
- * held for a human, and on a PR just opened every required check is pending.
+ * convergence would open, as a dry run describes it. A draft is held for a
+ * human, and on a PR just opened every required check is pending.
  */
 async function newPullRequestWouldMerge(
   mergeClient: MergeClient,
   org: string,
   repo: string,
-  written: ConvergeResult,
+  opened: NonNullable<ConvergeResult["newPullRequest"]>,
 ): Promise<boolean> {
-  const opened = written.newPullRequest;
-  if (opened === undefined || opened.draft) return false;
+  if (opened.draft) return false;
   const required = await mergeClient.getRequiredCheckContexts(org, repo, opened.baseRef);
   return required.length === 0;
+}
+
+/**
+ * Settle a PR a dry run found would merge, and that changes `changed`, against
+ * the merges the real run would make before it. GitHub's test merge knows
+ * nothing of those, so a PR changing a path one of them changes on the same
+ * base branch is taken to conflict with it. That is by whole file: GitHub
+ * would still merge two PRs whose changes to one file do not touch.
+ */
+function settleAfterMerges(
+  attempt: MergeAttemptResult,
+  changed: readonly string[],
+  earlier: readonly PreviewedMerge[],
+): MergeAttemptResult {
+  const { pr, checks } = attempt;
+  const replaced = earlier.flatMap((merge) =>
+    merge.kind !== "unknown" && merge.baseRef === pr.baseRef
+      ? merge.changed.filter((path) => changed.includes(path))
+      : [],
+  );
+  if (replaced.length === 0) return attempt;
+  return {
+    pr,
+    outcome: "awaiting-retry",
+    checks,
+    reason:
+      `[dry-run] all required checks green, but merge would be rejected (an earlier merge ` +
+      `this sweep changes ${replaced.join(", ")} too) — retrying next tick`,
+  };
 }
 
 /**
@@ -893,7 +930,9 @@ export interface SweepOptions {
    * default setup is `not-configured` before deleting anything.
    * `previewedMerges` holds, only under `dryRun`, the repo's PRs the real run
    * would have merged, in merge order, so the callback can preview the
-   * deletion against the default branch those merges would leave.
+   * deletion against the default branch those merges would leave. An
+   * `unknown` entry is a PR the dry run could not settle, which ended that
+   * repo's merge pass.
    * A thrown error is recorded as the repo's warning. `runSweepFromEnv`
    * wires in the real {@link deleteStaleConfigurations}. A stub returning
    * nothing contributes no {@link SweepReport.staleConfigurationsResults}
@@ -1231,8 +1270,10 @@ export async function runSweep(
   // converger PRs merged this tick.
   const merged: MergeAttemptResult[] = [];
   const awaitingChecks: MergeAttemptResult[] = [];
-  // Repos whose file-convergence PR merged this tick — the ordering gate's
-  // "file convergence reached the default branch" signal.
+  const wouldOpenAndMerge: string[] = [];
+  // Repos whose file-convergence PR merged this tick, or under a dry run
+  // would have — the ordering gate's "file convergence reached the default
+  // branch" signal.
   const mergedThisTick = new Set<string>();
   // Repos where a converger-authored PR other than the one file convergence
   // wrote merged this tick. It can have changed the files that convergence
@@ -1267,15 +1308,22 @@ export async function runSweep(
         if (dryRun) previewedMerges.set(repo.repo, previewed);
         // The real run lists the PR it just opened first, the list being
         // newest first.
-        if (written && (await newPullRequestWouldMerge(mergeClient, org, repo.repo, written))) {
-          previewed.push({ kind: "converge", changed: written.changed });
+        const opened = written?.newPullRequest;
+        if (
+          written !== undefined &&
+          opened !== undefined &&
+          (await newPullRequestWouldMerge(mergeClient, org, repo.repo, opened))
+        ) {
+          previewed.push({ kind: "converge", baseRef: opened.baseRef, changed: written.changed });
+          mergedThisTick.add(repo.repo);
+          wouldOpenAndMerge.push(repo.repo);
           log(`  ${repo.repo}: [dry-run] the PR it would open would be merged`);
         }
         for (const pr of prs) {
           // Still listed when a dry run left it open, or when the list lags
           // behind the close.
           if (pr.number === written?.closedPullRequest?.number) continue;
-          const attempt = await settlePullRequest(
+          let attempt = await settlePullRequest(
             mergeClient,
             org,
             repo.repo,
@@ -1285,18 +1333,28 @@ export async function runSweep(
             dryRun,
             options,
           );
+          const landsFiles =
+            written === undefined ||
+            pr.number === (written.pullRequest ?? written.outdatedPullRequest)?.number;
+          if (dryRun && attempt.outcome === "merged") {
+            const { baseRef } = pr;
+            const { testMergeSha } = attempt;
+            const carriesConverge = written !== undefined && landsFiles;
+            const changed = carriesConverge
+              ? written.changed
+              : await mergeClient.listChangedFiles(org, repo.repo, pr.number);
+            attempt = settleAfterMerges(attempt, changed, previewed);
+            if (attempt.outcome === "merged") {
+              if (carriesConverge) previewed.push({ kind: "converge", baseRef, changed });
+              else if (testMergeSha !== undefined) {
+                previewed.push({ kind: "other", baseRef, changed, testMergeSha });
+              }
+            }
+          }
           log(`  ${repo.repo}#${pr.number}: ${attempt.outcome} — ${attempt.reason}`);
           if (attempt.outcome === "merged") {
             merged.push(attempt);
-            const landsFiles =
-              written === undefined ||
-              pr.number === (written.pullRequest ?? written.outdatedPullRequest)?.number;
             (landsFiles ? mergedThisTick : otherMergedThisTick).add(repo.repo);
-            previewed.push(
-              written !== undefined && landsFiles
-                ? { kind: "converge", changed: written.changed }
-                : { kind: "other", number: pr.number, baseRef: pr.baseRef },
-            );
           } else {
             awaitingChecks.push(attempt);
           }
@@ -1304,6 +1362,9 @@ export async function runSweep(
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         log(`  ${repo.repo}: merge pass failed — ${msg}`);
+        if (err instanceof MergeabilityUnknownError) {
+          previewedMerges.get(repo.repo)?.push({ kind: "unknown", reason: msg });
+        }
         // Record this repo's outcome as `failed`, the same way the
         // convergence loop above does — a non-empty `failed` means the
         // sweep as a whole did not fully succeed and this repo must be
@@ -1468,6 +1529,7 @@ export async function runSweep(
     skippedUnmanaged: results.filter((r) => r.action === "skip-unmanaged").length,
     skippedCurrent: results.filter((r) => r.action === "skip-current").length,
     merged,
+    wouldOpenAndMerge,
     awaitingChecks,
     ...(options.sweeperRepo !== undefined ? { sweeperRepo: options.sweeperRepo } : {}),
     ...(options.sweeperUpdatePolicy !== undefined

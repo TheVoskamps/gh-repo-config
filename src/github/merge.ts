@@ -26,7 +26,16 @@
  *   method `merge` (merge-commit only, per the org's merge-commit-only
  *   standard — never squash, never rebase), pinned by `sha` to the head
  *   whose checks were evaluated.
+ * - PR mergeability: `GET /repos/{owner}/{repo}/pulls/{number}`, read only
+ *   by a dry run, which issues no merge call for GitHub to refuse.
  */
+import { setTimeout as wait } from "node:timers/promises";
+
+/**
+ * The waits, in milliseconds, before each re-read of a PR whose mergeability
+ * GitHub is still computing, which the first read of the PR starts.
+ */
+export const MERGEABILITY_RETRY_DELAYS_MS: readonly number[] = [1000, 2000, 4000];
 
 /** A single open PR, projected to the fields the merge pass needs. */
 export interface OpenPullRequest {
@@ -57,6 +66,11 @@ interface RawPullRequest {
   readonly head: { readonly sha: string; readonly ref: string };
   readonly base: { readonly ref: string };
   readonly draft: boolean;
+}
+
+interface RawPullMergeability {
+  readonly mergeable: boolean | null;
+  readonly merge_commit_sha: string | null;
 }
 
 interface RawRequiredStatusCheckRule {
@@ -93,6 +107,29 @@ export interface MergeClientOptions {
   readonly apiBase?: string;
   /** Injectable fetch (for tests). Defaults to global `fetch`. */
   readonly fetch?: typeof fetch;
+  /** Waits `ms` milliseconds between mergeability re-reads; a timer by default. */
+  readonly sleep?: (ms: number) => Promise<void>;
+}
+
+/**
+ * GitHub's own test merge of an open PR into its base branch: the commit it
+ * produced, or that the PR conflicts, so a merge call would be refused.
+ */
+export type TestMergeResult =
+  | { readonly kind: "clean"; readonly sha: string }
+  | { readonly kind: "conflicting" };
+
+/**
+ * GitHub did not say in time whether a PR merges, so a dry run cannot tell
+ * what the real run's merge call would do.
+ */
+export class MergeabilityUnknownError extends Error {
+  constructor(owner: string, repo: string, number: number) {
+    super(
+      `GitHub has not computed whether ${owner}/${repo}#${number} merges, so its merge cannot be previewed`,
+    );
+    this.name = "MergeabilityUnknownError";
+  }
 }
 
 /** Outcomes a merge attempt can settle into. */
@@ -129,7 +166,8 @@ export type MergeOutcome =
   /**
    * Checks were green and mergeable at read time, but the merge call
    * itself got a 405/409 (head moved past the evaluated SHA, or
-   * no-longer-mergeable) between the read and the merge attempt, or the
+   * no-longer-mergeable) between the read and the merge attempt, or a dry
+   * run found that the call would be refused because the PR conflicts, or the
    * sweep did not read the checks of a PR nothing holds: it was listed at a
    * head other than the commit the converge step left on the branch, or
    * that step did not complete, or did not run because the repo was not due,
@@ -173,6 +211,11 @@ export interface MergeAttemptResult {
   readonly outcome: MergeOutcome;
   readonly checks: readonly RequiredCheckResult[];
   readonly reason: string;
+  /**
+   * The commit GitHub test-merged the PR as. Present only on a PR a dry run
+   * found the real run would merge at its current head.
+   */
+  readonly testMergeSha?: string;
 }
 
 /** Conclusion mapping from a GitHub check-run conclusion to a {@link CheckState}. */
@@ -228,11 +271,13 @@ export class MergeClient {
   private readonly token: string;
   private readonly apiBase: string;
   private readonly doFetch: typeof fetch;
+  private readonly sleep: (ms: number) => Promise<void>;
 
   constructor(options: MergeClientOptions) {
     this.token = options.token;
     this.apiBase = options.apiBase ?? "https://api.github.com";
     this.doFetch = options.fetch ?? fetch;
+    this.sleep = options.sleep ?? ((ms) => wait(ms));
   }
 
   private headers(): Record<string, string> {
@@ -322,7 +367,8 @@ export class MergeClient {
    * up to `"green"` unconditionally (there is nothing to gate on).
    * Actual mergeability is not precomputed here — it is enforced by
    * the merge call itself, whose 405/409 rejection is recorded as
-   * `awaiting-retry`.
+   * `awaiting-retry`, and which a dry run previews with
+   * {@link readTestMerge}.
    */
   async evaluateRequiredChecks(
     owner: string,
@@ -459,6 +505,31 @@ export class MergeClient {
   }
 
   /**
+   * Read whether an open PR merges cleanly into its base branch, re-reading
+   * it after each of {@link MERGEABILITY_RETRY_DELAYS_MS} while GitHub is
+   * still computing that. Throws {@link MergeabilityUnknownError} when GitHub
+   * has not said by the last read.
+   */
+  async readTestMerge(owner: string, repo: string, number: number): Promise<TestMergeResult> {
+    const url = `${this.apiBase}/repos/${owner}/${repo}/pulls/${number}`;
+    for (const ms of [0, ...MERGEABILITY_RETRY_DELAYS_MS]) {
+      if (ms > 0) await this.sleep(ms);
+      const res = await this.doFetch(url, { headers: this.headers() });
+      if (!res.ok) {
+        throw new Error(
+          `Failed to read ${owner}/${repo}#${number}: ${res.status} ${res.statusText}`,
+        );
+      }
+      const pr = (await res.json()) as RawPullMergeability;
+      if (pr.mergeable === false) return { kind: "conflicting" };
+      if (pr.mergeable === true && pr.merge_commit_sha !== null) {
+        return { kind: "clean", sha: pr.merge_commit_sha };
+      }
+    }
+    throw new MergeabilityUnknownError(owner, repo, number);
+  }
+
+  /**
    * The `awaiting-human` outcome of a PR held for a person, or `undefined`
    * when nothing holds it. Never merges, so a caller that must leave a PR
    * open whatever its checks say can still tell whether a later tick or a
@@ -523,7 +594,8 @@ export class MergeClient {
    * branch's required checks, roll up the PR head's check state against
    * them, and merge when green. Mirrors the `dryRun` symmetry with
    * {@link OrgPropertiesClient.stampVersion} — decide and report, never
-   * issue the merge, when `dryRun` is set.
+   * issue the merge, when `dryRun` is set. A dry run settles a green PR that
+   * conflicts with its base branch as the refused merge call would.
    *
    * A PR held for a person ({@link evaluateHold}) settles before any
    * check-state read at all, since that outcome cannot change with the
@@ -575,14 +647,32 @@ export class MergeClient {
       };
     }
 
-    if (dryRun || replaced) {
+    // The commit the real run would move the branch to is based on the base
+    // branch's current head, so it cannot conflict.
+    if (replaced) {
       return {
         pr,
         outcome: "merged",
         checks,
-        reason: replaced
-          ? "[dry-run] would be updated to this sweep's files, no required checks, would merge"
-          : "[dry-run] all required checks green, would merge",
+        reason: "[dry-run] would be updated to this sweep's files, no required checks, would merge",
+      };
+    }
+    if (dryRun) {
+      const testMerge = await this.readTestMerge(owner, repo, pr.number);
+      if (testMerge.kind === "conflicting") {
+        return {
+          pr,
+          outcome: "awaiting-retry",
+          checks,
+          reason: `[dry-run] all required checks green, but merge would be rejected (conflicts with ${pr.baseRef}) — retrying next tick`,
+        };
+      }
+      return {
+        pr,
+        outcome: "merged",
+        checks,
+        reason: "[dry-run] all required checks green, would merge",
+        testMergeSha: testMerge.sha,
       };
     }
 

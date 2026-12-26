@@ -76,8 +76,11 @@ export {
 } from "./github/properties.js";
 
 export {
+  MERGEABILITY_RETRY_DELAYS_MS,
+  MergeabilityUnknownError,
   MergeClient,
   type MergeClientOptions,
+  type TestMergeResult,
   type OpenPullRequest,
   type CheckState,
   type RequiredCheckResult,
@@ -197,7 +200,6 @@ export {
   type AnalysesListResult,
   type AnalysisDeleteResult,
   type DefaultBranchFile,
-  type MergedFileResult,
 } from "./github/code-scanning.js";
 
 export {
@@ -205,7 +207,6 @@ export {
   deleteStaleConfigurations,
   STALE_CATEGORY_PREFIX,
   CODE_SECURITY_ENABLE_RETRY_DELAYS_MS,
-  MERGEABILITY_RETRY_DELAYS_MS,
   type DefaultSetupOptions,
   type DefaultSetupOutcome,
   type DefaultSetupConvergeResult,

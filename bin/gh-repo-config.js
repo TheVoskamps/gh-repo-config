@@ -56,12 +56,15 @@ switch (command) {
       const cleanupWarnings = report.staleConfigurationsResults.filter(
         ({ result }) => result.warning !== undefined,
       );
+      // A dry run counts the stamps and merges the real run would make.
+      const stamped = report.dryRun ? report.converged : report.stamped;
+      const mergedCount = report.merged.length + report.wouldOpenAndMerge.length;
       console.log(
-        `Sweep complete: ${report.stamped.length} stamped, ` +
+        `Sweep complete: ${stamped.length} stamped, ` +
           `${report.skippedCurrent} up-to-date, ` +
           `${report.skippedUnmanaged} unmanaged, ` +
           `${report.failed.length} failed, ` +
-          `${report.merged.length} PR(s) merged, ` +
+          `${mergedCount} PR(s) merged, ` +
           `${report.awaitingChecks.length - held.length} PR(s) awaiting checks, ` +
           `${held.length} PR(s) held for a human, ` +
           `${report.rulesetDeferred.length} ruleset(s) deferred, ` +
