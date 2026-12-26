@@ -398,11 +398,23 @@ the repo's line in the sweep log, and the closing summary counts the
 warnings and names each repo with one, since a run that exits zero
 would otherwise read as clean.
 
-A dry run deletes nothing and names the configurations the real run
-would delete. It judges the workflow as the pull requests that run
-would merge, one it would open included, would leave the default
-branch. Where that turns on a pull request it cannot tell the merge of,
-it reports a warning in place of the preview.
+A dry run deletes nothing and previews the configurations the real run
+would delete. It judges the workflow as the merges the dry run itself
+reports, that of a pull request the real run would open included, would
+leave the default branch, so the preview is only as good as those
+reports:
+
+- The dry run takes two pull requests that change the same file as
+  conflicting, and reports only the first as merging. The real run
+  merges both where their changes do not touch, so where the second
+  puts the workflow on the default branch or takes it off, the real run
+  deletes where the preview reads skipped, or skips where the preview
+  names configurations.
+- Where the workflow turns on a pull request the dry run cannot tell
+  the merge of, it reports a warning in place of the preview.
+- On a repo the dry run logs `merge pass failed` for, the preview rests
+  on the merges reported before the failure alone, and is not to be
+  relied on. It carries no warning of that.
 
 The sweep confirms every deletion it starts with `confirm_delete`,
 whatever the number of analyses the category lists: removing the whole

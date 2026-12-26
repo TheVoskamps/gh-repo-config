@@ -245,10 +245,32 @@ has no number yet, and is logged as
   changes the same file is itself `merge-unknown`. Only a dry run
   reports it, and it fails nothing.
 
-A repo's ruleset and stamp follow the merge of its converger PR, so the
-dry run previews them only where that PR reads `merged`. Where they turn on
-a `merge-unknown` PR it previews neither, and logs
-`<repo>: [dry-run] whether the protect-main ruleset is converged and the repo stamped is not known yet — it turns on whether a converger PR merges`.
+The real run converges a repo's ruleset and stamps the repo only once
+the default branch holds the files that run converged, so on a
+converging repo the dry run settles both on the lines above. The first
+of these that holds decides:
+
+- The dry run fails the repo, on a converge step, the merge pass or the
+  ruleset read: it previews neither.
+- The converger PR carrying the repo's files, open or yet to open, reads
+  anything but `merged` or `merge-unknown`, or another PR the converger
+  App authored on the repo reads `merged`, which can change the files
+  the converge compared: the
+  real run would defer both to the next sweep, and the dry run previews
+  neither. It logs
+  `<repo>: protect-main ruleset deferred — <why> (retry next tick, not stamping)`.
+- The repo's converger PR, or another PR the App authored on the repo,
+  reads `merge-unknown`: the dry run previews neither, and logs
+  `<repo>: [dry-run] whether the protect-main ruleset is converged and the repo stamped is not known yet — it turns on whether a converger PR merges`.
+- Otherwise the default branch would hold the files: the repo's
+  converger PR reads `merged`, or the repo reads `no diff` and has no
+  merge to wait for. The dry run previews the ruleset on the repo's
+  `protect-main ruleset: …` line, and counts the repo in
+  `[dry-run] would stamp <n> repo(s) with <stamp>`.
+
+A private repo that logs
+`not stamping — private repo with no gh-repo-config-private-code-security value and no schema default`
+has its ruleset previewed and is left out of that count.
 
 Let the next scheduled tick run, or dispatch the workflow without
 `dry-run`.
