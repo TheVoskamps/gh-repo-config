@@ -618,12 +618,30 @@ test("stale configurations: a dry run reads the workflow another PR's merge woul
   }
 });
 
-test("stale configurations: a dry run warns where a merge could not be previewed", async () => {
-  const { client: c } = client(staleRepo("not-configured"));
-  const result = await deleteStaleConfigurations(c, "O", "r", true, false, {
-    previewedMerges: [{ kind: "unknown", reason: "cannot tell" }],
-  });
-  assert.deepEqual(result, { deleted: [], warning: "cannot tell" });
+test("stale configurations: a dry run warns only where the workflow turns on a merge it cannot tell of", async () => {
+  const workflowPath = ".github/workflows/codeql.yml";
+  const unknown = {
+    kind: "unknown",
+    baseRef: "main",
+    changed: [workflowPath],
+    converge: false,
+    reason: "cannot tell",
+  };
+  const warned = { deleted: [], warning: `cannot tell, and it changes ${workflowPath}` };
+  const named = { deleted: ["/language:python", "/language:actions"] };
+  for (const [label, merge, workflow, expected] of [
+    ["another PR changes the workflow", unknown, SHIPPED_WORKFLOW, warned],
+    ["the converge's PR would land it", { ...unknown, converge: true }, null, warned],
+    ["the converge's PR keeps it", { ...unknown, converge: true }, SHIPPED_WORKFLOW, named],
+    ["it changes another file", { ...unknown, changed: ["README.md"] }, SHIPPED_WORKFLOW, named],
+    ["it is on another branch", { ...unknown, baseRef: "release" }, SHIPPED_WORKFLOW, named],
+  ]) {
+    const { client: c } = client(staleRepo("not-configured"), { workflow });
+    const result = await deleteStaleConfigurations(c, "O", "r", true, false, {
+      previewedMerges: [merge],
+    });
+    assert.deepEqual(result, expected, label);
+  }
 });
 
 for (const status of [403, 404]) {

@@ -52,21 +52,29 @@ switch (command) {
       // open, and a held one waits for a person rather than for a check
       // (issue #92) — so the summary counts the two apart instead of
       // calling them all "awaiting checks".
-      const held = report.awaitingChecks.filter((a) => a.outcome === "awaiting-human");
+      // A dry run counts the PRs the real run would open among them, and the
+      // ones it cannot tell the merge of apart from both.
+      const opensMerged = report.wouldOpen.filter((a) => a.outcome === "merged");
+      const opensLeft = report.wouldOpen.filter((a) => a.outcome !== "merged");
+      const left = [...report.awaitingChecks, ...opensLeft];
+      const held = left.filter((a) => a.outcome === "awaiting-human");
       const cleanupWarnings = report.staleConfigurationsResults.filter(
         ({ result }) => result.warning !== undefined,
       );
       // A dry run counts the stamps and merges the real run would make.
       const stamped = report.dryRun ? report.converged : report.stamped;
-      const mergedCount = report.merged.length + report.wouldOpenAndMerge.length;
+      const mergedCount = report.merged.length + opensMerged.length;
       console.log(
         `Sweep complete: ${stamped.length} stamped, ` +
           `${report.skippedCurrent} up-to-date, ` +
           `${report.skippedUnmanaged} unmanaged, ` +
           `${report.failed.length} failed, ` +
           `${mergedCount} PR(s) merged, ` +
-          `${report.awaitingChecks.length - held.length} PR(s) awaiting checks, ` +
+          `${left.length - held.length} PR(s) awaiting checks, ` +
           `${held.length} PR(s) held for a human, ` +
+          (report.dryRun
+            ? `${report.mergeUnknown.length} PR(s) not yet known to merge or not, `
+            : "") +
           `${report.rulesetDeferred.length} ruleset(s) deferred, ` +
           `${cleanupWarnings.length} stale CodeQL deletion warning(s)` +
           (report.dryRun ? " (dry-run, no stamps or merges written)" : ""),
@@ -136,6 +144,12 @@ switch (command) {
         console.log(
           `  ${repo}: protect-main ruleset deferred — file PR not yet merged, ` +
             `or another converger PR merged this tick (retry next tick)`,
+        );
+      }
+      for (const repo of report.rulesetUnknown) {
+        console.log(
+          `  ${repo}: whether the protect-main ruleset is converged and the repo stamped ` +
+            `is not known yet — it turns on whether a converger PR merges`,
         );
       }
       // The sweep ran its full tick either way — every repo decided and

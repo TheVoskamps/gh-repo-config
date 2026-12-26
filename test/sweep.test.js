@@ -1,8 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import {
@@ -1776,15 +1778,21 @@ const UNLANDED = /codeql-required/;
 
 // What a sweep reports of a repo from its merge pass on, in the terms a dry
 // run and the real run share: a PR the real run opens has no number in a dry
-// run, which lists it only where it would merge.
+// run, which reports it in `wouldOpen`.
 function afterConverge({ events, logs }, report) {
   const listed = (attempts) =>
     attempts.filter((a) => a.pr.number !== OPENED).map((a) => [a.pr.number, a.outcome]);
   return {
     merged: listed(report.merged),
     left: listed(report.awaitingChecks),
-    openedAndMerged:
-      report.wouldOpenAndMerge.length + report.merged.filter((a) => a.pr.number === OPENED).length,
+    opened: [
+      ...report.wouldOpen,
+      ...[...report.merged, ...report.awaitingChecks].filter((a) => a.pr.number === OPENED),
+    ].map(({ outcome, checks }) => ({ outcome, checks })),
+    // A merge's reason alone tells the would-be merge from the real one.
+    openedLines: logs
+      .map((l) => /(?:the PR it would open|#9): (\S+ — .*)$/.exec(l)?.[1])
+      .filter((l) => l !== undefined && !l.startsWith("merged")),
     rulesets: events.filter((e) => e.startsWith("ruleset ")),
     deferred: report.rulesetDeferred,
     deferredLines: logs.filter((l) => l.includes("ruleset deferred")),
@@ -1809,6 +1817,13 @@ for (const { name, skipped, ...repo } of [
     name: "a PR the converge opens is held as a draft",
     workflow: false,
     opens: { draft: true },
+    skipped: UNLANDED,
+  },
+  {
+    name: "a draft PR the converge opens on a branch with a required check is held",
+    workflow: false,
+    opens: { draft: true },
+    required: ["ci"],
     skipped: UNLANDED,
   },
   {
@@ -1951,28 +1966,137 @@ test("a dry run that would open and merge a PR reports the ruleset and the stamp
   const report = await sweep({ dryRun: true });
 
   assert.deepEqual(events, ["ruleset fixture-a"]);
-  assert.deepEqual(report.wouldOpenAndMerge, ["fixture-a"]);
+  assert.deepEqual(
+    report.wouldOpen.map(({ repo, outcome }) => [repo, outcome]),
+    [["fixture-a", "merged"]],
+  );
   assert.deepEqual(report.rulesetDeferred, []);
   assert.deepEqual(report.converged, ["fixture-a"]);
-  assert.ok(logs.includes("  fixture-a: [dry-run] the PR it would open would be merged"));
+  assert.ok(logs.some((l) => l.startsWith("  fixture-a: [dry-run] the PR it would open: merged")));
   assert.ok(logs.some((l) => l.startsWith("[dry-run] would stamp 1 repo(s)")));
 });
 
-test("a dry run fails a repo whose PR GitHub never says merges, and warns that its cleanup is unknown", async () => {
-  const { events, sweep } = cleanupOrg([
-    { repo: "fixture-a", prs: [{ ...OTHER_PR, mergeable: null }] },
-    { repo: "fixture-b" },
+// `ruleset` is what the dry run says of the ruleset and the stamp: "unknown"
+// where they turn on the PR, else what holds whichever way it settles.
+// `cleanup` is likewise `undefined` where the deletion turns on it.
+for (const { name, ruleset, cleanup, left = [], unknown, ...repo } of [
+  {
+    name: "the converge's PR, which would land the workflow",
+    workflow: false,
+    prs: [{ ...CONVERGE_PR, mergeable: null }],
+    unknown: [1],
+    ruleset: "unknown",
+  },
+  {
+    name: "the converge's PR, with the workflow already there",
+    prs: [{ ...CONVERGE_PR, mergeable: null }],
+    unknown: [1],
+    ruleset: "unknown",
+    cleanup: ["/language:go"],
+  },
+  {
+    name: "another PR, on a repo with no diff",
+    prs: [{ ...OTHER_PR, mergeable: null }],
+    unknown: [2],
+    ruleset: "unknown",
+    cleanup: ["/language:go"],
+  },
+  {
+    name: "another PR, beside a PR the converge opens and leaves a draft",
+    opens: { draft: true },
+    prs: [{ ...OTHER_PR, mergeable: null }],
+    unknown: [2],
+    ruleset: "deferred",
+    cleanup: ["/language:go"],
+  },
+  {
+    name: "a PR and an older one that changes the same file",
+    prs: [
+      { ...CONVERGE_PR, mergeable: null },
+      { ...OTHER_PR, workflow: false },
+    ],
+    unknown: [1, 2],
+    ruleset: "unknown",
+  },
+  {
+    name: "a PR that an earlier merge changing the same file refuses anyway",
+    workflow: false,
+    opens: {},
+    prs: [{ ...OTHER_PR, workflow: false, mergeable: null }],
+    unknown: [],
+    left: [2],
+    ruleset: "converged",
+    cleanup: ["/language:go"],
+  },
+  {
+    name: "a stamped repo's PR",
+    version: V,
+    prs: [{ ...OTHER_PR, mergeable: null }],
+    unknown: [2],
+    cleanup: ["/language:go"],
+  },
+]) {
+  test(`a dry run does not fail a repo while GitHub computes whether a PR merges: ${name}`, async () => {
+    const { events, logs, sweep } = cleanupOrg([
+      { repo: "fixture-a", ...repo },
+      { repo: "fixture-b" },
+    ]);
+
+    const report = await sweep({ dryRun: true });
+
+    assert.deepEqual(report.failed, []);
+    const numbers = (attempts) => attempts.map((a) => a.pr.number);
+    assert.deepEqual(numbers(report.merged), []);
+    assert.deepEqual(numbers(report.awaitingChecks), left);
+    assert.deepEqual(numbers(report.mergeUnknown), unknown);
+    for (const number of unknown) {
+      const line = logs.find((l) => l.startsWith(`  fixture-a#${number}: `));
+      assert.match(line, /merge-unknown — .* whether the PR merges is not known yet/);
+      assert.doesNotMatch(line, /would merge|conflict|rejected/);
+    }
+    const converged = ruleset === "converged" ? ["fixture-a", "fixture-b"] : ["fixture-b"];
+    assert.deepEqual(report.converged, converged);
+    assert.deepEqual(
+      events,
+      converged.map((r) => `ruleset ${r}`),
+    );
+    assert.deepEqual(report.rulesetUnknown, ruleset === "unknown" ? ["fixture-a"] : []);
+    assert.deepEqual(report.rulesetDeferred, ruleset === "deferred" ? ["fixture-a"] : []);
+    const [{ result }] = report.staleConfigurationsResults;
+    assert.deepEqual(result.deleted, cleanup ?? []);
+    if (cleanup !== undefined) assert.equal(result.warning, undefined);
+    else assert.match(result.warning, /^whether O\/fixture-a#\d merges is not known yet/);
+  });
+}
+
+test("a dry run defers the ruleset for a PR that would merge, not for one GitHub is computing the merge of", async () => {
+  const { logs, sweep } = cleanupOrg([
+    { repo: "fixture-a", prs: [{ ...CONVERGE_PR, mergeable: null }, OTHER_PR] },
+  ]);
+
+  const report = await sweep({ dryRun: true });
+
+  assert.deepEqual(report.rulesetDeferred, ["fixture-a"]);
+  assert.deepEqual(report.rulesetUnknown, []);
+  assert.match(
+    logs.find((l) => l.includes("ruleset deferred")),
+    /another converger PR merged/,
+  );
+});
+
+test("a dry run fails a repo whose read of whether a PR merges fails", async () => {
+  const { sweep } = cleanupOrg([
+    {
+      repo: "fixture-a",
+      prs: [OTHER_PR],
+      override: (method, path) => (path === "/pulls/2" ? [502] : undefined),
+    },
   ]);
 
   const report = await sweep({ dryRun: true });
 
   assert.deepEqual(report.failed, ["fixture-a"]);
-  assert.deepEqual(report.merged, []);
-  assert.deepEqual(report.converged, ["fixture-b"]);
-  assert.deepEqual(events, ["ruleset fixture-b"]);
-  const [{ result }] = report.staleConfigurationsResults;
-  assert.deepEqual(result.deleted, []);
-  assert.match(result.warning, /not computed whether O\/fixture-a#2 merges/);
+  assert.deepEqual(report.mergeUnknown, []);
 });
 
 test("a stamp write that rejects still rejects the sweep, after the cleanup ran on due and stamped repos", async () => {
@@ -2118,10 +2242,12 @@ test("the CLI names a repo with a cleanup warning in its summary, and exits zero
   );
 });
 
-test("the CLI's dry-run summary counts the stamp and the merge that follow a PR the real run would open", async () => {
-  // A due repo with an empty default branch that requires no checks. The dry
-  // run only reads, so the server refuses anything else.
-  const routes = [
+// The CLI's dry-run summary of one due repo with an empty default branch that
+// requires no checks. The dry run only reads, so the server refuses anything
+// else. `routes` are matched ahead of the ones that describe that repo.
+function cliDryRunSummary(routes = [], env = {}) {
+  const all = [
+    ...routes,
     INSTALLATIONS_ROUTE,
     [/\/properties\/schema\//, 200, { default_value: "opt-in" }],
     [/\/properties\/values/, 200, [{ repository_name: "fixture-due", properties: [] }]],
@@ -2139,12 +2265,74 @@ test("the CLI's dry-run summary counts the stamp and the merge that follow a PR 
     [/\/labels\//, 404, {}],
     [/\/repos\/O\/fixture-due$/, 200, { default_branch: "main" }],
   ];
+  return cliSummary(all, { GH_REPO_CONFIG_DRY_RUN: "true", ...env });
+}
 
-  const summary = await cliSummary(routes, { GH_REPO_CONFIG_DRY_RUN: "true" });
+test("the CLI's dry-run summary counts the stamp and the merge that follow a PR the real run would open", async () => {
+  const summary = await cliDryRunSummary();
 
   assert.match(summary, /^Sweep complete: 1 stamped, .* 0 failed, 1 PR\(s\) merged, 0 PR\(s\) /);
   assert.match(summary, / 0 ruleset\(s\) deferred, .*\(dry-run, no stamps or merges written\)$/m);
   assert.match(summary, /^ {2}fixture-due: protect-main ruleset created/m);
+});
+
+const REQUIRES_CI = [
+  /\/rules\/branches\/main$/,
+  200,
+  [
+    {
+      type: "required_status_checks",
+      parameters: { required_status_checks: [{ context: "ci" }] },
+    },
+  ],
+];
+
+test("the CLI's dry-run summary counts a PR the real run would open and leave waiting for a check", async () => {
+  const summary = await cliDryRunSummary([REQUIRES_CI]);
+
+  assert.match(
+    summary,
+    / 0 PR\(s\) merged, 1 PR\(s\) awaiting checks, 0 PR\(s\) held for a human, /,
+  );
+  assert.match(summary, / 1 ruleset\(s\) deferred, /);
+});
+
+test("the CLI's dry-run summary counts a PR the real run would open and hold for a human", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "gh-repo-config-"));
+  try {
+    const file = join(dir, "config.json");
+    writeFileSync(file, JSON.stringify({ "sweeper-update-policy": "manual" }));
+    const summary = await cliDryRunSummary([REQUIRES_CI], {
+      GH_REPO_CONFIG_FILE: file,
+      GH_REPO_CONFIG_SWEEPER_REPO: "O/fixture-due",
+    });
+
+    assert.match(
+      summary,
+      / 0 PR\(s\) merged, 0 PR\(s\) awaiting checks, 1 PR\(s\) held for a human, /,
+    );
+  } finally {
+    rmSync(dir, { recursive: true });
+  }
+});
+
+test("the CLI's dry run exits zero while GitHub computes whether a PR merges, and says that is not known", async () => {
+  const pr = {
+    number: 2,
+    user: { login: "test-converger[bot]", type: "Bot" },
+    head: { sha: "head-2", ref: "other" },
+    base: { ref: "main" },
+    draft: false,
+  };
+  const summary = await cliDryRunSummary([
+    [/\/pulls\?state=open&per_page=100/, 200, [pr]],
+    [/\/pulls\/2$/, 200, { mergeable: null, merge_commit_sha: null }],
+    [/\/pulls\/2\/files/, 200, [{ filename: "UNRELATED.md" }]],
+  ]);
+
+  assert.match(summary, /^Sweep complete: 0 stamped, .* 0 failed, 1 PR\(s\) merged, 0 PR\(s\) /);
+  assert.match(summary, / 1 PR\(s\) not yet known to merge or not, 0 ruleset\(s\) deferred, /);
+  assert.match(summary, /^ {2}fixture-due: whether the protect-main ruleset .* not known yet/m);
 });
 
 // Issue #67: the default read reports provenance, so an operator can

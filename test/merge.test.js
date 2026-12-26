@@ -1,11 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import {
-  MERGEABILITY_RETRY_DELAYS_MS,
-  MergeabilityUnknownError,
-  MergeClient,
-  SWEEPER_WORKFLOW_PATH,
-} from "../dist/index.js";
+import { MERGEABILITY_RETRY_DELAYS_MS, MergeClient, SWEEPER_WORKFLOW_PATH } from "../dist/index.js";
 
 // Build a fake fetch that records calls and returns canned responses
 // keyed by URL substring + method, mirroring test/properties.test.js.
@@ -410,12 +405,9 @@ async function dryRunOver(reads) {
     waits.push(ms);
   };
   const client = new MergeClient({ token: "t", fetch, sleep });
-  const settled = await client.evaluateAndMerge("Org", "repo", OPEN_PR, true).then(
-    (result) => ({ result }),
-    (error) => ({ error }),
-  );
+  const result = await client.evaluateAndMerge("Org", "repo", OPEN_PR, true);
   assert.ok(!calls.some((c) => c.method === "PUT"));
-  return { ...settled, waits };
+  return { result, waits };
 }
 const CLEAN = { mergeable: true, merge_commit_sha: "test-merge" };
 const COMPUTING = { mergeable: null, merge_commit_sha: null };
@@ -452,11 +444,21 @@ test("evaluateAndMerge: dryRun re-reads a PR until GitHub has computed whether i
   assert.deepEqual(waits, MERGEABILITY_RETRY_DELAYS_MS.slice(0, 2));
 });
 
-test("evaluateAndMerge: dryRun throws where GitHub never says whether the PR merges", async () => {
-  const { error, waits } = await dryRunOver([COMPUTING]);
-  assert.ok(error instanceof MergeabilityUnknownError);
-  assert.match(error.message, /not computed whether Org\/repo#1 merges/);
+test("evaluateAndMerge: dryRun settles a PR GitHub never says merges as merge-unknown", async () => {
+  const { result, waits } = await dryRunOver([COMPUTING]);
+  assert.equal(result.outcome, "merge-unknown");
+  assert.match(result.reason, /whether the PR merges is not known yet/);
+  assert.equal(result.testMergeSha, undefined);
   assert.deepEqual(waits, MERGEABILITY_RETRY_DELAYS_MS);
+});
+
+test("evaluateAndMerge: dryRun throws where the read of whether the PR merges fails", async () => {
+  const fetch = fakeFetch([
+    ...GREEN_ROUTES,
+    { match: "/pulls/1", status: 502, statusText: "Bad Gateway", body: {} },
+  ]);
+  const client = new MergeClient({ token: "t", fetch });
+  await assert.rejects(client.evaluateAndMerge("Org", "repo", OPEN_PR, true), /repo#1: 502/);
 });
 
 test("evaluateAndMerge: a 409 for a head that moved past the evaluated SHA is awaiting-retry", async () => {

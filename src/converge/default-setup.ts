@@ -99,7 +99,8 @@ export interface DefaultSetupConvergeResult {
  * A PR a dry run found the real run would merge into `baseRef`, with the
  * paths it changes: the one carrying the converge's files, or any other of
  * the converger's own, with the commit GitHub test-merged it as. `unknown`
- * stands for a PR the dry run could not tell that of, and says why.
+ * is a PR the dry run could not tell that of, and says why; `converge` is
+ * then whether it carries the converge's files.
  */
 export type PreviewedMerge =
   | { readonly kind: "converge"; readonly baseRef: string; readonly changed: readonly string[] }
@@ -109,12 +110,19 @@ export type PreviewedMerge =
       readonly changed: readonly string[];
       readonly testMergeSha: string;
     }
-  | { readonly kind: "unknown"; readonly reason: string };
+  | {
+      readonly kind: "unknown";
+      readonly baseRef: string;
+      readonly changed: readonly string[];
+      readonly converge: boolean;
+      readonly reason: string;
+    };
 
 /** Options for {@link deleteStaleConfigurations}. */
 export interface StaleConfigurationsOptions {
   /**
-   * The PRs the real run would have merged before this call, in merge order.
+   * The PRs the real run would have merged before this call, in merge order,
+   * and in their place among them those the dry run cannot tell that of.
    * Under `dryRun` the workflow is judged as those merges would leave it.
    * Ignored otherwise, since a real deletion requires the workflow to be on
    * the default branch.
@@ -224,10 +232,11 @@ function isShippedWorkflow(content = ""): boolean {
 
 /**
  * Whether the default branch, whose workflow is now `current`, would hold the
- * shipped one after `merges`. At most one of them changes the workflow, since
- * the merge pass previews a later PR changing the same file as refused. The
- * converge's PR always leaves the shipped workflow where it changes that
- * file. Throws on a merge the dry run could not preview.
+ * shipped one after `merges`. At most one of them is known to merge and
+ * changes the workflow, and none before it is `unknown` and does, since the
+ * merge pass previews a later PR changing the same file as refused or
+ * `unknown`. The converge's PR always leaves the shipped workflow where it
+ * changes that file. Throws where the answer turns on an `unknown` merge.
  */
 async function shippedAfterMerges(
   client: CodeScanningClient,
@@ -237,8 +246,11 @@ async function shippedAfterMerges(
   merges: readonly PreviewedMerge[],
 ): Promise<boolean> {
   for (const merge of merges) {
-    if (merge.kind === "unknown") throw new Error(merge.reason);
     if (merge.baseRef !== current.branch || !merge.changed.includes(CODEQL_WORKFLOW_PATH)) continue;
+    if (merge.kind === "unknown") {
+      if (merge.converge && isShippedWorkflow(current.content)) continue;
+      throw new Error(`${merge.reason}, and it changes ${CODEQL_WORKFLOW_PATH}`);
+    }
     if (merge.kind === "converge") return true;
     return isShippedWorkflow(
       await client.readFileAt(owner, repo, CODEQL_WORKFLOW_PATH, merge.testMergeSha),

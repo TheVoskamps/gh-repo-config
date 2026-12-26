@@ -77,7 +77,6 @@ export {
 
 export {
   MERGEABILITY_RETRY_DELAYS_MS,
-  MergeabilityUnknownError,
   MergeClient,
   type MergeClientOptions,
   type TestMergeResult,
@@ -86,6 +85,7 @@ export {
   type RequiredCheckResult,
   type MergeOutcome,
   type MergeAttemptResult,
+  type NewCommitResult,
   type EvaluateAndMergeOptions,
 } from "./github/merge.js";
 
@@ -105,6 +105,7 @@ export {
   type SweepStaleConfigurationsResult,
   type SweepLabelResult,
   type SweepRulesetResult,
+  type SweepWouldOpenResult,
   type SweepOptions,
 } from "./sweep.js";
 

@@ -113,24 +113,13 @@ export interface MergeClientOptions {
 
 /**
  * GitHub's own test merge of an open PR into its base branch: the commit it
- * produced, or that the PR conflicts, so a merge call would be refused.
+ * produced, that the PR conflicts, so a merge call would be refused, or that
+ * GitHub had computed neither by the last read.
  */
 export type TestMergeResult =
   | { readonly kind: "clean"; readonly sha: string }
-  | { readonly kind: "conflicting" };
-
-/**
- * GitHub did not say in time whether a PR merges, so a dry run cannot tell
- * what the real run's merge call would do.
- */
-export class MergeabilityUnknownError extends Error {
-  constructor(owner: string, repo: string, number: number) {
-    super(
-      `GitHub has not computed whether ${owner}/${repo}#${number} merges, so its merge cannot be previewed`,
-    );
-    this.name = "MergeabilityUnknownError";
-  }
-}
+  | { readonly kind: "conflicting" }
+  | { readonly kind: "unknown" };
 
 /** Outcomes a merge attempt can settle into. */
 export type MergeOutcome =
@@ -174,7 +163,14 @@ export type MergeOutcome =
    * and so may have left an outdated PR open. Retried next tick, or on a repo
    * that was not due, when it is next converged. Not a failure.
    */
-  | "awaiting-retry";
+  | "awaiting-retry"
+  /**
+   * Only a dry run's: all required checks are green, but whether the real
+   * run's merge call would go through is not known yet, because GitHub is
+   * still computing it or an earlier PR that changes the same file is itself
+   * `merge-unknown`. Not a failure.
+   */
+  | "merge-unknown";
 
 /** Per-call knobs for {@link MergeClient.evaluateAndMerge}. */
 export interface EvaluateAndMergeOptions {
@@ -217,6 +213,12 @@ export interface MergeAttemptResult {
    */
   readonly testMergeSha?: string;
 }
+
+/**
+ * How the merge pass settles a PR at a commit the real run has yet to push,
+ * for a dry run. The PR may be one the real run has yet to open.
+ */
+export type NewCommitResult = Omit<MergeAttemptResult, "pr" | "testMergeSha">;
 
 /** Conclusion mapping from a GitHub check-run conclusion to a {@link CheckState}. */
 function checkRunState(run: RawCheckRun): CheckState {
@@ -262,6 +264,45 @@ function rollUp(states: readonly CheckState[]): CheckState {
     return "pending";
   }
   return "green";
+}
+
+/**
+ * The `awaiting-human` outcome of a PR that changes `changed`, or `undefined`
+ * when neither its draft state nor a path in `reserved` holds it.
+ */
+function settleHold(
+  draft: boolean,
+  reserved: readonly string[],
+  changed: readonly string[],
+): NewCommitResult | undefined {
+  const hits = changed.filter((p) => reserved.includes(p));
+  if (hits.length > 0) {
+    return {
+      outcome: "awaiting-human",
+      checks: [],
+      reason: `changes path(s) reserved for human approval: ${hits.join(", ")}`,
+    };
+  }
+
+  if (draft) {
+    // GitHub rejects a merge of a draft PR outright, so evaluating one
+    // would spend the check-state reads to earn a doomed merge call
+    // and a cycling `awaiting-retry` every tick. Retrying the merge
+    // never clears it, which is what makes this `awaiting-human` rather
+    // than a retry — the same settled-by-a-person shape the
+    // reserved-path case has, and the same one a PR held by both must
+    // land in. The converge pass does mark a draft ready on a sweeper
+    // repo whose policy stopped reserving the anchor
+    // (`converge/files.ts`'s `sweeperPolicyReleasesHold`), and closes
+    // one left on its work branch when the repo has no diff to land.
+    // Every other draft waits for a person.
+    return {
+      outcome: "awaiting-human",
+      checks: [],
+      reason: "PR is a draft — a human must mark it ready for review",
+    };
+  }
+  return undefined;
 }
 
 /**
@@ -507,8 +548,8 @@ export class MergeClient {
   /**
    * Read whether an open PR merges cleanly into its base branch, re-reading
    * it after each of {@link MERGEABILITY_RETRY_DELAYS_MS} while GitHub is
-   * still computing that. Throws {@link MergeabilityUnknownError} when GitHub
-   * has not said by the last read.
+   * still computing that. Returns `unknown` when GitHub has not said by the
+   * last read, and throws when a read fails.
    */
   async readTestMerge(owner: string, repo: string, number: number): Promise<TestMergeResult> {
     const url = `${this.apiBase}/repos/${owner}/${repo}/pulls/${number}`;
@@ -526,7 +567,7 @@ export class MergeClient {
         return { kind: "clean", sha: pr.merge_commit_sha };
       }
     }
-    throw new MergeabilityUnknownError(owner, repo, number);
+    return { kind: "unknown" };
   }
 
   /**
@@ -554,39 +595,39 @@ export class MergeClient {
     reserved: readonly string[],
     changedPaths?: readonly string[],
   ): Promise<MergeAttemptResult | undefined> {
-    if (reserved.length > 0) {
-      const changed = changedPaths ?? (await this.listChangedFiles(owner, repo, pr.number));
-      const hits = changed.filter((p) => reserved.includes(p));
-      if (hits.length > 0) {
-        return {
-          pr,
-          outcome: "awaiting-human",
-          checks: [],
-          reason: `changes path(s) reserved for human approval: ${hits.join(", ")}`,
-        };
-      }
-    }
+    const changed =
+      reserved.length > 0
+        ? (changedPaths ?? (await this.listChangedFiles(owner, repo, pr.number)))
+        : [];
+    const held = settleHold(pr.draft, reserved, changed);
+    return held && { pr, ...held };
+  }
 
-    if (pr.draft) {
-      // GitHub rejects a merge of a draft PR outright, so evaluating one
-      // would spend the check-state reads to earn a doomed merge call
-      // and a cycling `awaiting-retry` every tick. Retrying the merge
-      // never clears it, which is what makes this `awaiting-human` rather
-      // than a retry — the same settled-by-a-person shape the
-      // reserved-path case has, and the same one a PR held by both must
-      // land in. The converge pass does mark a draft ready on a sweeper
-      // repo whose policy stopped reserving the anchor
-      // (`converge/files.ts`'s `sweeperPolicyReleasesHold`), and closes
-      // one left on its work branch when the repo has no diff to land.
-      // Every other draft waits for a person.
-      return {
-        pr,
-        outcome: "awaiting-human",
-        checks: [],
-        reason: "PR is a draft — a human must mark it ready for review",
-      };
+  /**
+   * Settle a PR as the commit the real run would push for it, which changes
+   * `changed`: held for a person as {@link evaluateHold} holds one, else
+   * `pending` on every check its base branch requires, since none has run on
+   * that commit, else `merged`. That commit is based on the base branch's
+   * current head, so it cannot conflict.
+   */
+  async evaluateNewCommit(
+    owner: string,
+    repo: string,
+    pr: Pick<OpenPullRequest, "baseRef" | "draft">,
+    reserved: readonly string[],
+    changed: readonly string[],
+  ): Promise<NewCommitResult> {
+    const held = settleHold(pr.draft, reserved, changed);
+    if (held) return held;
+    const contexts = await this.getRequiredCheckContexts(owner, repo, pr.baseRef);
+    if (contexts.length === 0) {
+      return { outcome: "merged", checks: [], reason: "no required checks, would merge" };
     }
-    return undefined;
+    return {
+      outcome: "pending",
+      checks: contexts.map((context) => ({ context, state: "pending" as const })),
+      reason: `required check(s) pending: ${contexts.join(", ")}`,
+    };
   }
 
   /**
@@ -595,7 +636,8 @@ export class MergeClient {
    * them, and merge when green. Mirrors the `dryRun` symmetry with
    * {@link OrgPropertiesClient.stampVersion} — decide and report, never
    * issue the merge, when `dryRun` is set. A dry run settles a green PR that
-   * conflicts with its base branch as the refused merge call would.
+   * conflicts with its base branch as the refused merge call would, and one
+   * GitHub has not computed that of as `merge-unknown`.
    *
    * A PR held for a person ({@link evaluateHold}) settles before any
    * check-state read at all, since that outcome cannot change with the
@@ -610,16 +652,28 @@ export class MergeClient {
     options: EvaluateAndMergeOptions = {},
   ): Promise<MergeAttemptResult> {
     const { humanApprovalPaths = [], replacementPaths } = options;
-    const held = await this.evaluateHold(owner, repo, pr, humanApprovalPaths, replacementPaths);
+    if (replacementPaths !== undefined) {
+      const next = await this.evaluateNewCommit(
+        owner,
+        repo,
+        pr,
+        humanApprovalPaths,
+        replacementPaths,
+      );
+      const reason =
+        next.outcome === "awaiting-human"
+          ? next.reason
+          : `[dry-run] would be updated to this sweep's files, ${next.reason}`;
+      return { pr, ...next, reason };
+    }
+
+    const held = await this.evaluateHold(owner, repo, pr, humanApprovalPaths);
     if (held) {
       return held;
     }
 
-    const replaced = replacementPaths !== undefined;
     const requiredContexts = await this.getRequiredCheckContexts(owner, repo, pr.baseRef);
-    const checks = replaced
-      ? requiredContexts.map((context) => ({ context, state: "pending" as const }))
-      : await this.evaluateRequiredChecks(owner, repo, pr.headSha, requiredContexts);
+    const checks = await this.evaluateRequiredChecks(owner, repo, pr.headSha, requiredContexts);
     const overall = rollUp(checks.map((c) => c.state));
 
     if (overall === "red") {
@@ -638,27 +692,25 @@ export class MergeClient {
         pr,
         outcome: "pending",
         checks,
-        reason: `${
-          replaced ? "[dry-run] would be updated to this sweep's files, " : ""
-        }required check(s) pending: ${checks
+        reason: `required check(s) pending: ${checks
           .filter((c) => c.state === "pending")
           .map((c) => c.context)
           .join(", ")}`,
       };
     }
 
-    // The commit the real run would move the branch to is based on the base
-    // branch's current head, so it cannot conflict.
-    if (replaced) {
-      return {
-        pr,
-        outcome: "merged",
-        checks,
-        reason: "[dry-run] would be updated to this sweep's files, no required checks, would merge",
-      };
-    }
     if (dryRun) {
       const testMerge = await this.readTestMerge(owner, repo, pr.number);
+      if (testMerge.kind === "unknown") {
+        return {
+          pr,
+          outcome: "merge-unknown",
+          checks,
+          reason:
+            "[dry-run] all required checks green, but whether the PR merges is not known yet " +
+            "(GitHub is still computing it)",
+        };
+      }
       if (testMerge.kind === "conflicting") {
         return {
           pr,
