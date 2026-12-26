@@ -1274,12 +1274,13 @@ test("dryRun is passed through to evaluateAndMerge so the merge pass never issue
 });
 
 // The stale `/language:*` CodeQL configuration cleanup, driven through the
-// real default-setup step and deletion against an in-memory GitHub. Each
-// repo is behind unless its `version` says otherwise, has default setup
-// `not-configured`, and holds one `/language:go` analysis, 9, beside the
-// shipped workflow. `override` answers a request in place of that state,
-// `sticky` keeps the analysis listed after its deletion, and `pr` has the
-// converge open a PR that the merge pass merges, which lands the workflow.
+// real default-setup step and deletion against an in-memory GitHub. Unless
+// its entry in `repos` sets them otherwise, a repo is behind (`version`),
+// has default setup `not-configured` (`defaultSetup`), and carries the
+// shipped workflow (`workflow`). Each holds one `/language:go` analysis, 9.
+// `override` answers a request in place of that state, `sticky` keeps the
+// analysis listed after its deletion, and `pr` has the converge open a PR
+// that the merge pass merges, which lands the workflow.
 // The state outlives a sweep, stamps included, so `sweep` can run again.
 function cleanupOrg(repos) {
   const events = [];
