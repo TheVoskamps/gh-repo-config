@@ -49,7 +49,7 @@ GH=false
 SOURCE_CHECK="$TMP/source-check.sh"
 cat > "$SOURCE_CHECK" <<'SH'
 . "$1"
-for k in node node_source node_rejected pnpm pnpm_rejected; do
+for k in node node_source node_rejected pnpm pnpm_sha512 pnpm_rejected; do
   eval "set_=\${$k+x} val_=\${$k-}"
   if [ -n "$set_" ]; then printf "%s=%s\n" "$k" "$val_"; fi
 done
@@ -626,8 +626,52 @@ put package.json '{"packageManager": "pnpm@10.0.0-rc.1"}'
 expect "pnpm pinned to a prerelease" 0 "" pnpm=10.0.0-rc.1
 
 fixture pnpm-suffix
-put package.json '{"packageManager": "pnpm@9.15.0+sha512.0123abcd"}'
-expect "pnpm pinned with a suffix" 0 "" pnpm=9.15.0
+put package.json '{"packageManager": "pnpm@9.15.0+sha224.0123abcd"}'
+expect "pnpm pinned with a suffix that is not sha512" 0 "" pnpm=9.15.0
+
+# =====================================================================
+# pnpm_sha512
+# =====================================================================
+SHA512_HEX=$(printf '%0128d' 0 | tr 0 a)
+SHA512_HEX_UPPER=$(printf '%s' "$SHA512_HEX" | tr a-f A-F)
+
+fixture pnpm-sha512-package-manager
+put package.json "{\"packageManager\": \"pnpm@9.15.0+sha512.$SHA512_HEX\"}"
+expect "pnpm_sha512 from a hash-carrying packageManager" 0 "" pnpm=9.15.0 "pnpm_sha512=$SHA512_HEX"
+
+fixture pnpm-sha512-devengines
+put package.json "{\"devEngines\": {\"packageManager\": {\"name\": \"pnpm\", \"version\": \"10.1.0+sha512.$SHA512_HEX\"}}, \"packageManager\": \"pnpm@9.15.0\"}"
+expect "pnpm_sha512 from a hash-carrying devEngines.packageManager" 0 "" pnpm=10.1.0 "pnpm_sha512=$SHA512_HEX"
+
+fixture pnpm-sha512-not-chosen
+put package.json "{\"devEngines\": {\"packageManager\": {\"name\": \"pnpm\", \"version\": \"10.1.0\"}}, \"packageManager\": \"pnpm@9.15.0+sha512.$SHA512_HEX\"}"
+expect "pnpm_sha512 is absent where only the pin not chosen carries a hash" 0 "" pnpm=10.1.0
+
+fixture pnpm-sha512-uppercase
+put package.json "{\"packageManager\": \"pnpm@9.15.0+sha512.$SHA512_HEX_UPPER\"}"
+expect "pnpm_sha512 is printed in lowercase" 0 "" pnpm=9.15.0 "pnpm_sha512=$SHA512_HEX"
+
+fixture pnpm-sha512-unhashed
+put package.json '{"packageManager": "pnpm@9.15.0"}'
+expect "pnpm_sha512 is absent for an unhashed pin" 0 "" pnpm=9.15.0
+
+fixture pnpm-sha512-no-pin
+put package.json '{"packageManager": "npm@10.9.0+sha512.0123abcd"}'
+expect "pnpm_sha512 is absent with no pnpm pin" 0 ""
+
+i=0
+for suffix in 'sha512.' 'sha512.xyz' "sha512.$SHA512_HEX;touch x" "sha224.ab+sha512.$SHA512_HEX"; do
+  i=$((i + 1))
+  fixture "pnpm-sha512-rejected-$i"
+  put package.json "{\"packageManager\": \"pnpm@9.15.0+$suffix\"}"
+  expect "a sha512 suffix that is not +sha512.<hex> is rejected: +${suffix:0:20}" 1 "package.json packageManager" \
+    pnpm_rejected=true
+done
+
+fixture pnpm-sha512-rejected-devengines
+put package.json '{"devEngines": {"packageManager": {"name": "pnpm", "version": "10.1.0+sha512.xyz"}}}'
+expect "a devEngines.packageManager sha512 suffix that is not hex is rejected" 1 "devEngines.packageManager" \
+  pnpm_rejected=true
 
 fixture node-and-pnpm
 put package.json '{"devEngines": {"runtime": {"name": "node", "version": "22.11.0"}}, "packageManager": "pnpm@9.15.0"}'

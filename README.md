@@ -443,9 +443,16 @@ A CI script that reads TOML, YAML or JSON needs a parser, and one
 hand-rolled in shell is long and fragile, so every managed repo
 receives `.github/scripts/install-dasel.sh`, which installs dasel. As a
 script rather than an action, it runs the same from a GitHub Actions
-step, an AWS CodeBuild buildspec and an AWS CodeDeploy hook. No
-workflow or action the converger renders calls it: a repo's own CI runs
-it where it needs dasel, and a repo that never does downloads nothing.
+step, an AWS CodeBuild buildspec and an AWS CodeDeploy hook. A repo's
+own CI runs it where it needs dasel.
+
+Of the workflows the converger renders, the install gate and the
+auto-rebase lockfile regen call it, and only when they read the
+toolchain versions, which takes dasel: the gate where the PR head has a
+Node package manager, and the regen job where the default branch tracks
+a Node lockfile. The regen also calls it on demand, when a PR head
+tracks a pnpm lockfile and no dasel is on `PATH`. A repo where neither
+reads the toolchain versions downloads no dasel.
 
 The dasel version and the SHA-256 of each release binary are constants
 in the script, and no environment variable overrides either. The script
@@ -483,6 +490,74 @@ and one whose own dasel is on a `PATH` the install directory is not on
 at all. The failure comes after the install directory already holds the
 pinned dasel, and the step keeps failing until the other copy is
 removed or the install directory precedes it on `PATH`.
+
+### The install gate and the lockfile regen run the toolchain a repo pins
+
+The install gate replays a repo's lockfiles and the auto-rebase
+lockfile regen rewrites them, so each runs the Node and the pnpm the
+repo pins: a lockfile checked or written under another toolchain is not
+the one the project's developers get. Both take those versions from
+`.github/scripts/toolchain-versions.sh`, and neither workflow parses a
+version file itself, so the two agree on what a repo pins.
+
+What the script reports decides what each job sets up:
+
+| Reported | Install gate | `rebase` job of `auto-rebase-prs.yml` |
+| --- | --- | --- |
+| a Node version | that Node is set up | that Node is set up |
+| no Node pin | none is set up, and the runner image's Node runs | the same |
+| a rejected Node or pnpm pin | the job fails before any install | an error is written, the rejected tool is not set up, the other tool still is where its pin is valid, and only the lockfile-regen pass is skipped |
+
+A rejected pin fails the gate because the gate's install is the check.
+The `rebase` job's rebase and REST-merge passes need none of the repo's
+toolchain, so they still run.
+
+The gate reads the PR head it checks out. The `rebase` job holds an App
+token that can push, so it reads the default branch, before any PR head
+is checked out, and no PR chooses the Node that job runs. A PR's own
+root pnpm pin still decides how its lockfiles are regenerated: the
+regen reads it from each PR head, with the default branch's copy of the
+script.
+
+Each job reads the versions only where a Node install could run: the
+gate where the PR head has a Node package manager, and the `rebase` job
+where the default branch tracks a Node lockfile. Otherwise it sets up
+no Node and no pnpm, and the `rebase` job's lockfile-regen pass still
+runs, under the runner image's Node.
+
+pnpm comes from `pnpm/action-setup` where the root `package.json` pins
+one, and no step runs Corepack for pnpm. The action is given no
+`version` input and reads the root `package.json` itself, since with
+that input it fails wherever `packageManager` names another version.
+Its read differs from the script's for two roots the script accepts: it
+skips an array `devEngines.packageManager`, and it fails on a
+`package.json` that opens with a UTF-8 byte order mark. In the `rebase`
+job the action installs into a `dest` under the runner's tool cache,
+where the regen step finds the pnpm it copies for the user the regen
+runs npm and pnpm as.
+
+A manifest or lockfile whose nearest `packageManager` below the repo
+root, or failing that the root's pin, names another pnpm version than
+the one set up, or names one where no pnpm can be run, gets the pinned
+version, which the gate or the regen installs with npm. Where no pnpm
+can be run and nothing pins one, the gate fails the manifest and the
+regen leaves the lockfile for a human, each with an error saying to pin
+pnpm in the root `package.json`'s `packageManager`.
+
+A pin can carry a `+sha512.<hex>` hash, and that npm install checks
+it, for the root's pin and a nested one alike. The gate and the regen
+fetch the pinned version's tarball with `npm pack`, which runs nothing,
+and install that tarball only where its SHA-512 is the pin's hex. On a
+mismatch they install nothing: the gate fails the manifest and the
+regen leaves the lockfile for a human, each with an error naming the
+file, the version and the mismatch. A nested pin whose suffix holds
+`sha512.` in any other form also fails its manifest or leaves its
+lockfile for a human. A pin with no hash is installed by version alone,
+and the pnpm `pnpm/action-setup` installs is not checked against the
+root pin's hash.
+
+Yarn still comes from Corepack: the gate's yarn mode runs
+`corepack enable` before its install.
 
 ## Contributing
 

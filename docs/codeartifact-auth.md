@@ -11,10 +11,16 @@ managed repo:
 
 The action authenticates npm and pnpm, and yarn Berry when
 `CODEARTIFACT_ROLE` names no npm scope (§4), against an AWS
-CodeArtifact repository using GitHub OIDC, so that real installs — the
-converger's own `dependency-install-gate` first among them — can resolve
-against a CodeArtifact-backed registry. It is **inert, with zero
+CodeArtifact repository using GitHub OIDC, so that real installs can
+resolve against a CodeArtifact-backed registry. It is **inert, with zero
 configuration, on every managed repo that does not use CodeArtifact**.
+
+The workflows the converger renders call it from these jobs:
+
+| Workflow | Job | What resolves packages there |
+| --- | --- | --- |
+| `dependency-install-gate.yml` | `install-gate-required` | the strict install of every present package manager |
+| `auto-rebase-prs.yml` | `rebase` | the lockfile-regen pass, which regenerates and replays a gate-red PR's npm or pnpm lockfile |
 
 **Node package managers only.** A CodeArtifact-backed PyPI registry
 is out of scope: the endpoint is validated by host, so a `/pypi/<repo>/`
@@ -122,11 +128,12 @@ condition must name concrete repositories. A wildcard such as
 role.
 
 That matters because the rendered `dependency-install-gate.yml` grants
-`id-token: write` on its single `install-gate-required` job for
+`id-token: write` on its single `install-gate-required` job, and the
+rendered `auto-rebase-prs.yml` grants it on its `rebase` job, for
 **every** managed repo, including repos that do not use CodeArtifact.
-`permissions:` is static YAML and cannot be made conditional, so the
-grant is latent everywhere, and the trust policy is the control that
-keeps it inert.
+`permissions:` is static YAML and cannot be made conditional, so both
+grants are latent everywhere, and the trust policy is the control that
+keeps them inert.
 
 Adding a consuming repo is an edit to this list **and** an edit to the
 `CODEARTIFACT_ROLE` variable's repository-access list (§4) — two edits
@@ -196,8 +203,8 @@ What happens when they drift:
 
 | Drift | Consequence |
 | --- | --- |
-| Repo has the **variable** but is **not** in the trust policy | The action arms, `AssumeRoleWithWebIdentity` is denied, the role-assumption step fails (there is no `continue-on-error`), and since the auth step runs inside `install-gate-required` itself — a **required check** — that check fails. **Every PR on that repo is blocked, with no mechanism by which it could go green.** |
-| Repo is in the **trust policy** but does **not** have the variable | The action no-ops. Installs resolve from the public registry and fail on any private package. Nothing is blocked spuriously, and nothing is granted that was not already grantable. |
+| Repo has the **variable** but is **not** in the trust policy | The action arms, `AssumeRoleWithWebIdentity` is denied, and the role-assumption step fails. In `install-gate-required` that step has no `continue-on-error`, and the job is itself a **required check**, so that check fails. **Every PR on that repo is blocked, with no mechanism by which it could go green.** Where the default branch tracks a Node lockfile, the `rebase` job of `auto-rebase-prs.yml` shows the same step as failed and skips only its lockfile-regen pass, so that run regenerates no lockfile and still rebases and REST-merges. |
+| Repo is in the **trust policy** but does **not** have the variable | The action no-ops. Installs and lockfile regens resolve from the public registry and fail on any private package. Nothing is blocked spuriously, and nothing is granted that was not already grantable. |
 
 The first row is the failure this whole payload exists to eliminate,
 reproduced in mirror image, so it is the one to guard against. If your
@@ -234,11 +241,11 @@ identical on both sides. Use CodeArtifact **upstream** relationships to
 reach a second repository; that solves the problem at the CodeArtifact
 layer rather than the package-manager layer.
 
-## 5. Nothing to provision — the credential is job-scoped
+## 5. Nothing to provision — the credential stays out of the working tree
 
 There is no repo-side prerequisite for the credential itself. **The
-action writes nothing into the working tree.** Every mechanism is
-job-scoped and reached by environment variable:
+action writes nothing into the working tree.** Every mechanism it sets
+up is job-scoped and reached by environment variable:
 
 | Package manager | Mechanism |
 | --- | --- |
@@ -259,9 +266,18 @@ than a failure because the action cannot tell whether the repo uses
 yarn Berry at all; where it does, the annotation sits beside the failed
 install of a scoped package.
 
-`$RUNNER_TEMP` is created and wiped per job, so the token cannot be
-committed and does not outlive the run. You do **not** need to add
-`.npmrc` to the repo's `.gitignore` for this action's sake.
+`$RUNNER_TEMP` is created and wiped per job, so the token the action
+writes cannot be committed, and the file it writes does not outlive the
+run. You do **not** need to add `.npmrc` to the repo's `.gitignore` for
+this action's sake.
+
+One copy of the token is not job-scoped. The lockfile-regen pass copies
+that file outside `$RUNNER_TEMP`, for the user its npm and pnpm run as,
+and points that user's `NPM_CONFIG_USERCONFIG` at the copy. The copy is
+outside the working tree too, so it cannot be committed either, but the
+runner's per-job wipe does not reach it: the regen removes it, and a
+regen that is killed, or whose cleanup fails, leaves it on the runner,
+where it outlives the job on a runner that keeps its filesystem.
 
 ### Coexisting with other registries
 
@@ -293,6 +309,295 @@ The path is the same one `actions/setup-node` uses for its own
 pointing `NPM_CONFIG_USERCONFIG` somewhere different and winning by
 step order.
 
+## The lockfile-regen pass
+
+A lockfile regen resolves packages as the install gate's replay does, so
+in a repo whose packages come from CodeArtifact it needs the same
+credential. Without it the gate goes red on a stale lockfile, the regen
+cannot resolve the private packages, and the PR is left for a human,
+which is the case the regen exists to handle.
+
+The `rebase` job of `auto-rebase-prs.yml` calls the action once, before
+its first pass, and differs from the install gate in where it reads
+from:
+
+| | Install gate | `rebase` job |
+| --- | --- | --- |
+| Checkout when the action runs | the PR head | the default branch |
+| Armed when | a Node package manager is present on the PR head | the default branch tracks a `package-lock.json`, `pnpm-lock.yaml` or `yarn.lock`; one under `node_modules`, `cdk.out` or `.build` does not count |
+| On a failed role assumption | the required check fails | the auth step shows as failed and only the lockfile-regen pass is skipped; the rebase and REST-merge passes run |
+
+The rebase and REST-merge passes resolve no packages, so a failed role
+assumption costs the job only the pass that needs the credential. The
+install gate has no such pass to fall back on: its install is the
+check.
+
+The job holds an App token that can push, so every script the job
+itself invokes is the default branch's copy. A PR head still supplies
+the manifests the regen resolves, and anything npm or pnpm loads or
+executes because a file the head tracks names it, a script the head
+tracks included. Its pnpmfile, whose hooks run in the regen's pnpm
+process, is one such. The regen runs npm and pnpm as `lockfile-regen`,
+a separate unprivileged user, so none of that code runs as the user
+that holds the App token.
+
+The action and its script run while the default-branch checkout is in
+place. The job takes the default branch's copy of
+`auto-rebase-lockfile-regen.sh` before any PR head is checked out, and
+the regen runs that copy, so a PR head that rewrites the script does
+not change what the job invokes. The job takes the scripts the regen
+script itself runs the same way: `toolchain-versions.sh`, which reads a
+PR head's root pnpm pin, and `install-dasel.sh`, which installs the
+dasel that read needs where none is on `PATH`.
+
+The job reads all of these into memory before the first regen. Each
+PR's regen runs the regen script from that text, never from a file, and
+gets the other scripts as files written fresh for it and removed after
+it, so no regen runs a script file an earlier PR's regen was given.
+
+The fresh files sit under `$RUNNER_TEMP`, which the user npm and pnpm
+run as cannot write, and every process that user owns is killed after
+each PR's regen. So nothing an earlier PR's regen started rewrites a
+later PR's copy of `toolchain-versions.sh` or `install-dasel.sh`.
+
+Where the default branch lacks any of these scripts under
+`.github/scripts/`, the job writes a warning naming the missing script
+and skips only the lockfile-regen pass. The rebase and REST-merge passes
+run.
+
+Where the default branch tracks none of those lockfiles, the job skips
+the action and the lockfile-regen pass still runs. A PR that adds the
+repo's first lockfile is therefore regenerated without the CodeArtifact
+credential, and a private package in it leaves the PR for a human.
+
+### A pnpm the regen or the gate installs resolves through CodeArtifact
+
+In both jobs the `Set up pnpm` step runs before the action, so the pnpm
+it sets up never resolves through the registry the action configures.
+
+The regen and the install gate each install a pnpm of their own, with
+npm, for a lockfile or manifest pinned to a pnpm version other than the
+one that step set up, or pinned to one where no pnpm can be run.
+
+Each of these installs runs after the action, so with an unscoped
+`CODEARTIFACT_ROLE` (§4) it resolves `pnpm` from CodeArtifact, and the
+CodeArtifact repository must be able to serve the pinned version.
+
+A pin that carries a `+sha512.<hex>` hash, the root's or a nested
+`packageManager`'s, is checked there too. The tarball is fetched with
+`npm pack`, through the same registry, and installed only where its
+SHA-512 is that hex, so with an unscoped `CODEARTIFACT_ROLE` the
+tarball CodeArtifact serves is the one the hash is compared with. On a
+mismatch nothing is installed: the gate fails the manifest and the
+regen leaves the lockfile for a human.
+
+Where no pnpm can be run and nothing pins one, neither installs any: the
+gate fails the manifest and the regen leaves the lockfile for a human.
+
+### What the regen and gate processes start without
+
+The regen script and the gate script run package managers over a PR
+head's manifests, and need only the package-manager configuration the
+action exports: `NPM_CONFIG_USERCONFIG` and the `YARN_NPM_*` variables.
+By the time either runs, its job's environment holds more than that:
+the action's role assumption exports the AWS session to every later
+step, and `id-token: write` puts the OIDC request variables in the
+job's environment.
+
+Both processes therefore start without the AWS session and the OIDC
+request variables. The regen process also starts without the App
+token's environment variable, which the regen step's own `env:` holds.
+The package managers they run resolve from CodeArtifact while their
+environment holds no other credential: neither the AWS session, nor the
+means to mint a fresh OIDC token, nor, in the regen, the App token.
+
+The App token is in no file the regen process can read either. The
+`rebase` job's checkout sets `persist-credentials: false`, so
+`.git/config` never holds it. Each pass hands it to `gh` and to the git
+commands that fetch from or push to origin, one command at a time, and
+the credential helper that hands it to git answers only for the
+`github.com` host, so a git configuration that redirects origin
+elsewhere is never given it.
+
+That leaves the CodeArtifact token, which the package managers must
+read to resolve. Every regen and replay runs with `--ignore-scripts`,
+so no package script runs to read it. A package script is not the only
+PR-head code a package manager runs.
+
+### Code a PR head names still runs
+
+`--ignore-scripts` stops package scripts: npm's documentation gives it
+as not running "scripts specified in package.json files". It does not
+stop npm or pnpm loading or executing anything else a file the PR head
+tracks names to it. Such code runs in the regen and in the install gate
+alike, inside the package manager's process or as its child, and can
+read whatever that process can:
+
+| Credential | Install gate | Regen |
+| --- | --- | --- |
+| CodeArtifact token | readable | readable |
+| AWS session credentials | not in the environment | not in the environment |
+| OIDC request variables | not in the environment | not in the environment |
+| App token | absent: the job holds none | absent: in neither the environment nor `.git/config` |
+
+So code a PR head names to npm or pnpm can read the CodeArtifact token
+in both, and no other credential in either. The exposure is bounded by
+who can open a PR on the repo, and the regen skips a PR whose head is a
+fork.
+
+That class is defined by how the code comes to run, not by a list of
+file names: a pnpmfile and an executable a project config setting names
+are examples of it, not its extent.
+
+#### A pnpmfile
+
+`--ignore-scripts` does not stop pnpm loading a PR head's
+`.pnpmfile.cjs`, so it still runs in the regen under that flag. Its
+hooks run inside the pnpm process and can read the CodeArtifact token.
+
+In the regen it reaches no App token, and it cannot reach a later
+command through a git hook, git configuration, the runner's
+file-command files, sudo, a `PATH` directory, or a background process,
+because it runs as a separate unprivileged user.
+
+The pnpmfile is whichever file the pnpm that runs loads as one, not
+`.pnpmfile.cjs` alone. pnpm's `pnpmfile` setting names the local
+pnpmfiles, and its default differs by version: pnpm 10's documentation
+gives `.pnpmfile.cjs`, and pnpm's current documentation gives
+`.pnpmfile.mjs`, or `.pnpmfile.cjs` where there is no `.pnpmfile.mjs`.
+pnpm 10's documentation lists the project's `pnpm-workspace.yaml` among
+the places pnpm reads its settings from, so a PR head that tracks one
+can set `pnpmfile` there.
+
+Neither script passes `--ignore-pnpmfile`. With that flag pnpm 9 and 10
+leave the lockfile's `pnpmfileChecksum` uncomputed, so the frozen replay
+of an in-sync lockfile would fail with
+`ERR_PNPM_LOCKFILE_CONFIG_MISMATCH` in every repo that has a pnpmfile.
+
+#### An executable a project config setting names
+
+npm's documentation gives a `.npmrc` in the root of a project as setting
+config values for that project, its `git` setting as the command "to
+use for git commands", and a git remote dependency as installed by
+"cloning it with git". A PR head can therefore track a `.npmrc` that
+sets `git` to a script it also tracks, and a manifest with a git-hosted
+dependency. The regen's `npm install --package-lock-only
+--ignore-scripts` then runs that script as git, as a child of the npm
+process and as the same unprivileged user, where it can read the
+CodeArtifact token.
+
+### The regen confines the code a PR head names
+
+The `rebase` job pushes with an App token, and its REST-merge pass runs
+after the regen. Code that could change what a later command in the job
+runs would act with that token, so the regen runs npm and pnpm where
+they can change nothing a later command runs or reads.
+
+The regen step creates `lockfile-regen`, a system user in no group but
+its own, with no sudo rights, no home and no login shell, denied cron
+and at. Every npm and pnpm command against a PR head runs as that user:
+
+- in a copy of the head's tracked files with no `.git`, which that user
+  owns;
+- with a `PATH` of a root-owned copy of the node, npm and pnpm the job
+  set up, then `/usr/bin` and `/bin`.
+
+The regen script copies only the regenerated lockfiles back into the
+checkout, as the job's own user, and writes none through a symlink.
+
+Each route from that code to a later command is closed by what the user
+cannot do, and most by a second measure that holds even were the first
+to fail:
+
+| Route | Closed by | And behind that |
+| --- | --- | --- |
+| A git hook | the user cannot write the checkout's `.git` | every git command in the regen step and the steps after it passes `-c core.hooksPath=/dev/null` |
+| Git configuration | the user cannot write the checkout's `.git/config` | the regen script writes `.git/config` back byte for byte after each PR's regen, and the same git commands run with `GIT_CONFIG_GLOBAL=/dev/null` and `GIT_CONFIG_NOSYSTEM=1`, so no user, XDG or system configuration applies |
+| The runner's file-command files | the user cannot write them | the regen process runs with `GITHUB_ENV`, `GITHUB_PATH` and `GITHUB_OUTPUT` pointed at `/dev/null` |
+| sudo | the user has no sudo rights | |
+| A `PATH` directory | the user can write no directory on the job's `PATH`, no entry in one, and nothing an entry resolves to | |
+| A background process | every process the user owns is killed after each PR's regen, before the next git command | the user is denied cron and at, so it schedules nothing to start later |
+
+The restored `.git/config` is why a `core.fsmonitor`, a filter driver
+or a `url.*.insteadOf` written there never applies to a later git
+command.
+
+Before any PR's regen, the step checks as `lockfile-regen` that the
+user cannot run sudo and cannot write `$RUNNER_TEMP`, the file-command
+files, the checkout's `.git/config` or `.git/hooks`, the copied
+toolchain, `/usr/bin`, `/bin`, or any of those `PATH` paths. Where it
+can, or the user or the toolchain copy cannot be made, the step writes
+an error and skips the pass before any PR-head code runs.
+
+Where a process the user owns survives being killed, or `.git/config`
+cannot be written back, the step deletes the checkout's `.git`, runs no
+further git command and fails. That fails the job, so the REST-merge
+pass does not run.
+
+### What the regen step changes on the runner
+
+A hosted runner image leaves `/opt`, the tool cache and several
+directories on `PATH` writable by every user, which would fail the
+check above on every run. The step therefore removes group and other
+write from:
+
+- `/opt` and the runner's tool cache;
+- each directory on the job's `PATH`, each entry in one, each link an
+  entry's resolution passes through and what it resolves to, and each
+  directory above any of them, wherever `lockfile-regen` can write it.
+
+Each is changed with everything under it but links, which are not
+followed. A sticky directory, such as `/tmp`, is shared scratch that
+other steps write, so it keeps its write bits, and where
+`lockfile-regen` can write one among those `PATH` paths the pass is
+skipped.
+
+The step creates the `lockfile-regen` user and, with it, a group of the
+same name, and adds the user to `/etc/cron.deny` and `/etc/at.deny`. It
+removes none of them.
+
+Outside the checkout and `$RUNNER_TEMP`, the step and the regen script
+it runs also write:
+
+- dasel, installed into `/usr/local/bin` the first time a PR head
+  tracks a pnpm lockfile and no dasel is on `PATH`, and left there;
+- npm's cache, in the home of the step's own user, wherever a regen
+  installs a pinned pnpm;
+- a root-owned directory the step makes as `/lockfile-regen.XXXXXX`,
+  holding the toolchain copy, each pinned pnpm, and each PR's work
+  directory;
+- whatever code a PR head names writes as `lockfile-regen` where that
+  user can write, a sticky directory such as `/tmp` included.
+
+A PR's work directory belongs to `lockfile-regen` and holds the copy of
+the head's tracked files, the `HOME` and `TMPDIR` npm and pnpm run
+with, and, where `NPM_CONFIG_USERCONFIG` is set, a copy of the file it
+names. Where the action configured CodeArtifact, that copy holds the
+CodeArtifact token, which the user must read to resolve.
+
+Of these, only the root-owned directory and what it holds are removed,
+each from a shell exit trap: a PR's work directory and pinned pnpms
+when that PR's regen ends, and the directory itself when the step ends.
+A work directory or root-owned directory that cannot be removed is left
+with a warning, and a step killed before its traps run removes nothing.
+Nothing removes what `lockfile-regen` wrote elsewhere.
+
+The job runs on `ubuntu-latest`, a hosted runner discarded with the
+job, so none of this outlasts it. On a runner that keeps its filesystem
+between jobs, all of it persists:
+
+- the removed write bits stay removed, for every later job on that
+  runner;
+- the step refuses a `lockfile-regen` user it did not create, so every
+  run after the one that created it writes an error and skips the
+  lockfile-regen pass, wherever a gate-red PR brings it that far, until
+  that user is removed;
+- dasel, the npm cache and anything `lockfile-regen` wrote outside its
+  work directory stay;
+- a `/lockfile-regen.XXXXXX` directory a failed removal or a killed
+  step left behind stays, with the copy of the CodeArtifact token in
+  any work directory still in it.
+
 ## Using the action from a repo-owned workflow
 
 Any workflow in a managed repo can call the same action. It must grant
@@ -314,6 +619,11 @@ jobs:
       - run: pnpm install --frozen-lockfile
 ```
 
+The role assumption exports the AWS session to every step after the
+action, not only to the install. A later step that runs code the
+workflow does not trust can be started without it, as the lockfile-regen
+pass starts its script.
+
 The action's outputs are:
 
 | Output | Value |
@@ -333,10 +643,15 @@ repos that accept fork PRs do not use CodeArtifact.
   attacker-controlled host receives no credentials.
 - Role ARNs are not secrets; the IAM trust policy is the control.
 - The minted token is masked in the log before it can reach any output
-  line, and never enters the working tree at all — it lives in
-  `$RUNNER_TEMP`, which the runner creates and wipes per job. The
-  can't-be-committed property is therefore structural, not asserted:
-  there is no in-tree path to get it wrong.
+  line, and never enters the working tree at all — the action writes
+  it to `$RUNNER_TEMP`, which the runner creates and wipes per job, and
+  the lockfile-regen pass's copy of it sits in a directory of its own
+  under `/`. The can't-be-committed property is therefore structural,
+  not asserted: there is no in-tree path to get it wrong.
+- That copy is outside `$RUNNER_TEMP`, so the runner's per-job wipe
+  does not remove it. The regen step removes it, and a step killed
+  before it does, or whose removal fails, leaves the token on a runner
+  that keeps its filesystem.
 - The `role` input reaches the shell as an environment variable, never
   interpolated into a `run:` body, so a crafted variable value cannot
   inject shell.

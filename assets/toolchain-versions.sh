@@ -18,12 +18,16 @@
 #                  specifies Node and package.json is unusable
 #   pnpm           the X.Y.Z[-prerelease] release package.json pins, in
 #                  devEngines.packageManager or else packageManager
-#   pnpm_rejected  true: the field that decides pnpm is not a release, or
-#                  package.json exists and dasel cannot read it as an object
+#   pnpm_sha512    the lowercase hex of the +sha512.<hex> suffix of the pin
+#                  `pnpm` came from; absent where that pin has no such suffix
+#   pnpm_rejected  true: the field that decides pnpm is not an accepted pin,
+#                  or package.json exists and dasel cannot read it as an
+#                  object
 #
 # Accepted forms, where a version is MAJOR, MAJOR.MINOR or MAJOR.MINOR.PATCH,
-# optionally prefixed v, a release is X.Y.Z[-prerelease], and no component of
-# a version or of X.Y.Z has a leading zero:
+# optionally prefixed v, a release is X.Y.Z[-prerelease], no component of a
+# version or of X.Y.Z has a leading zero, and a pin is a release, then an
+# optional +suffix that, where it holds `sha512.` at all, is +sha512.<hex>:
 #
 #   .mise.toml, mise.toml      exactly one node, nodejs or core:node key in
 #                              the tools table, set to a version string
@@ -32,8 +36,8 @@
 #   devEngines.runtime         exactly one entry named node, whose version is
 #                              a version string
 #   devEngines.packageManager  exactly one entry named pnpm, whose version is
-#                              a release
-#   packageManager             pnpm@<release>, then an optional +suffix
+#                              a pin
+#   packageManager             pnpm@<pin>
 #
 # Node is named by a node, nodejs or core:node key in a mise tools table, a
 # node or nodejs line, or a devEngines.runtime node entry that has a version
@@ -88,7 +92,7 @@ NODE_ERE="v?(${VERSION_ERE})"
 PNPM_ERE="${NUM_ERE}[.]${NUM_ERE}[.]${NUM_ERE}(-[0-9A-Za-z-]+([.][0-9A-Za-z-]+)*)?"
 
 NODE_FORM='MAJOR, MAJOR.MINOR or MAJOR.MINOR.PATCH, optionally prefixed v, no component with a leading zero'
-PNPM_FORM='X.Y.Z with an optional -prerelease, no component of X.Y.Z with a leading zero'
+PNPM_FORM='X.Y.Z with an optional -prerelease, no component of X.Y.Z with a leading zero, then an optional +suffix that, where it holds sha512., is +sha512.<hex>'
 
 # warn <message> -- prints one warning line on stderr, as GITHUB_ACTIONS selects.
 warn() {
@@ -150,7 +154,7 @@ elseif (typeOf($one.version) == "string") { "ok " + $one.version }
 else { "rejected" }
 DASEL
 
-# Prints "<deciding field> <version>", "rejected <that field>" or "none".
+# Prints "<deciding field> <pin>", "rejected <that field>" or "none".
 append PNPM_QUERY <<'DASEL'
 $field = "packageManager"; $name = "pnpm";
 DASEL
@@ -158,12 +162,11 @@ PNPM_QUERY+=$ENTRIES
 append PNPM_QUERY <<'DASEL'
 $pm = $root.has("packageManager") ? $root.packageManager : null;
 $named = typeOf($pm) == "string" ? $pm.startsWith("pnpm@") : false;
-$parts = $named ? $pm.trimPrefix("pnpm@").split("+") : [""];
 if (len($entries) > 1) { "rejected devEngines.packageManager" }
 elseif ($one.has("version")) {
   typeOf($one.version) == "string" ? "devEngines.packageManager " + $one.version : "rejected devEngines.packageManager"
 }
-elseif ($named) { "packageManager " + $parts[0] }
+elseif ($named) { "packageManager " + $pm.trimPrefix("pnpm@") }
 else { "none" }
 DASEL
 
@@ -229,6 +232,7 @@ node=
 node_source=
 node_rejected=
 pnpm=
+pnpm_sha512=
 pnpm_rejected=
 
 # node_from <path> <result> <accepted form> -- applies a result; fails on none.
@@ -293,16 +297,33 @@ else
     "exactly one devEngines.runtime entry named node, whose version is $NODE_FORM" || true
 fi
 
+DEVENGINES_PNPM_WARNING="package.json devEngines.packageManager: pnpm is not pinned in an accepted form; accepted: exactly one entry named pnpm, whose version is $PNPM_FORM"
+PACKAGE_MANAGER_PNPM_WARNING="package.json packageManager: pnpm is not pinned in an accepted form; accepted: pnpm@$PNPM_FORM"
+
 if [ "$pnpm_result" = unusable ]; then
   pnpm_rejected=true
-elif [[ $pnpm_result =~ ^\"(devEngines[.])?packageManager\ ($PNPM_ERE)\"$ ]]; then
+elif [[ $pnpm_result =~ ^\"(devEngines[.])?packageManager\ ($PNPM_ERE)([+].*)?\"$ ]]; then
   pnpm=${BASH_REMATCH[2]}
+  pnpm_field=${BASH_REMATCH[1]}
+  pnpm_suffix=${pnpm_result#\"*packageManager "$pnpm"}
+  pnpm_suffix=${pnpm_suffix%\"}
+  if [[ $pnpm_suffix =~ ^[+]sha512[.]([0-9A-Fa-f]+)$ ]]; then
+    pnpm_sha512=$(printf '%s' "${BASH_REMATCH[1]}" | tr 'A-F' 'a-f')
+  elif [[ $pnpm_suffix == *sha512.* ]]; then
+    pnpm=
+    pnpm_rejected=true
+    if [ -n "$pnpm_field" ]; then
+      warn "$DEVENGINES_PNPM_WARNING"
+    else
+      warn "$PACKAGE_MANAGER_PNPM_WARNING"
+    fi
+  fi
 elif [[ $pnpm_result =~ ^\"(rejected\ )?devEngines[.]packageManager[\ \"] ]]; then
   pnpm_rejected=true
-  warn "package.json devEngines.packageManager: pnpm is not pinned in an accepted form; accepted: exactly one entry named pnpm, whose version is $PNPM_FORM"
+  warn "$DEVENGINES_PNPM_WARNING"
 elif [[ $pnpm_result =~ ^\"packageManager\  ]]; then
   pnpm_rejected=true
-  warn "package.json packageManager: pnpm is not pinned in an accepted form; accepted: pnpm@$PNPM_FORM, then an optional +suffix"
+  warn "$PACKAGE_MANAGER_PNPM_WARNING"
 fi
 
 # emit <key> <value> -- prints key=value when the value is set.
@@ -316,4 +337,5 @@ emit node "$node"
 emit node_source "$node_source"
 emit node_rejected "$node_rejected"
 emit pnpm "$pnpm"
+emit pnpm_sha512 "$pnpm_sha512"
 emit pnpm_rejected "$pnpm_rejected"

@@ -88,9 +88,13 @@
 # CodeArtifact auth step were guarded per leg with
 # `if: matrix.pm != 'pip'`. There is no `matrix.pm` in a single job, so
 # those guards are now STEP-LEVEL conditions computed by the detect
-# step: `node` is true when any of npm/pnpm/yarn is present, `pip` when
-# pip is. This is load-bearing, not tidiness — see the CodeArtifact note
-# below.
+# step: `node` is true when any of npm/pnpm/yarn is present, `yarn` when
+# yarn is, `pip` when pip is. `node` arms `Install dasel` and
+# `Read the toolchain versions`, which runs
+# .github/scripts/toolchain-versions.sh over the PR head, and
+# `Set up Node` and `Set up pnpm` each run only when that script reports
+# the version the repo pins for them. This is load-bearing, not
+# tidiness — see the CodeArtifact note below.
 #
 # It is also the whole reason detection is its own STEP here while the
 # sibling dependency-pinned-gate keeps its `--present` call inline at the
@@ -132,6 +136,12 @@
 #     lockfile entry): npm `--ignore-scripts`, pnpm `--ignore-scripts`,
 #     yarn `--ignore-scripts` (v1) / `--mode=skip-build` (Berry). The
 #     integrity check never needs scripts to run, so none are allowed.
+#     `--ignore-scripts` does not stop pnpm loading a PR head's
+#     `.pnpmfile.cjs`, so its hooks still run in the install and can
+#     read the CodeArtifact token. The gate script starts without the AWS
+#     session the CodeArtifact step exports to every later step and
+#     without the OIDC request variables `id-token: write` sets, and the
+#     checkout persists no credential.
 #
 # Placeholders:
 #   __DEFAULT_BRANCH__   Default branch of the target repo. The gate
@@ -200,9 +210,8 @@ jobs:
 
       # Runs BEFORE the toolchain setup steps because they are gated on
       # its outputs. `--present` itself needs no toolchain beyond what
-      # the runner image already ships (it is `git ls-files` discovery
-      # plus stdlib python3 for pyproject parsing) — the same
-      # arrangement the `detect` job this step replaces relied on.
+      # the runner image already ships: it is `git ls-files` discovery
+      # plus stdlib python3 for pyproject parsing.
       - name: Detect present package managers
         id: detect
         run: |
@@ -210,16 +219,27 @@ jobs:
 
           # `--present` emits a JSON array of the PMs whose manifest is
           # in the tracked tree, e.g. ["npm","pip"], or `[]` when none
-          # are.
-          present="$(bash .github/scripts/dependency-install-gate.sh --present)"
+          # are. It starts without the AWS session and the OIDC request
+          # variables, as the install loop's starts do.
+          present="$(env \
+            -u AWS_ACCESS_KEY_ID \
+            -u AWS_SECRET_ACCESS_KEY \
+            -u AWS_SESSION_TOKEN \
+            -u AWS_REGION \
+            -u AWS_DEFAULT_REGION \
+            -u ACTIONS_ID_TOKEN_REQUEST_TOKEN \
+            -u ACTIONS_ID_TOKEN_REQUEST_URL \
+            bash .github/scripts/dependency-install-gate.sh --present)"
           csv="$(printf '%s' "${present}" | tr -d '[]" ')"
           echo "Present package managers: ${present}"
 
-          # `node` arms `Set up Node` AND the CodeArtifact auth step;
+          # `node` arms `Install dasel`, `Read the toolchain versions` AND
+          # the CodeArtifact auth step; `yarn` arms `Set up Corepack`;
           # `pip` arms `Set up Python`. Computed here rather than in the
           # steps' own `if:` expressions because only a shell can split
           # the array.
           node=false
+          yarn=false
           pip=false
           if [ -n "${csv}" ]; then
             IFS=',' read -r -a pms <<< "${csv}"
@@ -229,24 +249,90 @@ jobs:
               else
                 node=true
               fi
+              if [ "${pm}" = "yarn" ]; then
+                yarn=true
+              fi
             done
           fi
 
           {
             echo "pm_csv=${csv}"
             echo "node=${node}"
+            echo "yarn=${yarn}"
             echo "pip=${pip}"
           } >> "${GITHUB_OUTPUT}"
 
-      - name: Set up Node
+      # toolchain-versions.sh reads version files with dasel, which the
+      # runner image does not ship. Installed only where the toolchain read
+      # below runs, so a repo with no Node package manager downloads none.
+      - name: Install dasel
         if: ${{ steps.detect.outputs.node == 'true' }}
+        run: bash .github/scripts/install-dasel.sh
+
+      # The Node and pnpm versions the PR head pins: each key
+      # toolchain-versions.sh prints becomes a step output. Skipped where
+      # no Node package manager is present, so a version file never fails
+      # or changes the job of a repo that has none.
+      - name: Read the toolchain versions
+        id: toolchain
+        if: ${{ steps.detect.outputs.node == 'true' }}
+        run: bash .github/scripts/toolchain-versions.sh >> "$GITHUB_OUTPUT"
+
+      # A pin the script rejects is a failure, not a missing pin: the job
+      # fails here, before any toolchain is set up or any install runs.
+      - name: Fail on a rejected version pin
+        if: ${{ steps.toolchain.outputs.node_rejected == 'true' || steps.toolchain.outputs.pnpm_rejected == 'true' }}
+        run: |
+          echo "::error::toolchain-versions.sh rejected a version pin; its warning names the file"
+          exit 1
+
+      # Where the repo pins no Node, none is set up and the runner image's
+      # own Node runs.
+      - name: Set up Node
+        if: ${{ steps.toolchain.outputs.node != '' }}
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 22
+          node-version: ${{ steps.toolchain.outputs.node }}
           # setup-node otherwise restores an npm cache whenever package.json
           # names npm as its packageManager, which can fail the step when it
           # finds no lockfile.
           package-manager-cache: false
+
+      # The pnpm the root package.json pins; where it pins none, no pnpm is
+      # set up. The action is given no `version`: it reads the root
+      # package.json's pnpm pin itself, an object `devEngines.packageManager`
+      # first and `packageManager` second, and a `version` input would make
+      # it fail wherever those two fields name different versions. It
+      # reads two roots toolchain-versions.sh accepts differently: it skips
+      # an array `devEngines.packageManager`, installing the `packageManager`
+      # pin or failing where there is none, and fails on a package.json
+      # that opens with a UTF-8 byte order mark. The pnpm the action
+      # installs is not checked against the pin's hash. The install step
+      # passes the script's `pnpm` and `pnpm_sha512` outputs to the gate
+      # script as the root's pnpm and its hash. The gate script installs,
+      # with npm, the pnpm a manifest's nearest `packageManager` below the
+      # repo root, or failing that the root's pnpm, pins where that differs
+      # from this one or no pnpm can be run, and fails a manifest that
+      # nothing pins where no pnpm can be run. Runs BEFORE the CodeArtifact
+      # auth step, so the action's own bootstrap install resolves pnpm from
+      # the public registry rather than the repo's.
+      - name: Set up pnpm
+        if: ${{ steps.toolchain.outputs.pnpm != '' }}
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      # The gate script's yarn mode runs `corepack enable` before every
+      # yarn install, and Node 25 and later ship without Corepack. Where
+      # the Node on PATH has none, this installs it with that Node's npm,
+      # before the CodeArtifact auth step configures npm's registry.
+      - name: Set up Corepack
+        if: ${{ steps.detect.outputs.yarn == 'true' }}
+        run: |
+          set -euo pipefail
+          if ! command -v corepack > /dev/null; then
+            echo "Node $(node --version) ships no Corepack; installing it."
+            npm install --global corepack --ignore-scripts
+          fi
+          echo "Corepack $(corepack --version)"
 
       - name: Set up Python
         if: ${{ steps.detect.outputs.pip == 'true' }}
@@ -255,13 +341,12 @@ jobs:
           python-version: "3.11"
 
       # Skipped when no Node package manager is present, mirroring
-      # `Set up Node` above and preserving the per-leg
-      # `if: matrix.pm != 'pip'` guard the matrix shape carried: the
-      # action configures npm, pnpm, and, when `CODEARTIFACT_ROLE` names
-      # no scope, yarn Berry, none of which pip reads, and an unguarded
-      # run would perform a real `AssumeRoleWithWebIdentity` on a repo
-      # with no role for it. Must run BEFORE the install loop below,
-      # which is what consumes the credential it writes.
+      # `Read the toolchain versions` above: the action configures npm,
+      # pnpm, and, when `CODEARTIFACT_ROLE` names no scope, yarn Berry,
+      # none of which pip reads, and an unguarded run would perform a real
+      # `AssumeRoleWithWebIdentity` on a repo with no role for it. Must run
+      # BEFORE the install loop below, which is what consumes the
+      # credential it writes.
       - name: Authenticate against CodeArtifact
         if: ${{ steps.detect.outputs.node == 'true' }}
         uses: ./.github/actions/codeartifact-auth
@@ -274,6 +359,14 @@ jobs:
           # the script body, so the detect step's output is data to the
           # shell and never shell syntax.
           PM_CSV: ${{ steps.detect.outputs.pm_csv }}
+          # The root's pnpm, as toolchain-versions.sh reports it; empty
+          # where the root pins none. The gate script takes the root's pin
+          # from here and never from a package.json.
+          ROOT_PNPM_VERSION: ${{ steps.toolchain.outputs.pnpm }}
+          # The hex of that pin's `+sha512.` hash; empty where it carries
+          # none. The gate script checks the tarball of a root pnpm it
+          # installs with npm against it.
+          ROOT_PNPM_SHA512: ${{ steps.toolchain.outputs.pnpm_sha512 }}
         run: |
           set -euo pipefail
 
@@ -309,10 +402,24 @@ jobs:
 
           # Run-all-then-fail: never short-circuit, so one PR iteration
           # surfaces every drifted package manager.
+          # The gate script runs package managers on the PR head's
+          # manifests, so it starts without the AWS session the
+          # CodeArtifact step exports and the OIDC request variables this
+          # job's `id-token: write` sets, keeping the package-manager
+          # configuration the CodeArtifact step wrote, so no pnpmfile hook
+          # can read the session or mint an OIDC token.
           rc=0
           for pm in "${pms[@]}"; do
             echo "=== install-gate: ${pm} ==="
-            if bash .github/scripts/dependency-install-gate.sh "${pm}"; then
+            if env \
+              -u AWS_ACCESS_KEY_ID \
+              -u AWS_SECRET_ACCESS_KEY \
+              -u AWS_SESSION_TOKEN \
+              -u AWS_REGION \
+              -u AWS_DEFAULT_REGION \
+              -u ACTIONS_ID_TOKEN_REQUEST_TOKEN \
+              -u ACTIONS_ID_TOKEN_REQUEST_URL \
+              bash .github/scripts/dependency-install-gate.sh "${pm}"; then
               echo "| \`${pm}\` | PASS |" >> "${GITHUB_STEP_SUMMARY}"
             else
               rc=1
