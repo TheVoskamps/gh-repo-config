@@ -1287,8 +1287,9 @@ test("dryRun is passed through to evaluateAndMerge so the merge pass never issue
 // `override` answers a request in place of that state, `sticky` keeps the
 // analysis listed after its deletion, and `pr` has the converge open a PR
 // on `prBranch` that the merge pass settles as `prOutcome`, by default a
-// merge, which outside a dry run lands the workflow. `stampError`, when
-// given, is what the stamp write rejects with.
+// merge, which outside a dry run lands the workflow. `clearFails` rejects
+// the clearing of the repo's old stamp. `stampError`, when given, is what
+// the stamp write rejects with.
 // The state outlives a sweep, stamps included, so `sweep` can run again.
 function cleanupOrg(repos, { stampError } = {}) {
   const events = [];
