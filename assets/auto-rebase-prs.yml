@@ -320,11 +320,11 @@ on:
 #     directory on PATH, each entry in one, each link an entry's
 #     resolution passes through and what it resolves to, and every
 #     directory above any of them, that that user can write, but a sticky
-#     one, each with everything under it. It then checks as that user that
-#     it cannot run sudo and cannot write RUNNER_TEMP, the runner's
-#     file-command files, the checkout's .git, /usr/bin, /bin, the copied
-#     toolchain, or any of those PATH paths, sticky ones included, and
-#     skips the pass where it can. After each PR's regen, the script, and
+#     one, each with everything under it but a sticky directory or a link.
+#     It then checks as that user that it cannot run sudo and cannot write
+#     RUNNER_TEMP, the runner's file-command files, the checkout's .git,
+#     /usr/bin, /bin, the copied toolchain, or any of those PATH paths,
+#     sticky ones included, and skips the pass where it can. After each PR's regen, the script, and
 #     then the step whatever the script's exit, kill every process that
 #     user owns before the next git command runs, and where one may
 #     survive the step deletes the checkout's .git and fails, so not even
@@ -1066,8 +1066,9 @@ jobs:
           # script makes the tree npm and pnpm run in and installs a pinned
           # pnpm. npm and pnpm are copied with the package trees they run
           # from, and the copy is refused where a symlink in it leads out of
-          # REGEN_ROOT or a copy reports another version than its original
-          # does. REGEN_ROOT is removed when the step ends.
+          # REGEN_ROOT, its symlinks cannot be listed, or a copy reports
+          # another version than its original does. REGEN_ROOT is removed
+          # when the step ends.
           REGEN_ROOT=""
           remove_regen_root() {
             if [ -n "$REGEN_ROOT" ] && ! sudo -n rm -rf -- "$REGEN_ROOT"; then
@@ -1123,18 +1124,32 @@ jobs:
             echo "::error::Could not remove the pnpm store's project links from $REGEN_TOOLCHAIN; skipping the lockfile-regen pass."
             exit 0
           fi
-          while IFS= read -r -d '' link; do
-            if ! target="$(readlink -f -- "$link")"; then
-              target=""
-            fi
-            case "$target" in
-              "$regen_root_real"/*) ;;
-              *)
-                echo "::error::$link, in the regen's toolchain, leads out of $REGEN_ROOT; skipping the lockfile-regen pass."
-                exit 0
-                ;;
-            esac
-          done < <(find "$REGEN_TOOLCHAIN" -type l -print0)
+          # The links are listed as root, so a directory of the copy this
+          # step's user cannot read hides none of them. A link this step's
+          # user cannot resolve counts as leading out, and the loop exits 3
+          # on the first link out, so any other failure is the listing's.
+          link_scan=0
+          sudo -n find "$REGEN_TOOLCHAIN" -type l -print0 |
+            while IFS= read -r -d '' link; do
+              if ! target="$(readlink -f -- "$link")"; then
+                target=""
+              fi
+              case "$target" in
+                "$regen_root_real"/*) ;;
+                *)
+                  echo "::error::$link, in the regen's toolchain, leads out of $REGEN_ROOT; skipping the lockfile-regen pass."
+                  exit 3
+                  ;;
+              esac
+            done || link_scan=$?
+          case "$link_scan" in
+            0) ;;
+            3) exit 0 ;;
+            *)
+              echo "::error::Could not list the links in $REGEN_TOOLCHAIN; skipping the lockfile-regen pass."
+              exit 0
+              ;;
+          esac
           # sudo keeps this user's HOME, whose config REGEN_USER cannot
           # read, so each copy runs with no environment but its PATH and a
           # HOME that does not exist.
@@ -1163,12 +1178,13 @@ jobs:
           # to, and for each entry in it every link its resolution passes
           # through and the path it resolves to, each with every directory
           # above it. Group and other write are removed, with everything
-          # under it, from /opt, the tool cache, and each path in LOCKED
-          # REGEN_USER can write that has no directory above it REGEN_USER
-          # can write; a tool cache under /opt is covered by /opt's. A
-          # sticky directory, such as /tmp, is shared scratch other steps
-          # write, so it keeps its write bits and the check below skips the
-          # pass.
+          # under it but the links, which are not followed, from /opt, the
+          # tool cache, and each path in LOCKED REGEN_USER can write that
+          # has no directory above it REGEN_USER can write; a tool cache
+          # under /opt is covered by /opt's. A sticky directory, such as
+          # /tmp, is shared scratch other steps write, so it keeps its own
+          # write bits wherever it is, and where it is in LOCKED the check
+          # below skips the pass.
           toolchain_trees=()
           for tree in /opt "${RUNNER_TOOL_CACHE:-}"; do
             case "$tree" in
@@ -1193,27 +1209,53 @@ jobs:
             done
             LOCKED+=(/)
           }
-          # Adds to LOCKED, with lock_path, each link a lookup of $1 passes
-          # through and the path it resolves to or, where that does not
-          # exist, the nearest directory above it that does, since a user
-          # that can write that directory can create what the link names.
+          # Adds to LOCKED, with lock_path, each link a lookup of $1, an
+          # absolute path, passes through, a directory link anywhere in it
+          # or in a link's target included, and the path it resolves to or,
+          # where that does not exist, the nearest directory above it that
+          # does, since a user that can write that directory can create what
+          # the link names. The lookup is resolved one component at a time,
+          # each link's target taking its place, and fails on more than 40
+          # links.
           lock_resolved() {
-            local p="$1" link real hops=0
-            while [ -L "$p" ] && [ "$hops" -lt 40 ]; do
-              lock_path "$p" || return 1
-              link="$(readlink -- "$p")" || return 1
-              case "$link" in
-                /*) p="$link" ;;
-                *) p="${p%/*}/$link" ;;
+            local todo="$1" cur="" comp next link hops=0
+            while [ -n "$todo" ]; do
+              case "$todo" in
+                */*)
+                  comp="${todo%%/*}"
+                  todo="${todo#*/}"
+                  ;;
+                *)
+                  comp="$todo"
+                  todo=""
+                  ;;
               esac
-              hops=$((hops + 1))
+              case "$comp" in
+                "" | .) continue ;;
+                ..)
+                  cur="${cur%/*}"
+                  continue
+                  ;;
+              esac
+              next="$cur/$comp"
+              if [ -L "$next" ]; then
+                hops=$((hops + 1))
+                if [ "$hops" -gt 40 ]; then
+                  return 1
+                fi
+                lock_path "$next" || return 1
+                link="$(readlink -- "$next")" || return 1
+                case "$link" in
+                  /*) cur="" ;;
+                esac
+                todo="$link${todo:+/$todo}"
+              elif [ -e "$next" ]; then
+                cur="$next"
+              else
+                break
+              fi
             done
-            while [ ! -e "$p" ]; do
-              p="${p%/*}"
-              p="${p:-/}"
-            done
-            real="$(readlink -f -- "$p")" || return 1
-            lock_path "$real"
+            lock_path "${cur:-/}"
           }
           # Prints each path in LOCKED REGEN_USER can write, one per line,
           # leaving out sticky directories when $1 is `nonsticky`.
@@ -1299,7 +1341,9 @@ jobs:
             done
             toolchain_trees+=("$path")
           done
-          if [ "${#toolchain_trees[@]}" -gt 0 ] && ! sudo -n chmod -R go-w -- "${toolchain_trees[@]}"; then
+          if [ "${#toolchain_trees[@]}" -gt 0 ] &&
+            ! sudo -n find -H "${toolchain_trees[@]}" ! -type l ! \( -type d -perm -1000 \) \
+              -exec chmod go-w {} +; then
             echo "::error::Could not remove group and other write from ${toolchain_trees[*]}; skipping the lockfile-regen pass."
             exit 0
           fi
@@ -1320,12 +1364,19 @@ jobs:
               writable+=("$path")
             fi
           done <<< "$lock_writable"
-          # find fails where REGEN_USER cannot enter the directory it starts
-          # in, as it cannot this checkout's, so it starts in /.
-          if ! found="$(cd / && sudo -n -u "$REGEN_USER" -- find "$REGEN_TOOLCHAIN" -writable -print -quit)" ||
-            [ -n "$found" ]; then
-            writable+=("${found:-$REGEN_TOOLCHAIN}")
+          # Every path in REGEN_TOOLCHAIN is listed as root and tested as
+          # REGEN_USER, from /, since that user cannot enter this checkout.
+          if ! found="$(sudo -n find "$REGEN_TOOLCHAIN" -print0 |
+            (cd / && sudo -n -u "$REGEN_USER" -- xargs -0 bash -c \
+              'for p do if [ -w "$p" ]; then printf "%s\n" "$p"; fi; done' bash))"; then
+            echo "::error::Could not check what $REGEN_USER can write in $REGEN_TOOLCHAIN; skipping the lockfile-regen pass."
+            exit 0
           fi
+          while IFS= read -r path; do
+            if [ -n "$path" ]; then
+              writable+=("$path")
+            fi
+          done <<< "$found"
           for target in "${guarded[@]}"; do
             while [ -n "$target" ]; do
               if sudo -n -u "$REGEN_USER" -- test -w "$target"; then

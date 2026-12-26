@@ -2,7 +2,16 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import {
@@ -1580,12 +1589,13 @@ test("the lockfile-regen pass authenticates against CodeArtifact and starts the 
 });
 
 // A `sudo` for running the regen step: it creates the regen user, denies
-// it cron and at, and removes group and other write from the trees it is
-// asked to, recursively; it makes the directory the toolchain is copied
-// into as ./regen-root, and runs the step's chmod 755, mkdir, chown, cp,
-// ln, find and rm as the current user; it runs the command the step gives
-// `env` as the regen user, the toolchain's copies, as the current user;
-// it finds that the user can write nothing it checks, the paths on PATH
+// it cron and at, and answers that the write strip over the trees it is
+// given succeeded, without running it; it makes the directory the
+// toolchain is copied into as ./regen-root, and runs the step's chmod 755,
+// mkdir, chown, cp, ln, every other find, and rm as the current user; it
+// runs the command the step gives `env` as the regen user, the
+// toolchain's copies, as the current user; it finds that the user can
+// write nothing it checks, the paths on PATH and in the toolchain
 // included, and cannot run sudo, and counts no process of the user's
 // left.
 const fakeRegenSudo =
@@ -1593,16 +1603,23 @@ const fakeRegenSudo =
   'case " $* " in\n' +
   '  *" useradd "*) exit 0 ;;\n' +
   '  *" tee "*) cat > /dev/null; exit 0 ;;\n' +
-  '  *" chmod -R go-w "*) exit 0 ;;\n' +
+  '  *" -exec chmod go-w {} + "*) exit 0 ;;\n' +
   '  *" pgrep -c "*) echo 0; exit 1 ;;\n' +
   '  " -n mktemp -d /lockfile-regen.XXXXXX ") mkdir regen-root && echo "$PWD/regen-root"; exit $? ;;\n' +
   '  " -n -u lockfile-regen -- env "*) shift 4; exec "$@" ;;\n' +
-  '  " -n -u lockfile-regen -- find "*) exit 0 ;;\n' +
   '  " -n -u lockfile-regen -- xargs "*) cat > /dev/null; exit 0 ;;\n' +
   '  " -n chmod 755 "* | " -n mkdir "* | " -n chown "* | " -n cp "* | " -n ln "* | " -n rm -rf -- "* | " -n find "*)\n' +
   '    shift; exec "$@" ;;\n' +
   "esac\n" +
   "exit 1\n";
+
+// Matches a line logging the regen step's write strip over `trees`, a
+// regex source naming the trees the strip is given.
+const stripCall = (trees) =>
+  new RegExp(
+    `^sudo -n find -H ${trees} ! -type l ! \\( -type d -perm -1000 \\) -exec chmod go-w \\{\\} \\+$`,
+    "m",
+  );
 
 // Prepended to a regen step run with `bin:` first on PATH: makes that entry
 // absolute, as a runner's PATH is, so the fakes in it still answer once the
@@ -2078,10 +2095,10 @@ test("the lockfile-regen pass runs the regen as a user it creates and checks, an
     before,
     /^sudo -n -u lockfile-regen -- env -i PATH=\S+\/regen-root\/toolchain HOME=\/nonexistent npm --version$/m,
   );
-  assert.match(
-    before,
-    /^sudo -n -u lockfile-regen -- find \S+\/regen-root\/toolchain -writable -print -quit$/m,
-  );
+  // The toolchain's links, and every path in it for the write check, are
+  // listed as root.
+  assert.match(before, /^sudo -n find \S+\/regen-root\/toolchain -type l -print0$/m);
+  assert.match(before, /^sudo -n find \S+\/regen-root\/toolchain -print0$/m);
   assert.match(contained.stdout, /^regen root: gone$/m);
   assert.match(
     before,
@@ -2090,7 +2107,7 @@ test("the lockfile-regen pass runs the regen as a user it creates and checks, an
   assert.match(before, /^sudo -n tee -a \/etc\/cron\.deny \/etc\/at\.deny$/m);
   // Group and other write come off /opt, where the machine has one, and
   // the tool cache before the write check.
-  const chmod = before.search(/^sudo -n chmod -R go-w -- (\/opt )?toolcache$/m);
+  const chmod = before.search(stripCall("(\\/opt )?toolcache"));
   assert.notEqual(chmod, -1, before);
   assert.ok(
     chmod < before.search(/^sudo -n -u lockfile-regen -- test -w (\S+\/)?runner-temp$/m),
@@ -2120,8 +2137,9 @@ test("the lockfile-regen pass runs the regen as a user it creates and checks, an
   assert.doesNotMatch(contained.stdout, /::error::/);
   assert.match(contained.stdout, /^checkout \.git: present$/m);
 
-  // A copy the regen user cannot run as its original runs, or a toolchain
-  // file the regen user can write, skips the pass.
+  // A copy the regen user cannot run as its original runs, a toolchain
+  // file the regen user can write, or a toolchain listing that fails, skips
+  // the pass.
   const copyDiffers = runRegen(
     'echo "regen ran"\nexit 3\n',
     fakeRegenSudo.replace(
@@ -2139,8 +2157,9 @@ test("the lockfile-regen pass runs the regen as a user it creates and checks, an
   const toolchainWritable = runRegen(
     'echo "regen ran"\nexit 3\n',
     fakeRegenSudo.replace(
-      '  " -n -u lockfile-regen -- find "*) exit 0 ;;\n',
-      '  " -n -u lockfile-regen -- find "*) echo "$6/npm"; exit 0 ;;\n',
+      '  " -n -u lockfile-regen -- xargs "*) cat > /dev/null; exit 0 ;;\n',
+      () =>
+        `  " -n -u lockfile-regen -- xargs "*) tr '\\0' '\\n' | grep -E '/regen-root/toolchain/npm$'; exit 0 ;;\n`,
     ),
   );
   assert.equal(toolchainWritable.status, 0, toolchainWritable.stdout + toolchainWritable.stderr);
@@ -2148,6 +2167,19 @@ test("the lockfile-regen pass runs the regen as a user it creates and checks, an
   assert.match(
     toolchainWritable.stdout,
     /^::error::lockfile-regen can write \S+\/regen-root\/toolchain\/npm; skipping the lockfile-regen pass\.$/m,
+  );
+  const toolchainUnlisted = runRegen(
+    'echo "regen ran"\nexit 3\n',
+    fakeRegenSudo.replace(
+      'case " $* " in\n',
+      'case " $* " in\n  " -n find "*"/regen-root/toolchain -print0 ") exit 1 ;;\n',
+    ),
+  );
+  assert.equal(toolchainUnlisted.status, 0, toolchainUnlisted.stdout + toolchainUnlisted.stderr);
+  assert.equal(regenRan(toolchainUnlisted.stdout), 0, toolchainUnlisted.stdout);
+  assert.match(
+    toolchainUnlisted.stdout,
+    /^::error::Could not check what lockfile-regen can write in \S+\/regen-root\/toolchain; skipping the lockfile-regen pass\.$/m,
   );
 
   // The pnpm `Set up pnpm` installed is copied with its install, without
@@ -2186,11 +2218,30 @@ test("the lockfile-regen pass runs the regen as a user it creates and checks, an
     linkOut.stdout,
     /^::error::\S+\/regen-root\/toolchain\/lib\/pnpm\/node_modules\/@pnpm\/exe\/out, in the regen's toolchain, leads out of \S+\/regen-root; skipping the lockfile-regen pass\.$/m,
   );
+  // A listing of the copy's links that fails skips the pass, though it
+  // listed none leading out.
+  const linksUnlisted = runRegen(
+    'echo "regen ran"\nexit 3\n',
+    fakeRegenSudo.replace(
+      'case " $* " in\n',
+      'case " $* " in\n  *" -type l -print0 ") exit 1 ;;\n',
+    ),
+    pnpmSetup(""),
+  );
+  assert.equal(linksUnlisted.status, 0, linksUnlisted.stdout + linksUnlisted.stderr);
+  assert.equal(regenRan(linksUnlisted.stdout), 0, linksUnlisted.stdout);
+  assert.match(
+    linksUnlisted.stdout,
+    /^::error::Could not list the links in \S+\/regen-root\/toolchain; skipping the lockfile-regen pass\.$/m,
+  );
 
   // A tool-cache tree whose write cannot be removed skips the pass.
   const chmodFails = runRegen(
     'echo "regen ran"\nexit 3\n',
-    fakeRegenSudo.replace('  *" chmod -R go-w "*) exit 0 ;;\n', ""),
+    fakeRegenSudo.replace(
+      '  *" -exec chmod go-w {} + "*) exit 0 ;;\n',
+      '  *" -exec chmod go-w {} + "*) exit 1 ;;\n',
+    ),
   );
   assert.equal(chmodFails.status, 0, chmodFails.stdout + chmodFails.stderr);
   assert.equal(regenRan(chmodFails.stdout), 0, chmodFails.stdout);
@@ -2202,7 +2253,7 @@ test("the lockfile-regen pass runs the regen as a user it creates and checks, an
   // The paths on PATH the user can write are asked of it in one call, as
   // that user, with stdin naming each path, NUL-terminated; this fake
   // answers that the paths matching `writable`, an ERE, are writable until
-  // a recursive chmod has run, and prints each chmod.
+  // the write strip has run, and prints each chmod.
   // Each replacement is a function's return, so its `$'` is not read as a
   // replacement pattern.
   const answersWritable = (writable) =>
@@ -2210,7 +2261,7 @@ test("the lockfile-regen pass runs the regen as a user it creates and checks, an
       'case " $* " in\n',
       () =>
         'case " $* " in\n' +
-        '  *" chmod -R go-w "*) echo "sudo $*"; touch "${SUDO_LOG%/*}/stripped"; exit 0 ;;\n' +
+        '  *" -exec chmod go-w {} + "*) echo "sudo $*"; touch "${SUDO_LOG%/*}/stripped"; exit 0 ;;\n' +
         '  *" chmod go-w "*) echo "sudo $*"; exit 0 ;;\n' +
         '  " -n -u lockfile-regen -- xargs "*)\n' +
         `    if [ ! -e "\${SUDO_LOG%/*}/stripped" ]; then tr '\\0' '\\n' | grep -E '${writable}'; fi\n` +
@@ -2252,9 +2303,9 @@ test("the lockfile-regen pass runs the regen as a user it creates and checks, an
   assert.equal(pathTreeWritable.status, 0, pathTreeWritable.stdout + pathTreeWritable.stderr);
   assert.equal(regenRan(pathTreeWritable.stdout), 2, pathTreeWritable.stdout);
   assert.doesNotMatch(pathTreeWritable.stdout, /::error::/);
-  const chmods = pathTreeWritable.stdout.match(/^sudo -n chmod (-R )?go-w .*$/gm) ?? [];
+  const chmods = pathTreeWritable.stdout.match(/^sudo -n .*chmod go-w .*$/gm) ?? [];
   assert.equal(chmods.length, 1, pathTreeWritable.stdout);
-  const pathChmod = /^sudo -n chmod -R go-w -- (?:\/opt )?toolcache (\S+)$/.exec(chmods[0]);
+  const pathChmod = stripCall("(?:\\/opt )?toolcache (\\S+)").exec(chmods[0]);
   assert.ok(pathChmod, chmods[0]);
   assert.match(pathChmod[1], /^\/\S+\/gh-repo-config-test-[^/\s]+$/);
   assert.ok(
@@ -2281,16 +2332,16 @@ test("the lockfile-regen pass runs the regen as a user it creates and checks, an
   assert.equal(linkStripped.status, 0, linkStripped.stdout + linkStripped.stderr);
   assert.equal(regenRan(linkStripped.stdout), 2, linkStripped.stdout);
   assert.doesNotMatch(linkStripped.stdout, /::error::/);
-  const linkChmods = linkStripped.stdout.match(/^sudo -n chmod (-R )?go-w .*$/gm) ?? [];
+  const linkChmods = linkStripped.stdout.match(/^sudo -n .*chmod go-w .*$/gm) ?? [];
   assert.equal(linkChmods.length, 1, linkStripped.stdout);
   assert.match(
     linkChmods[0],
-    /^sudo -n chmod -R go-w -- (?:\/opt )?toolcache \/\S+\/gh-repo-config-test-[^/\s]+\/linked\/tree$/,
+    stripCall("(?:\\/opt )?toolcache \\/\\S+\\/gh-repo-config-test-[^/\\s]+\\/linked\\/tree"),
   );
   const linkLeftWritable = runRegen(
     'echo "regen ran"\nexit 3\n',
     answersWritable(linkWritable).replace(
-      '  *" chmod -R go-w "*) echo "sudo $*"; touch "${SUDO_LOG%/*}/stripped"; exit 0 ;;\n',
+      '  *" -exec chmod go-w {} + "*) echo "sudo $*"; touch "${SUDO_LOG%/*}/stripped"; exit 0 ;;\n',
       "",
     ),
     linkedTree,
@@ -2307,6 +2358,27 @@ test("the lockfile-regen pass runs the regen as a user it creates and checks, an
       .split(" ")
       .some((p) => /\/gh-repo-config-test-[^/]+\/linked\/tree\/bin\/tool-1$/.test(p)),
     linkError[1],
+  );
+
+  // A directory link in the middle of an entry's link target is locked,
+  // with the directory above it, as is what that link resolves to: where
+  // the user can write either, it loses group and other write.
+  const midLink =
+    'mkdir -p a b/real\nprintf "#!/bin/sh\\n" > b/real/tool\n' +
+    "ln -s ../b/real a/linkdir\nln -s ../a/linkdir/tool bin/tool\n";
+  const midLinkStripped = runRegen(
+    'echo "regen ran"\nexit 3\n',
+    answersWritable("/gh-repo-config-test-[^/]+/a(/linkdir)?$"),
+    midLink,
+  );
+  assert.equal(midLinkStripped.status, 0, midLinkStripped.stdout + midLinkStripped.stderr);
+  assert.equal(regenRan(midLinkStripped.stdout), 2, midLinkStripped.stdout);
+  assert.doesNotMatch(midLinkStripped.stdout, /::error::/);
+  assert.match(
+    midLinkStripped.stdout,
+    stripCall(
+      "(?:\\/opt )?toolcache \\/\\S+\\/gh-repo-config-test-[^/\\s]+\\/a \\/\\S+\\/gh-repo-config-test-[^/\\s]+\\/b\\/real",
+    ),
   );
   const sudoAllowed = runRegen(
     'echo "regen ran"\nexit 3\n',
@@ -2360,6 +2432,55 @@ test("the lockfile-regen pass runs the regen as a user it creates and checks, an
     killedContained.stdout,
     /: the lockfile-regen script failed with exit 137; leaving for a human$/m,
   );
+});
+
+test("the lockfile-regen pass's write strip keeps every sticky directory's own write bits and follows no link", () => {
+  const files = buildDesiredFiles(CTX);
+  const rebase = files.find((f) => f.path === ".github/workflows/auto-rebase-prs.yml").content;
+  const step = stepScript(rebase, "Regenerate desynced lockfiles on gate-red PRs");
+  const strip =
+    /sudo -n (find -H "\$\{toolchain_trees\[@\]\}"[^\n]*\\\n[^\n]*?-exec chmod go-w \{\} \+)/.exec(
+      step,
+    );
+  assert.ok(strip, "the step strips write with find -H over toolchain_trees");
+
+  // Run as the owner of a scratch tree, the strip removes group and other
+  // write from the tree and everything in it, a directory inside a nested
+  // sticky directory included, but from no sticky directory, and leaves
+  // what a link in the tree leads to as it was.
+  const dir = mkdtempSync(join(tmpdir(), "gh-repo-config-test-"));
+  try {
+    const tree = join(dir, "tree");
+    const at = (...parts) => join(tree, ...parts);
+    mkdirSync(at("shared", "plain"), { recursive: true });
+    mkdirSync(at("open"));
+    writeFileSync(at("open", "file"), "");
+    writeFileSync(join(dir, "outside"), "");
+    symlinkSync(join(dir, "outside"), at("out"));
+    for (const [path, mode] of [
+      [tree, 0o777],
+      [at("open"), 0o777],
+      [at("open", "file"), 0o666],
+      [at("shared"), 0o1777],
+      [at("shared", "plain"), 0o777],
+      [join(dir, "outside"), 0o666],
+    ]) {
+      chmodSync(path, mode);
+    }
+    const run = spawnSync("bash", ["-c", `toolchain_trees=("$1")\n${strip[1]}`, "bash", tree], {
+      encoding: "utf8",
+    });
+    assert.equal(run.status, 0, run.stdout + run.stderr);
+    const mode = (path) => statSync(path).mode & 0o7777;
+    assert.equal(mode(tree), 0o755);
+    assert.equal(mode(at("open")), 0o755);
+    assert.equal(mode(at("open", "file")), 0o644);
+    assert.equal(mode(at("shared")), 0o1777);
+    assert.equal(mode(at("shared", "plain")), 0o755);
+    assert.equal(mode(join(dir, "outside")), 0o666);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 // Creates a user, copies node, npm and pnpm into a directory it makes under
