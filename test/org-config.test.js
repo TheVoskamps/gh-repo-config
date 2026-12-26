@@ -366,10 +366,11 @@ test("a malformed dependabot-cooldown-exclude is a hard error naming the key", (
 test("additional-dependabot-groups resolves to its map and leaves named-dependabot-groups alone", () => {
   // Parsed from text: an object literal's __proto__ is no own key.
   const config = parseOrgConfig(
-    configText().replace(
-      "{",
-      '{"additional-dependabot-groups": {"example-org": ["@example-org/*"], "__proto__": ["p"]},',
-    ),
+    configText({
+      "additional-dependabot-groups": JSON.parse(
+        '{"example-org": ["@example-org/*"], "__proto__": ["p"]}',
+      ),
+    }),
   );
   assert.deepEqual(Object.entries(config.additionalDependabotGroups), [
     ["example-org", ["@example-org/*"]],
