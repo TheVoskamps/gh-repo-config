@@ -76,7 +76,10 @@ export const PR_AUTOMATION_REQUIRED_PERMISSIONS: Readonly<Record<string, "read" 
   actions: "read",
   /** Reading a PR's check runs before merging it. */
   checks: "read",
-  /** Pushing a rebased PR head, merging, and creating a version's tag. */
+  /**
+   * Pushing a rebased PR head, deleting the branch of a PR a rebase leaves
+   * empty, merging, and creating a version's tag.
+   */
   contents: "write",
   /**
    * Solely so that merging a PR carrying a closing keyword closes the
@@ -89,7 +92,10 @@ export const PR_AUTOMATION_REQUIRED_PERMISSIONS: Readonly<Record<string, "read" 
    * custom property value included.
    */
   metadata: "read",
-  /** Enabling auto-merge on a PR, and merging it. */
+  /**
+   * Enabling auto-merge on a PR, merging it, and commenting on and closing
+   * one a rebase leaves empty.
+   */
   pull_requests: "write",
 };
 

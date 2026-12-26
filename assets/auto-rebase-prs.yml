@@ -196,7 +196,13 @@ on:
 #   5. Attempt a rebase onto origin/__DEFAULT_BRANCH__. If clean,
 #      force-push with --force-with-lease so concurrent author pushes
 #      are not clobbered.
-#   6. If the rebase produces conflicts, abort and leave the PR alone.
+#   6. If the rebase leaves the head equal to origin/__DEFAULT_BRANCH__,
+#      every change in the PR is already there. Instead of force-pushing,
+#      delete the PR's branch, comment on the PR saying so, and close the
+#      PR if GitHub has not already. The deletion holds the same lease: if
+#      the branch moved during the run, log the commit read and the commit
+#      it now holds, and leave the branch and the PR to the next run.
+#   7. If the rebase produces conflicts, abort and leave the PR alone.
 #      No comment, no failure; the PR author handles it.
 #
 # Lockfile-regen pass, a SEPARATE pass after the rebase sweep:
@@ -837,10 +843,34 @@ jobs:
             git checkout -B "auto-rebase-$PR_NUMBER" --no-track "origin/$HEAD_REF"
 
             if git rebase "origin/$BASE_BRANCH"; then
-              # --force-with-lease=<ref>:<expected> rejects the push if a
-              # concurrent author push has moved origin/$HEAD_REF since we
-              # read it, instead of clobbering their work.
-              if remote_git push --force-with-lease="$HEAD_REF:$EXPECTED_SHA" origin "HEAD:refs/heads/$HEAD_REF"; then
+              # --force-with-lease=<ref>:<expected> rejects either push
+              # below, the deletion or the rebased head, if a concurrent
+              # author push has moved origin/$HEAD_REF since we read it,
+              # instead of clobbering their work.
+              if [ "$(git rev-parse HEAD)" = "$(git rev-parse "origin/$BASE_BRANCH")" ]; then
+                # The rebase left no commit of the PR's. Force-pushing the
+                # base's tip would make GitHub close the PR without a word
+                # and leave its branch behind as a copy of the base.
+                if remote_git push --force-with-lease="$HEAD_REF:$EXPECTED_SHA" origin ":refs/heads/$HEAD_REF"; then
+                  echo "PR #$PR_NUMBER: its changes are already on $BASE_BRANCH; deleted $HEAD_REF"
+                  if ! gh pr comment "$PR_NUMBER" --repo "$REPO" \
+                    --body "The changes in this pull request are already on \`$BASE_BRANCH\`, so this run deleted its branch and closed it."; then
+                    echo "::warning::PR #$PR_NUMBER: could not comment that its branch was deleted"
+                  fi
+                  # GitHub closes a PR whose head branch is deleted, but not
+                  # necessarily by now; `gh pr close` succeeds without
+                  # acting on a PR that is already closed.
+                  if ! gh pr close "$PR_NUMBER" --repo "$REPO"; then
+                    echo "::warning::PR #$PR_NUMBER: could not close it after deleting its branch"
+                  fi
+                elif ! CURRENT_SHA=$(remote_git ls-remote origin "refs/heads/$HEAD_REF" | cut -f1); then
+                  echo "PR #$PR_NUMBER: could not delete $HEAD_REF, read at $EXPECTED_SHA, nor read the commit it now holds; skipping"
+                elif [ "$CURRENT_SHA" = "$EXPECTED_SHA" ]; then
+                  echo "PR #$PR_NUMBER: deletion of $HEAD_REF rejected, though it still holds $EXPECTED_SHA; skipping"
+                else
+                  echo "PR #$PR_NUMBER: $HEAD_REF moved during this run, from $EXPECTED_SHA to ${CURRENT_SHA:-no commit (deleted)}; not deleting it"
+                fi
+              elif remote_git push --force-with-lease="$HEAD_REF:$EXPECTED_SHA" origin "HEAD:refs/heads/$HEAD_REF"; then
                 echo "PR #$PR_NUMBER: rebased and force-pushed"
               else
                 echo "PR #$PR_NUMBER: push rejected (lease lost or auth); skipping"
