@@ -401,7 +401,8 @@ export interface SweepReport {
    * (not yet, retried next tick), the merge call itself was rejected
    * with a 405/409 between the read and the merge attempt (head moved /
    * no-longer-mergeable — also retried next tick), a dry run found that the
-   * call would be rejected because the PR conflicts, the PR was listed at a
+   * call would be rejected because the PR conflicts with its base branch or
+   * changes a file an earlier merge changes too, the PR was listed at a
    * head other than the commit this tick's converge left on its branch
    * (also retried next tick), the PR is on the converge branch of a repo
    * whose file convergence failed or never started (also retried next
@@ -877,8 +878,9 @@ export interface SweepOptions {
    * reaching the default branch. Under `dryRun`, a PR it reports outdated
    * counts the same way, settled as the commit the real run would move it
    * to, and so does the PR it reports a real run would open, which goes into
-   * {@link SweepReport.wouldOpen}. When it throws, or is not called because the repo is not due, the
-   * merge pass leaves the PR on {@link CONVERGE_BRANCH} open. A stub that
+   * {@link SweepReport.wouldOpen}. When it throws, or is not called because
+   * the repo is not due, the merge pass leaves the PR on
+   * {@link CONVERGE_BRANCH} open. A stub that
    * returns nothing (the common case in tests that don't care about file
    * convergence) simply contributes no `convergeResults` entry, and any
    * merge counts. `repoConfig` is the repo's own settings, as
@@ -977,8 +979,10 @@ export interface SweepOptions {
    * (opened this tick, checks pending), or the merge pass merged another
    * converger-authored PR on the repo, the ruleset is **deferred** and
    * the repo is not stamped (see {@link SweepReport.rulesetDeferred}); the
-   * next tick retries. `runSweepFromEnv` wires in the real
-   * {@link convergeProtectMainRuleset}.
+   * next tick retries. Under `dryRun`, a repo whose gate turns on a PR the
+   * dry run cannot tell the merge of is not deferred, and the step does not
+   * run on it (see {@link SweepReport.rulesetUnknown}). `runSweepFromEnv`
+   * wires in the real {@link convergeProtectMainRuleset}.
    *
    * When this option is **omitted**, there is no ruleset pass and no
    * ordering gate: stamping is gated on the file/GHAS/default-setup/label
@@ -995,7 +999,7 @@ export interface SweepOptions {
   readonly log?: (message: string) => void;
   /**
    * The merge client used for the merge pass (issue #24). When omitted,
-   * the merge pass is skipped entirely (`merged`/`awaitingChecks` come
+   * the merge pass is skipped entirely (every list of PRs it fills comes
    * back empty) — used by callers/tests that only care about the
    * selection loop. `runSweepFromEnv` always supplies one.
    */
@@ -1301,8 +1305,9 @@ export async function runSweep(
   // branch" signal.
   const mergedThisTick = new Set<string>();
   // Repos where a converger-authored PR other than the one file convergence
-  // wrote merged this tick. It can have changed the files that convergence
-  // compared, so the ordering gate defers these repos to the next tick.
+  // wrote merged this tick, or under a dry run would have. It can have
+  // changed the files that convergence compared, so the ordering gate defers
+  // these repos to the next tick.
   const otherMergedThisTick = new Set<string>();
   // Repos a dry run cannot tell belong in `mergedThisTick`, and in
   // `otherMergedThisTick`, because it cannot tell whether such a PR merges.

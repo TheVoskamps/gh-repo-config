@@ -156,8 +156,9 @@ export type MergeOutcome =
    * Checks were green and mergeable at read time, but the merge call
    * itself got a 405/409 (head moved past the evaluated SHA, or
    * no-longer-mergeable) between the read and the merge attempt, or a dry
-   * run found that the call would be refused because the PR conflicts, or the
-   * sweep did not read the checks of a PR nothing holds: it was listed at a
+   * run found that the call would be refused because the PR conflicts with its
+   * base branch or changes a file an earlier merge changes too, or the sweep
+   * did not read the checks of a PR nothing holds: it was listed at a
    * head other than the commit the converge step left on the branch, or
    * that step did not complete, or did not run because the repo was not due,
    * and so may have left an outdated PR open. Retried next tick, or on a repo
