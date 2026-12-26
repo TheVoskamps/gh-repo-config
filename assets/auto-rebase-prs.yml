@@ -319,26 +319,25 @@ on:
 #     write from /opt, the runner's tool cache, and the topmost of each
 #     directory on PATH, each entry in one, each link an entry's
 #     resolution passes through and what it resolves to, and every
-#     directory above any of them, that that user can write, each with
-#     everything under it. It then checks as that user that it cannot
-#     run sudo and cannot write RUNNER_TEMP, the runner's file-command
-#     files, the checkout's .git, /usr/bin, /bin, the copied toolchain,
-#     or any of those PATH paths, and skips the pass where it can. After
-#     each PR's regen,
-#     the script, and then the step whatever the script's exit, kill every
-#     process that user owns before the next git command runs, and where
-#     one may survive the step deletes the checkout's .git and fails, so
-#     not even actions/checkout's post-job cleanup runs git in it. Behind
-#     that, every git command in the regen step and the steps after it
-#     passes `-c core.hooksPath=/dev/null` and runs with
+#     directory above any of them, that that user can write, but a sticky
+#     one, each with everything under it. It then checks as that user that
+#     it cannot run sudo and cannot write RUNNER_TEMP, the runner's
+#     file-command files, the checkout's .git, /usr/bin, /bin, the copied
+#     toolchain, or any of those PATH paths, sticky ones included, and
+#     skips the pass where it can. After each PR's regen, the script, and
+#     then the step whatever the script's exit, kill every process that
+#     user owns before the next git command runs, and where one may
+#     survive the step deletes the checkout's .git and fails, so not even
+#     actions/checkout's post-job cleanup runs git in it. Behind that,
+#     every git command in the regen step and the steps after it passes
+#     `-c core.hooksPath=/dev/null` and runs with
 #     GIT_CONFIG_GLOBAL=/dev/null and GIT_CONFIG_NOSYSTEM=1, the regen
 #     script writes the checkout's .git/config back byte for byte after
 #     each PR's regen, the step deleting .git and failing where it cannot,
-#     and the regen
-#     process runs with GITHUB_ENV, GITHUB_PATH and GITHUB_OUTPUT pointed
-#     at /dev/null. `Set up pnpm` installs pnpm under the runner's tool
-#     cache, at a path the regen step knows, so the step finds the pnpm it
-#     copies for that user.
+#     and the regen process runs with GITHUB_ENV, GITHUB_PATH and
+#     GITHUB_OUTPUT pointed at /dev/null. `Set up pnpm` installs pnpm
+#     under the runner's tool cache, at a path the regen step knows, so
+#     the step finds the pnpm it copies for that user.
 #
 # Auth: this workflow MUST run as the GitHub App "__APP_NAME__", not as
 # the default GITHUB_TOKEN. A push made with GITHUB_TOKEN does NOT
@@ -590,8 +589,8 @@ jobs:
       # the regen runs pnpm as (see the header). The action is given no
       # `version`: it reads the root package.json's pnpm pin itself, an
       # object `devEngines.packageManager` first and `packageManager`
-      # second, and a `version` input would make
-      # it fail wherever those two fields name different versions. It
+      # second, and a `version` input would make it fail wherever those
+      # two fields name different versions. It
       # reads two roots toolchain-versions.sh accepts differently: it skips
       # an array `devEngines.packageManager`, installing the `packageManager`
       # pin or failing where there is none, and fails on a package.json
@@ -1041,10 +1040,9 @@ jobs:
           # directory on PATH, an entry in one, a link an entry's
           # resolution passes through or what it resolves to, or any
           # directory above one of them or REGEN_TOOLCHAIN. Where it can,
-          # or the user or the
-          # copies cannot be made, the pass is skipped before any PR's
-          # regen. After each PR's regen, the step kills every process the
-          # user owns before its next git command.
+          # or the user or the copies cannot be made, the pass is skipped
+          # before any PR's regen. After each PR's regen, the step kills
+          # every process the user owns before its next git command.
           REGEN_USER=lockfile-regen
           if id -u "$REGEN_USER" >/dev/null 2>&1; then
             echo "::error::A user named $REGEN_USER already exists, so the regen cannot run as a user this step created; skipping the lockfile-regen pass."

@@ -1581,12 +1581,13 @@ test("the lockfile-regen pass authenticates against CodeArtifact and starts the 
 
 // A `sudo` for running the regen step: it creates the regen user, denies
 // it cron and at, and removes group and other write from the trees it is
-// asked to, recursively; it makes the directory the toolchain is copied into as
-// ./regen-root, and runs the step's chmod 755, mkdir, chown, cp, ln, find
-// and rm as the current user; it runs the toolchain's copies as the regen
-// user as the current user, finds that the user can write nothing it
-// checks, the paths on PATH included, and cannot run sudo, and counts no
-// process of the user's left.
+// asked to, recursively; it makes the directory the toolchain is copied
+// into as ./regen-root, and runs the step's chmod 755, mkdir, chown, cp,
+// ln, find and rm as the current user; it runs the command the step gives
+// `env` as the regen user, the toolchain's copies, as the current user;
+// it finds that the user can write nothing it checks, the paths on PATH
+// included, and cannot run sudo, and counts no process of the user's
+// left.
 const fakeRegenSudo =
   "#!/bin/bash\n" +
   'case " $* " in\n' +
@@ -2047,9 +2048,10 @@ test("the lockfile-regen pass runs the regen as a user it creates and checks, an
 
   // The step creates the user, as a system user with no login shell,
   // denies it cron and at, checks it can write neither RUNNER_TEMP, the
-  // checkout's .git nor a PATH directory, nor any directory above one, and
-  // that it cannot run sudo, before any PR's regen, whose first lines are
-  // the sudo calls made before it.
+  // checkout's .git, the regen's toolchain and work directory, /usr/bin,
+  // /bin nor a PATH directory, nor any directory above one, and that it
+  // cannot run sudo, before any PR's regen, whose first lines are the sudo
+  // calls made before it.
   const contained = runRegen(
     'cat sudo.log\necho "toolchain: ${REGEN_TOOLCHAIN#"$PWD"/} ${REGEN_WORK_DIR#"$PWD"/}"\n' +
       'echo "toolchain holds: $(cd "$REGEN_TOOLCHAIN" && echo *)"\n' +
@@ -2362,9 +2364,9 @@ test("the lockfile-regen pass runs the regen as a user it creates and checks, an
 
 // Creates a user, copies node, npm and pnpm into a directory it makes under
 // /, and removes group and other write from /opt, the tool cache and the
-// directories on PATH the user can write, on the machine it runs on, so it runs only where CI sets
-// LOCKFILE_REGEN_LIVE, on a hosted runner with Node and pnpm set up in the
-// tool cache as the rebase job sets them up.
+// directories on PATH the user can write, on the machine it runs on, so it
+// runs only where CI sets LOCKFILE_REGEN_LIVE, on a hosted runner with Node
+// and pnpm set up in the tool cache as the rebase job sets them up.
 test(
   "the lockfile-regen pass is not skipped on a hosted runner",
   { skip: process.env.LOCKFILE_REGEN_LIVE !== "1" && "LOCKFILE_REGEN_LIVE is not 1" },

@@ -41,19 +41,19 @@
 # the fake pnpm as <version>; both fail when $FAKE_NPM_INSTALL_FAILS is
 # set. The fake `sudo` logs each call to $FAKE_SUDO_LOG and runs the
 # command after its `--` as the current user, but for `chown`, which does
-# nothing, and `kill` and `pgrep`, which do nothing and find no process;
-# `pgrep` finds one when $FAKE_PGREP_FINDS is set. Every case runs with
+# nothing, and the shell's `kill -9 -1` and `pgrep`, which do nothing and
+# find no process; `pgrep` finds one when $FAKE_PGREP_FINDS is set. Every
+# case runs with
 # REGEN_USER set to a user no case creates, but one, which runs only on
 # Linux with `useradd` and passwordless sudo, creates a real unprivileged
 # user and runs the regen as it with the real `sudo`.
 # The fakes reach the regen script by their directory, which also holds a
 # link to the real `node`, being prepended to PATH and being the
-# REGEN_TOOLCHAIN every case but (ay) runs with; REGEN_WORK_DIR is a
-# directory of the test's own. The fake npm and pnpm append the system
-# directories to their PATH, since the regen script runs some npm and pnpm
-# commands with REGEN_TOOLCHAIN, which holds no shell tools, as their whole
-# PATH.
-# Its TOOLCHAIN_VERSIONS
+# REGEN_TOOLCHAIN every case but (au), which also unsets it, and (ay) runs
+# with; REGEN_WORK_DIR is a directory of the test's own. The fake npm and
+# pnpm append the system directories to their PATH, since the regen script
+# runs some npm and pnpm commands with REGEN_TOOLCHAIN, which holds no
+# shell tools, as their whole PATH. The regen script's TOOLCHAIN_VERSIONS
 # is the real toolchain-versions.sh beside this script, unless a case
 # names another, which runs the dasel on PATH. Its INSTALL_DASEL is a fake
 # that logs its call and fails, unless a case names another; the cases
@@ -451,11 +451,10 @@ FAKE
 # Write a fake `sudo` into $1/bin. The fake appends `sudo <args>` to
 # $FAKE_SUDO_LOG and drops its options up to the first `--`. `chown` then
 # does nothing and succeeds; the shell's `kill -9 -1` does nothing and
-# fails, as a kill of
-# no process does; `pgrep -c` counts no process, or one when
-# $FAKE_PGREP_FINDS is set, and fails printing no count, as a failed sudo
-# does, when $FAKE_PGREP_FAILS is set. Any other command runs as the
-# current user.
+# fails, as a kill of no process does; `pgrep -c` counts no process, or
+# one when $FAKE_PGREP_FINDS is set, and fails printing no count, as a
+# failed sudo does, when $FAKE_PGREP_FAILS is set. Any other command runs
+# as the current user.
 make_fake_sudo() {
   local root="$1"
   local bindir="$root/bin"
