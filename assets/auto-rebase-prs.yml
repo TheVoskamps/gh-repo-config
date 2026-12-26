@@ -151,9 +151,10 @@ on:
 # a `pull_request` event, where the PR number it keys on always exists.
 #
 # For the `/rebase` slash command (issue_comment trigger) only the
-# single commenting PR is considered, and the comment author must have
-# write (or admin) permission on THIS repo so arbitrary commenters
-# cannot trigger a force-push. Authorization is enforced in two stages:
+# single commenting PR is considered, and no pass acts on it unless it
+# is open. The comment author must have write (or admin) permission on
+# THIS repo so arbitrary commenters cannot trigger a force-push.
+# Authorization is enforced in two stages:
 # the job-level `if:` below applies the cheap event-payload pre-filters
 # (the comment is on a PR and the body contains `/rebase`), and an early
 # "Authorize /rebase commenter" step queries the authoritative
@@ -686,12 +687,13 @@ jobs:
             fi
             echo "Slash command /rebase on PR #$COMMENT_PR_NUMBER"
             # Query just the commenting PR. Same field set as the sweep
-            # query so the jq filter and loop are reused unchanged.
+            # query, plus the state and base branch that query selects on.
             PRS_JSON=$(gh api graphql -f query='
               query($owner: String!, $name: String!, $number: Int!) {
                 repository(owner: $owner, name: $name) {
                   pullRequest(number: $number) {
                     number
+                    state
                     isDraft
                     mergeStateStatus
                     headRefName
@@ -708,9 +710,10 @@ jobs:
 
             # Reshape `pullRequest` (single object) into the same
             # `pullRequests.nodes[]` array shape the sweep query returns,
-            # and drop it if it does not target the base branch (the slash
-            # command can land on any PR). The mergeStateStatus filter is
-            # NOT applied here: an explicit `/rebase` should rebase even a
+            # and drop it if it is not open or does not target the base
+            # branch (the slash command can land on any PR, a closed one
+            # whose branch is deleted included). The mergeStateStatus filter
+            # is NOT applied here: an explicit `/rebase` should rebase even a
             # CLEAN PR if it is behind the base, and the `is-ancestor`
             # short-circuit in the loop already skips PRs not behind base.
             #
@@ -723,6 +726,7 @@ jobs:
             mapfile -t CANDIDATES < <(echo "$PRS_JSON" | jq -r --arg base "$BASE_BRANCH" '
               .data.repository.pullRequest
               | select(. != null)
+              | select(.state == "OPEN")
               | select(.baseRefName == $base)
               | select(.isDraft == false)
               | select([.labels.nodes[].name] | index("__DO_NOT_MERGE_LABEL__") | not)

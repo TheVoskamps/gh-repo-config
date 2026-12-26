@@ -2187,6 +2187,83 @@ test("the REST-merge pass deletes the branch of a PR its rebase leaves empty, un
   });
 });
 
+test("the rebase pass acts on the PR a /rebase comment names only while it is open", () => {
+  const files = buildDesiredFiles(CTX);
+  const rebase = files.find((f) => f.path === ".github/workflows/auto-rebase-prs.yml").content;
+  const hasMapfile = spawnSync("bash", ["-c", "type mapfile"]).status === 0;
+  const mapfileShim = hasMapfile
+    ? ""
+    : 'mapfile() { local name="$2" line; eval "$name=()"; while IFS= read -r line; do eval "$name+=(\\"\\$line\\")"; done; }\n';
+  // Runs the rebase step for a /rebase comment on a PR in `state`, with a
+  // fake `gh` that answers only a query requesting `state`, and a fake
+  // `git` that logs each call, reports an open PR's head as not behind the
+  // base, and fails the fetch of any other PR's branch, as origin does once
+  // the branch is deleted.
+  const runRebase = (state) => {
+    const graphql = JSON.stringify({
+      data: {
+        repository: {
+          pullRequest: {
+            number: 1,
+            state,
+            isDraft: false,
+            mergeStateStatus: "UNKNOWN",
+            headRefName: "head-1",
+            headRepositoryOwner: { login: "owner" },
+            baseRefName: "main",
+            author: { login: "someone" },
+            commits: { nodes: [{ commit: { author: { user: { login: "someone" } } } }] },
+            labels: { nodes: [] },
+          },
+        },
+      },
+    });
+    return runStep(
+      absoluteBin + mapfileShim + stepScript(rebase, "Rebase eligible PRs"),
+      {},
+      {
+        setup: (dir) => {
+          const bin = join(dir, "bin");
+          mkdirSync(bin);
+          writeFileSync(
+            join(bin, "gh"),
+            `#!/bin/bash\ngrep -qw state <<< "$*" || exit 1\nprintf '%s\\n' '${graphql}'\n`,
+            { mode: 0o755 },
+          );
+          writeFileSync(
+            join(bin, "git"),
+            '#!/bin/bash\necho "git $*"\n' +
+              (state === "OPEN"
+                ? ""
+                : 'case "$*" in *" fetch origin refs/heads/head-1:"*) exit 128 ;; esac\n'),
+            { mode: 0o755 },
+          );
+        },
+        env: {
+          PATH: `bin:${process.env.PATH}`,
+          GH_TOKEN: "token",
+          REPO: "owner/name",
+          EVENT_NAME: "issue_comment",
+          COMMENT_PR_NUMBER: "1",
+          COMMENT_BODY: "/rebase",
+          BASE_BRANCH: "main",
+        },
+      },
+    );
+  };
+
+  const open = runRebase("OPEN");
+  assert.equal(open.status, 0, open.stdout + open.stderr);
+  assert.match(open.stdout, /^PR #1: not behind main, skipping rebase$/m);
+
+  for (const state of ["CLOSED", "MERGED"]) {
+    const run = runRebase(state);
+    assert.equal(run.status, 0, run.stdout + run.stderr);
+    assert.match(run.stdout, /^No eligible PRs to rebase\.$/m);
+    assert.doesNotMatch(run.stdout, /head-1/);
+  }
+});
+
 test("the lockfile-regen pass acts on the PR a /rebase comment names only while it is open", () => {
   const files = buildDesiredFiles(CTX);
   const rebase = files.find((f) => f.path === ".github/workflows/auto-rebase-prs.yml").content;
