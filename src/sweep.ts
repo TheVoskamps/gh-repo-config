@@ -179,7 +179,12 @@ export interface SweepDefaultSetupResult {
   readonly result: DefaultSetupConvergeResult;
 }
 
-/** One repo's stale-CodeQL-configuration deletion outcome, keyed by repo name. */
+/**
+ * Pairs a {@link StaleConfigurationsResult} with its repo, which the result
+ * does not name, so {@link SweepReport.staleConfigurationsResults} can list
+ * many repos. A repo whose deletion step threw still has an entry, with the
+ * error as its warning.
+ */
 export interface SweepStaleConfigurationsResult {
   readonly repo: string;
   readonly result: StaleConfigurationsResult;
@@ -1387,9 +1392,9 @@ export async function runSweep(
   }
 
   // Computed after the merge pass loop, ruleset pass and stamp write (not
-  // before) so a failure any of them recorded
-  // above is reflected in `failed` too — the same `results` array the
-  // convergence loop's failures already flow through.
+  // before) so a failure any of them recorded above is reflected in `failed`
+  // too — the same `results` array the convergence loop's failures already
+  // flow through.
   const failed = results.filter((r) => r.action === "failed").map((r) => r.repo);
 
   return {
@@ -1639,7 +1644,8 @@ export async function runSweepFromEnv(env: NodeJS.ProcessEnv = process.env): Pro
     // failure and on a failed create.
     convergeLabel: (repo: string) => convergeDoNotMergeLabel(labelsClient, org, repo, dryRun),
     // The real stale-configuration deletion, run last over every managed
-    // repo. It returns its errors as warnings rather than throwing.
+    // repo whose settings file was read. It returns its errors as warnings
+    // rather than throwing.
     deleteStaleConfigurations: (repo: string, defaultSetupConfirmed: boolean) =>
       deleteStaleConfigurations(codeScanningClient, org, repo, dryRun, defaultSetupConfirmed),
     // The real `protect-main` ruleset convergence step (issue #16). Runs

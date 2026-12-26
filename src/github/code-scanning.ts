@@ -42,7 +42,8 @@ export interface CodeScanningClientOptions {
  * server-side default scan is active (the state the converger drives
  * *off*); `not-configured` is the target. Any other/unknown string is
  * surfaced verbatim so a future state does not silently read as one of
- * these two.
+ * these two. `unknown` is the client's own value for a response that
+ * carries no state.
  */
 export type DefaultSetupState = "configured" | "not-configured" | string;
 
@@ -154,13 +155,12 @@ export class CodeScanningClient {
 
   /**
    * Read the current default-setup state. A 403/404 (feature/plan
-   * unavailable) is reported as `unavailable` rather than thrown — the
-   * caller report-and-skips this repo's default-setup convergence, or
-   * fails it on a 403 when it expects Code Security on. Any
-   * other non-ok status is a real failure and throws with GitHub's
-   * response body (auth/scope errors must not be silently swallowed). A
-   * response with no `state` reads as `unknown`, never as
-   * `not-configured`, which is what permits deleting analyses.
+   * unavailable) is reported as `unavailable` rather than thrown, so each
+   * caller decides whether it skips the repo or fails it. Any other non-ok
+   * status is a real failure and throws with GitHub's response body
+   * (auth/scope errors must not be silently swallowed). A response with no
+   * `state` reads as `unknown`, never as `not-configured`, which is what
+   * permits deleting analyses.
    */
   async readDefaultSetup(owner: string, repo: string): Promise<DefaultSetupReadResult> {
     const url = `${this.apiBase}/repos/${owner}/${repo}/code-scanning/default-setup`;
