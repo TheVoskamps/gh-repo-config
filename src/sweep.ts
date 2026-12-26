@@ -1019,9 +1019,8 @@ export async function runSweep(
   // Managed repos whose settings file was read, whether or not the repo
   // happened to be due for convergence this tick. The merge pass and the
   // stale-configuration deletion (below) are scoped to this list explicitly,
-  // the merge pass rather than resting on the author filter alone, per issue
-  // #24's "per managed repo" step-1 scope: an unmanaged repo must never be
-  // probed, even defensively.
+  // the merge pass rather than resting on the author filter alone: an
+  // unmanaged repo must never be probed, even defensively.
   const managedRepos: RepoPropertyValues[] = [];
   // Each of those repos' settings read, whose content its converge renders
   // and whose hash its stamp then carries.
