@@ -74,6 +74,17 @@ jobs:
       - name: Build
         run: pnpm run build
 
+      # The tests run toolchain-versions.sh, which needs dasel v3 on PATH.
+      # assets/install-dasel.sh pins the version and its checksums.
+      - name: Install dasel
+        env:
+          DASEL_INSTALL_DIR: ${{ runner.temp }}/dasel-bin
+        run: |
+          set -euo pipefail
+          mkdir -p "$DASEL_INSTALL_DIR"
+          bash assets/install-dasel.sh
+          echo "$DASEL_INSTALL_DIR" >> "$GITHUB_PATH"
+
       - name: Run tests
         run: pnpm test
 
