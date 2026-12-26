@@ -269,7 +269,8 @@ export class RulesetsClient {
   /**
    * The app_id of the App with this slug, installed on the org or not, via
    * `GET /apps/{slug}`. `undefined` on a 404, which GitHub also answers for
-   * a private App the token cannot see.
+   * a private App the token cannot see. Any other non-ok status throws, so
+   * an outage is never read as a wrong slug.
    */
   async readAppId(slug: string): Promise<number | undefined> {
     const url = `${this.apiBase}/apps/${encodeURIComponent(slug)}`;
