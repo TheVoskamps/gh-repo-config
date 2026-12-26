@@ -531,7 +531,10 @@ one, and no step runs Corepack for pnpm. The action is given no
 that input it fails wherever `packageManager` names another version.
 Its read differs from the script's for two roots the script accepts: it
 skips an array `devEngines.packageManager`, and it fails on a
-`package.json` that opens with a UTF-8 byte order mark.
+`package.json` that opens with a UTF-8 byte order mark. In the `rebase`
+job the action installs into a `dest` under the runner's tool cache,
+where the regen step finds the pnpm it copies for the user the regen
+runs npm and pnpm as.
 
 A manifest or lockfile whose nearest `packageManager` below the repo
 root, or failing that the root's pin, names another pnpm version than
@@ -541,9 +544,17 @@ can be run and nothing pins one, the gate fails the manifest and the
 regen leaves the lockfile for a human, each with an error saying to pin
 pnpm in the root `package.json`'s `packageManager`.
 
-That npm install is by version alone, so the `sha512` hash a
-`packageManager` field can carry is not checked there. That loss is
-accepted.
+A pin can carry a `+sha512.<hex>` hash, and that npm install checks
+it, for the root's pin and a nested one alike. The gate and the regen
+fetch the pinned version's tarball with `npm pack`, which runs nothing,
+and install that tarball only where its SHA-512 is the pin's hex. On a
+mismatch they install nothing: the gate fails the manifest and the
+regen leaves the lockfile for a human, each with an error naming the
+file, the version and the mismatch. A nested pin whose suffix holds
+`sha512.` in any other form also fails its manifest or leaves its
+lockfile for a human. A pin with no hash is installed by version alone,
+and the pnpm `pnpm/action-setup` installs is not checked against the
+root pin's hash.
 
 Yarn still comes from Corepack: the gate's yarn mode runs
 `corepack enable` before its install.

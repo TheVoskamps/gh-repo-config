@@ -2,9 +2,8 @@
 
 The converger writes `.github/scripts/toolchain-versions.sh` to every
 managed repo. The script reads the repo's own version files and prints
-the Node and pnpm versions to set up. It installs nothing, and no
-fanned-out workflow runs it: a workflow or buildspec adopts it with one
-of the recipes below.
+the Node and pnpm versions to set up. It installs nothing: a workflow
+or buildspec adopts it with one of the recipes below.
 
 The reason for each choice in the script's design is recorded in
 `docs/adr/0001-toolchain-versions-script.md`.
@@ -19,11 +18,23 @@ order of this table, and nothing else:
 | `node` | the first of `.mise.toml`, `mise.toml`, `.tool-versions` and `package.json`'s `devEngines.runtime` that specifies Node pins one exact version | that version |
 | `node_source` | `node` is printed | the file `node` came from, relative to the directory read |
 | `node_rejected` | that first file does not pin one exact version, or no file specifies Node before the script reaches a mise file that does not parse as TOML or a `package.json` that does not parse as a JSON object | `true` |
-| `pnpm` | the root `package.json`'s `devEngines.packageManager`, or else its `packageManager`, pins one exact pnpm release | that release's version |
-| `pnpm_rejected` | the one of those fields that decides pnpm does not pin one exact release, or `package.json` does not parse as a JSON object | `true` |
+| `pnpm` | the root `package.json`'s `devEngines.packageManager`, or else its `packageManager`, holds a pnpm pin | that pin's release version, without its suffix |
+| `pnpm_sha512` | `pnpm` is printed and its pin's suffix is `+sha512.<hex>` | that hex, in lowercase |
+| `pnpm_rejected` | the one of those fields that decides pnpm does not hold a pin, or `package.json` does not parse as a JSON object | `true` |
+
+A pnpm pin is one exact release, then an optional `+suffix`, in either
+field. A suffix that contains `sha512.` must be exactly `+sha512.<hex>`:
+any other is not a pin, so it sets `pnpm_rejected` rather than passing
+for a pin with no hash. A suffix that names no `sha512.` is accepted
+and not reported.
 
 A key whose condition does not hold is not printed, so no value is ever
-empty.
+empty. `pnpm_sha512` is absent, and so empty as a step output, where
+the pin carries no `+sha512.` suffix or `pnpm` is not printed.
+
+The script compares nothing with the hash. The hex is the SHA-512 of
+the npm tarball of that pnpm release, for a caller that installs pnpm
+itself to check the tarball against.
 
 ## GitHub workflow recipe
 
