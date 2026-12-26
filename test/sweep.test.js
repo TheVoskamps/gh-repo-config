@@ -1123,7 +1123,7 @@ test("the merge pass merges every currently-green converger PR on a repo, with n
   assert.deepEqual(report.awaitingChecks, []);
 });
 
-test("a blocked/pending/awaiting-retry merge outcome is reported as awaitingChecks, not failed", async () => {
+test("a blocked merge outcome is reported as awaitingChecks, not failed", async () => {
   const client = fakeClient({
     defaultMode: "opt-out",
     repos: [{ repo: "fixture-a", mode: "opt-in", version: V }],
@@ -1673,7 +1673,7 @@ for (const status of [403, 404]) {
   });
 }
 
-test("any other error on a stamped repo's default-setup read is a warning that does not fail it", async () => {
+test("a 500 on a stamped repo's default-setup read is a warning that does not fail it", async () => {
   const { events, sweep } = cleanupOrg([
     {
       repo: "fixture-current",

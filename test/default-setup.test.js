@@ -670,7 +670,7 @@ for (const status of [403, 404]) {
     assert.equal(result.warning, undefined);
   });
 
-  test(`stale configurations: a ${status} on a later pass's deletion keeps only the categories its list shows cleared`, async () => {
+  test(`stale configurations: a ${status} on a later pass's deletion reports as deleted only the categories its list shows cleared`, async () => {
     const analyses = [
       { id: 44, category: "/language:javascript-typescript", environment: "runner" },
       { id: 43, category: "/language:javascript-typescript", environment: "" },
@@ -693,7 +693,7 @@ for (const status of [403, 404]) {
     ]);
   });
 
-  test(`stale configurations: a ${status} on a later pass's list keeps the categories whose chain ran`, async () => {
+  test(`stale configurations: a ${status} on a later pass's list reports as deleted the categories whose chain ran`, async () => {
     const repoRoute = staleRepo("not-configured");
     let lists = 0;
     const { client: c } = client((url, method) => {
@@ -748,7 +748,7 @@ for (const [name, pattern] of Object.entries(CLEANUP_REQUESTS)) {
   });
 }
 
-test("stale configurations: an error on a later pass's list keeps the categories whose chain ran", async () => {
+test("stale configurations: an error on a later pass's list reports as deleted the categories whose chain ran", async () => {
   const repoRoute = staleRepo("not-configured");
   let lists = 0;
   const { client: c } = client((url, method) => {

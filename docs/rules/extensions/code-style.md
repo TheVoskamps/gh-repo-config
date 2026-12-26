@@ -72,6 +72,13 @@ Every doc comment the diff adds to an exported symbol states the
 contract and the reason behind it, never what the signature already
 shows.
 
+### A test title still describes its fixture
+
+When the diff renames a vocabulary or inverts a meaning, every test
+title in the changed test files is checked against the fixture in its
+own body, by grepping for the retired token and the old sense. A
+flipped fixture under an unflipped title passes every suite.
+
 ### A third-party action is pinned by commit SHA
 
 Every `uses:` the diff adds under `.github/workflows/` or `assets/`

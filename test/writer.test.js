@@ -1330,7 +1330,7 @@ test("an open non-draft converger PR is converted to a draft when the anchor lan
   assert.deepEqual(mutations[0].body.variables, { id: "PR_7" });
 });
 
-test("an already-draft converger PR is left alone, and a non-anchor update never drafts one (issue #92)", async () => {
+test("an already-draft converger PR is left alone, and an update under auto never drafts one (issue #92)", async () => {
   const cases = [
     {
       openPr: [

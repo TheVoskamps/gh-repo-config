@@ -226,7 +226,7 @@ test("mergePullRequest returns false (not throw) on 405/409", async () => {
   }
 });
 
-test("mergePullRequest throws on other non-ok statuses", async () => {
+test("mergePullRequest throws on a 500", async () => {
   const fetch = fakeFetch([{ match: "/pulls/5/merge", method: "PUT", status: 500, body: {} }]);
   const client = new MergeClient({ token: "t", fetch });
   await assert.rejects(() => client.mergePullRequest("Org", "repo", 5, "sha5"), /500/);
@@ -336,7 +336,7 @@ test("evaluateAndMerge: a pending required check waits and never calls merge", a
   assert.ok(!fetch.calls.some((c) => c.method === "PUT"));
 });
 
-test("evaluateAndMerge: a 405/409 from the merge call itself is reported as awaiting-retry, not a failure", async () => {
+test("evaluateAndMerge: a 409 from the merge call itself is reported as awaiting-retry, not a failure", async () => {
   const fetch = fakeFetch([
     {
       match: "/rules/branches/main",
@@ -566,7 +566,7 @@ test("evaluateAndMerge: a PR that is BOTH drafted and reserved reports the reser
   assert.match(result.reason, /reserved for human approval/);
 });
 
-test("evaluateAndMerge: a PR whose branch would move is settled on its next commit, and never merged", async () => {
+test("evaluateAndMerge: a PR whose branch would move is settled on its next commit, and no merge call is issued", async () => {
   // The current head is green and no file listing is routed, so reading
   // either the head's checks or its files would change the outcome.
   const unprotected = [{ match: "/rules/branches/main", body: [] }, ...GREEN_ROUTES];

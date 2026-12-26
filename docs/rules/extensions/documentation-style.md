@@ -79,13 +79,6 @@ the researched one.
 Every Documentation file the diff touches passes `pnpm lint`.
 `docs/rules/extensions/code-style.md` states how the linters run.
 
-### A test title still describes its fixture
-
-When the diff renames a vocabulary or inverts a meaning, every test
-title in the changed test files is checked against the fixture in its
-own body, by grepping for the retired token and the old sense. A
-flipped fixture under an unflipped title passes every suite.
-
 ### A package claim cites `pnpm-lock.yaml`
 
 Every claim the diff adds about a package's presence, dependents,
