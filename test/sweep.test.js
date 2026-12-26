@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
@@ -61,6 +62,11 @@ function fakeClient({ defaultMode, defaultModeRead, codeSecurityRead, repos, sta
 // Repo stamps written as "0.1.0" below are the behind case against
 // this V; a repo stamped at V itself is the skip-current case.
 const V = "9.9.9";
+
+const SHIPPED_CODEQL_WORKFLOW = readFileSync(
+  new URL("../assets/codeql.yml", import.meta.url),
+  "utf8",
+);
 
 test("sweep converges behind managed repos, skips others, and stamps them", async () => {
   const client = fakeClient({
@@ -611,7 +617,7 @@ test("runSweepFromEnv drives runSweep against the real CURRENT_VERSION", async (
         json: async () => ({
           type: "file",
           encoding: "base64",
-          content: Buffer.from("jobs:\n  codeql-required:\n").toString("base64"),
+          content: Buffer.from(SHIPPED_CODEQL_WORKFLOW).toString("base64"),
         }),
       };
     }
@@ -1280,9 +1286,11 @@ test("dryRun is passed through to evaluateAndMerge so the merge pass never issue
 // shipped workflow (`workflow`). Each holds one `/language:go` analysis, 9.
 // `override` answers a request in place of that state, `sticky` keeps the
 // analysis listed after its deletion, and `pr` has the converge open a PR
-// that the merge pass merges, which lands the workflow.
+// on `prBranch` that the merge pass settles as `prOutcome`, by default a
+// merge, which outside a dry run lands the workflow. `stampError`, when
+// given, is what the stamp write rejects with.
 // The state outlives a sweep, stamps included, so `sweep` can run again.
-function cleanupOrg(repos) {
+function cleanupOrg(repos, { stampError } = {}) {
   const events = [];
   const logs = [];
   const state = new Map(
@@ -1294,6 +1302,8 @@ function cleanupOrg(repos) {
         defaultSetup: "not-configured",
         workflow: true,
         listed: true,
+        prBranch: "gh-repo-config/converge",
+        prOutcome: "merged",
         ...r,
       },
     ]),
@@ -1317,7 +1327,7 @@ function cleanupOrg(repos) {
       if (path === "") return answer(200, { default_branch: "main" });
       if (path.startsWith("/contents/.github/workflows/codeql.yml")) {
         if (!at.workflow) return answer(404);
-        const content = Buffer.from("jobs:\n  codeql-required:\n").toString("base64");
+        const content = Buffer.from(SHIPPED_CODEQL_WORKFLOW).toString("base64");
         return answer(200, { type: "file", encoding: "base64", content });
       }
       if (path === "/code-scanning/default-setup") {
@@ -1339,6 +1349,7 @@ function cleanupOrg(repos) {
     defaultMode: "opt-out",
     repos: [...state.values()],
     stampVersionImpl: async (names, version) => {
+      if (stampError !== undefined) throw stampError;
       for (const name of names) {
         state.get(name).version = version;
         events.push(`stamp ${name}`);
@@ -1352,12 +1363,15 @@ function cleanupOrg(repos) {
   const mergeClient = {
     listOwnOpenPullRequests: async (org, repo) =>
       state.get(repo).pr
-        ? [{ number: 1, headSha: "s", headRef: "gh-repo-config/converge", baseRef: "main" }]
+        ? [{ number: 1, headSha: "s", headRef: state.get(repo).prBranch, baseRef: "main" }]
         : [],
-    evaluateAndMerge: async (org, repo, pr) => {
-      events.push(`merge ${repo}`);
-      state.get(repo).workflow = true;
-      return { pr, outcome: "merged", checks: [], reason: "merged" };
+    evaluateAndMerge: async (org, repo, pr, dryRun) => {
+      const outcome = state.get(repo).prOutcome;
+      if (outcome === "merged" && !dryRun) {
+        events.push(`merge ${repo}`);
+        state.get(repo).workflow = true;
+      }
+      return { pr, outcome, checks: [], reason: outcome };
     },
   };
   const sweep = (options = {}) => {
@@ -1371,8 +1385,8 @@ function cleanupOrg(repos) {
           ? { noop: false, changed: ["f"], pullRequest: { number: 1, url: "u" } }
           : { noop: true, changed: [] },
       convergeDefaultSetup: (repo) => convergeDefaultSetup(codeScanning, "O", repo, dryRun),
-      deleteStaleConfigurations: (repo, confirmed) =>
-        deleteStaleConfigurations(codeScanning, "O", repo, dryRun, confirmed),
+      deleteStaleConfigurations: (repo, ...flags) =>
+        deleteStaleConfigurations(codeScanning, "O", repo, dryRun, ...flags),
       convergeRuleset: (repo) => {
         events.push(`ruleset ${repo}`);
       },
@@ -1652,6 +1666,58 @@ test("a dry run deletes nothing and names what it would delete, on due and stamp
   }
 });
 
+for (const [name, prField] of [
+  ["left as it is", "pullRequest"],
+  ["updated first", "outdatedPullRequest"],
+]) {
+  test(`a dry run names what the real run would delete once a converger PR, ${name}, lands the workflow`, async () => {
+    const { events, sweep } = cleanupOrg([{ repo: "fixture-due", pr: true, workflow: false }]);
+
+    const dry = await sweep({
+      dryRun: true,
+      converge: () => ({ noop: false, changed: ["f"], [prField]: { number: 1, url: "u" } }),
+    });
+
+    assert.deepEqual(deletionsIn(events), []);
+    assert.equal(dry.merged.length, 1);
+    const named = [{ repo: "fixture-due", result: { deleted: ["/language:go"] } }];
+    assert.deepEqual(dry.staleConfigurationsResults, named);
+    assert.deepEqual((await sweep()).staleConfigurationsResults, named);
+  });
+}
+
+test("a dry run skips the cleanup where no PR that would merge lands the workflow", async () => {
+  const { sweep } = cleanupOrg([
+    { repo: "fixture-pending", pr: true, prOutcome: "pending", workflow: false },
+    // Not due, so the merging PR is not one this sweep's files are on.
+    { repo: "fixture-current", version: V, pr: true, prBranch: "other", workflow: false },
+  ]);
+
+  const report = await sweep({ dryRun: true });
+
+  assert.deepEqual(
+    report.merged.map(({ pr }) => pr.headRef),
+    ["other"],
+  );
+  assert.equal(report.staleConfigurationsResults.length, 2);
+  for (const { result } of report.staleConfigurationsResults) {
+    assert.deepEqual(result.deleted, []);
+    assert.match(result.skipped, /codeql-required/);
+  }
+});
+
+test("a stamp write that rejects still rejects the sweep, after the cleanup ran on due and stamped repos", async () => {
+  const stampError = new TypeError("fetch failed");
+  const { events, sweep } = cleanupOrg(
+    [{ repo: "fixture-due" }, { repo: "fixture-current", version: V }],
+    { stampError },
+  );
+
+  await assert.rejects(sweep(), (err) => err === stampError);
+
+  assert.deepEqual(deletionsIn(events), ["delete fixture-due", "delete fixture-current"]);
+});
+
 test("the cleanup runs on every managed repo whose settings file was read, and on no other", async () => {
   const { events, sweep } = cleanupOrg([
     { repo: "fixture-unmanaged", mode: "opt-out" },
@@ -1729,7 +1795,7 @@ test("the CLI names a repo with a cleanup warning in its summary, and exits zero
     [
       /\/contents\/\.github\/workflows\/codeql\.yml/,
       200,
-      { type: "file", content: " codeql-required:" },
+      { type: "file", content: SHIPPED_CODEQL_WORKFLOW },
     ],
     [/\/code-scanning\/analyses\?/, 500, { message: "Server trouble." }],
     [/\/repos\/O\/fixture-current$/, 200, { default_branch: "main" }],

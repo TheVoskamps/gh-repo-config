@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import {
   CodeScanningClient,
   CODE_SECURITY_ENABLE_RETRY_DELAYS_MS,
@@ -7,7 +8,14 @@ import {
   deleteStaleConfigurations,
 } from "../dist/index.js";
 
-const SHIPPED_WORKFLOW = "jobs:\n  codeql-required:\n    name: codeql-required\n";
+const SHIPPED_WORKFLOW = readFileSync(new URL("../assets/codeql.yml", import.meta.url), "utf8");
+
+// A verbatim copy of a matrix-shaped payload, which uploads under
+// `/language:<lang>` and also has a `codeql-required` job.
+const MATRIX_WORKFLOW = readFileSync(
+  new URL("./fixtures/matrix-shaped-codeql.yml", import.meta.url),
+  "utf8",
+);
 
 // A CodeScanningClient wired to an injected fetch, recording calls. The
 // repo's default branch is `branch`, and `workflow` is the codeql.yml on
@@ -535,11 +543,22 @@ test("stale configurations: the workflow and the analyses are read on the defaul
 });
 
 test("stale configurations: a codeql.yml without the codeql-required job keeps them", async () => {
-  const matrixShape = "jobs:\n  analyze:\n    needs: codeql-required\n    name: codeql-required\n";
-  const { client: c, calls } = client(staleRepo("not-configured"), { workflow: matrixShape });
+  const workflow =
+    "jobs:\n  analyze-swift:\n    needs: codeql-required\n    name: codeql-required\n";
+  const { client: c, calls } = client(staleRepo("not-configured"), { workflow });
   const result = await deleteStale(c);
   assert.deepEqual(result.deleted, []);
   assert.match(result.skipped, /codeql-required/);
+  assert.ok(!calls.some((x) => x.url.includes("/code-scanning/analyses")));
+});
+
+test("stale configurations: the matrix-shaped codeql.yml, which still writes them, keeps them", async () => {
+  assert.match(MATRIX_WORKFLOW, /^ {2}codeql-required:$/m);
+  const { client: c, calls } = client(staleRepo("not-configured"), { workflow: MATRIX_WORKFLOW });
+  const result = await deleteStale(c);
+  assert.deepEqual(result.deleted, []);
+  assert.match(result.skipped, /analyze-swift/);
+  assert.deepEqual(deletes(calls), []);
   assert.ok(!calls.some((x) => x.url.includes("/code-scanning/analyses")));
 });
 
@@ -555,6 +574,18 @@ test("stale configurations: a dry run applies the codeql.yml guard", async () =>
   const result = await deleteStale(c, true);
   assert.deepEqual(result.deleted, []);
   assert.match(result.skipped, /codeql-required/);
+});
+
+test("stale configurations: a workflow that would merge passes the guard in a dry run alone", async () => {
+  for (const workflow of [null, MATRIX_WORKFLOW]) {
+    const { client: c, calls } = client(staleRepo("not-configured"), { workflow });
+    const dry = await deleteStaleConfigurations(c, "O", "r", true, false, true);
+    assert.deepEqual(dry, { deleted: ["/language:python", "/language:actions"] });
+    const real = await deleteStaleConfigurations(c, "O", "r", false, false, true);
+    assert.deepEqual(real.deleted, []);
+    assert.match(real.skipped, /codeql-required/);
+    assert.deepEqual(deletes(calls), []);
+  }
 });
 
 for (const status of [403, 404]) {

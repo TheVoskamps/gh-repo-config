@@ -27,7 +27,7 @@
  * writes, so those configurations stop updating and would otherwise stay
  * listed with their last alerts. Deletion is irreversible, so it requires
  * default setup at `not-configured` and the shipped workflow, identified by
- * its `codeql-required` job, on the default branch.
+ * its `codeql-required` and `analyze-swift` jobs, on the default branch.
  */
 import { setTimeout as wait } from "node:timers/promises";
 import type { CodeScanningClient } from "../github/code-scanning.js";
@@ -42,8 +42,16 @@ export const STALE_CATEGORY_PREFIX = "/language:";
 /** The shipped CodeQL workflow's path on a managed repo. */
 const CODEQL_WORKFLOW_PATH = ".github/workflows/codeql.yml";
 
-/** The shipped workflow's `codeql-required` job key, under `jobs:`. */
-const CODEQL_REQUIRED_JOB = /^[ \t]+codeql-required:[ \t]*(#.*)?$/m;
+/**
+ * The shipped workflow's job keys, under `jobs:`. The old matrix-shaped
+ * workflow, which still writes `/language:<lang>` categories, has a
+ * `codeql-required` job too, so only both keys together identify the
+ * shipped one.
+ */
+const SHIPPED_WORKFLOW_JOBS: readonly RegExp[] = [
+  /^[ \t]+codeql-required:[ \t]*(#.*)?$/m,
+  /^[ \t]+analyze-swift:[ \t]*(#.*)?$/m,
+];
 
 /**
  * The waits, in milliseconds, before each re-read of a 403 default-setup
@@ -207,6 +215,11 @@ export async function convergeDefaultSetup(
  *   `already-converged` outcome of {@link convergeDefaultSetup} in the same
  *   sweep put default setup at `not-configured`, or under `dryRun` would
  *   have. Otherwise this call reads the state itself.
+ * @param workflowWouldMerge `true` when a real run would have merged the
+ *   shipped workflow to the default branch before this call. Under `dryRun`
+ *   the workflow then counts as there, so the categories returned are the
+ *   ones that run would delete. Ignored otherwise, since a real deletion
+ *   requires the workflow to be on the default branch.
  */
 export async function deleteStaleConfigurations(
   client: CodeScanningClient,
@@ -214,6 +227,7 @@ export async function deleteStaleConfigurations(
   repo: string,
   dryRun: boolean,
   defaultSetupConfirmed: boolean,
+  workflowWouldMerge = false,
 ): Promise<StaleConfigurationsResult> {
   // Categories whose deletion chain ran to its end, in that order, and the
   // analyses a chain started from.
@@ -239,10 +253,12 @@ export async function deleteStaleConfigurations(
     }
 
     const workflow = await client.readDefaultBranchFile(owner, repo, CODEQL_WORKFLOW_PATH);
-    if (workflow.content === undefined || !CODEQL_REQUIRED_JOB.test(workflow.content)) {
+    const content = workflow.content ?? "";
+    const shipped = SHIPPED_WORKFLOW_JOBS.every((job) => job.test(content));
+    if (!shipped && !(dryRun && workflowWouldMerge)) {
       return {
         deleted: [],
-        skipped: `the default branch has no ${CODEQL_WORKFLOW_PATH} with a codeql-required job`,
+        skipped: `the default branch has no ${CODEQL_WORKFLOW_PATH} with codeql-required and analyze-swift jobs`,
       };
     }
 

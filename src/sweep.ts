@@ -79,7 +79,9 @@
  * not. It is cleanup, so it neither fails a repo nor withholds a stamp: an
  * error is a warning on that repo, and the next sweep tries again. Running
  * after the merge pass, it sees a `codeql.yml` a converger PR put on the
- * default branch this tick.
+ * default branch this tick; a dry run, which merges nothing, tells it when
+ * one would have. A stamp write that throws outright still fails the sweep,
+ * once the deletion has run.
  */
 import {
   normalizeDefaultMode,
@@ -870,14 +872,19 @@ export interface SweepOptions {
    * what retries one that failed. `defaultSetupConfirmed` is `true` when the
    * repo's {@link convergeDefaultSetup} outcome this tick was `changed` or
    * `already-converged`; when it is `false` the callback must itself confirm
-   * default setup is `not-configured` before deleting anything. A thrown
-   * error is recorded as the repo's warning. `runSweepFromEnv` wires in the
-   * real {@link deleteStaleConfigurations}. A stub returning nothing
-   * contributes no {@link SweepReport.staleConfigurationsResults} entry.
+   * default setup is `not-configured` before deleting anything.
+   * `workflowWouldMerge` is `true` only under `dryRun`, on a repo whose PR
+   * with this tick's files the real run would have merged, so the callback
+   * can preview the deletion as if those files were on the default branch.
+   * A thrown error is recorded as the repo's warning. `runSweepFromEnv`
+   * wires in the real {@link deleteStaleConfigurations}. A stub returning
+   * nothing contributes no {@link SweepReport.staleConfigurationsResults}
+   * entry.
    */
   readonly deleteStaleConfigurations?: (
     repo: string,
     defaultSetupConfirmed: boolean,
+    workflowWouldMerge: boolean,
   ) => Promise<StaleConfigurationsResult | void> | StaleConfigurationsResult | void;
   /**
    * Injectable `protect-main` ruleset convergence step (issue #16). Runs
@@ -1337,6 +1344,10 @@ export async function runSweep(
   }
 
   let stamped: string[] = [];
+  // An error from the stamp write that does not say which repos it stamped.
+  // It fails the sweep, but only after the stale-configuration deletion,
+  // which does not depend on the stamps, has run.
+  let stampFailure: { readonly error: unknown } | undefined;
   if (toStamp.length > 0 && !dryRun) {
     log(`Stamping ${toStamp.length} repo(s) with ${stamp}...`);
     try {
@@ -1362,7 +1373,7 @@ export async function runSweep(
           markFailed(results, repoName, `converged but stamp write failed: ${err.message}`);
         }
       } else {
-        throw err;
+        stampFailure = { error: err };
       }
     }
   } else if (toStamp.length > 0) {
@@ -1377,9 +1388,16 @@ export async function runSweep(
     for (const { repo } of managedRepos) {
       const outcome = defaultSetupResults.find((entry) => entry.repo === repo)?.result.outcome;
       const defaultSetupConfirmed = outcome === "changed" || outcome === "already-converged";
+      // On a repo whose file convergence did not complete, a PR that would
+      // merge is not one holding this tick's files.
+      const workflowWouldMerge = dryRun && mergedThisTick.has(repo) && !fileNotConverged.has(repo);
       let result: StaleConfigurationsResult | void;
       try {
-        result = await deleteStaleConfigurationsStep(repo, defaultSetupConfirmed);
+        result = await deleteStaleConfigurationsStep(
+          repo,
+          defaultSetupConfirmed,
+          workflowWouldMerge,
+        );
       } catch (err) {
         result = { deleted: [], warning: err instanceof Error ? err.message : String(err) };
       }
@@ -1389,6 +1407,8 @@ export async function runSweep(
       }
     }
   }
+
+  if (stampFailure !== undefined) throw stampFailure.error;
 
   // Computed after the merge pass loop, ruleset pass and stamp write (not
   // before) so a failure any of them recorded above is reflected in `failed`
@@ -1645,8 +1665,19 @@ export async function runSweepFromEnv(env: NodeJS.ProcessEnv = process.env): Pro
     // The real stale-configuration deletion, run last over every managed
     // repo whose settings file was read. It returns its errors as warnings
     // rather than throwing.
-    deleteStaleConfigurations: (repo: string, defaultSetupConfirmed: boolean) =>
-      deleteStaleConfigurations(codeScanningClient, org, repo, dryRun, defaultSetupConfirmed),
+    deleteStaleConfigurations: (
+      repo: string,
+      defaultSetupConfirmed: boolean,
+      workflowWouldMerge: boolean,
+    ) =>
+      deleteStaleConfigurations(
+        codeScanningClient,
+        org,
+        repo,
+        dryRun,
+        defaultSetupConfirmed,
+        workflowWouldMerge,
+      ),
     // The real `protect-main` ruleset convergence step (issue #16). Runs
     // in the ordering-gated pass after the merge pass: create/converge
     // the ruleset (or delete-and-defer when an org ruleset governs).
