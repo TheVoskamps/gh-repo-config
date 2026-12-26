@@ -983,8 +983,9 @@ jobs:
           # NOTE: NO Dependabot-author exclusion and NO BEHIND/BLOCKED
           # filter here -- this path is exempt from both (a green-branch
           # gate failure is not behind base, and Dependabot PRs are exactly
-          # the ones that need this). The only skips are draft and the
-          # `__DO_NOT_MERGE_LABEL__` human escape hatch.
+          # the ones that need this). Of the gate-red PRs open against the
+          # base branch, the candidate filters drop only drafts and those
+          # carrying the `__DO_NOT_MERGE_LABEL__` human escape hatch.
           if [ "$EVENT_NAME" = "issue_comment" ]; then
             if ! grep -qE '^[[:space:]]*/rebase[[:space:]]*$' <<< "$COMMENT_BODY"; then
               echo "No standalone /rebase command; skipping lockfile-regen pass."
