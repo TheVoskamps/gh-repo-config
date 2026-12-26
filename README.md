@@ -291,6 +291,10 @@ before failing the repo, so a single 403 on the read that follows its
 own enable does not cost the repo a tick.
 The sweep as a whole fails when any repo did.
 
+The deletion of stale CodeQL configurations is no such concern. It is
+cleanup, so an error in it is a warning that neither fails the repo nor
+leaves it unstamped.
+
 ### Private vulnerability reporting is on for every public repo
 
 The sweep enables private vulnerability reporting on each public
@@ -363,9 +367,42 @@ an analysis listed as deletable, so a `/language:` category with none
 is left as it is, and the sweep does not report it.
 Deleting a configuration cannot be undone, so the deletion runs only
 once default setup is not-configured and the shipped workflow is on
-the default branch; a repo whose converger pull request merges during
-the sweep gets the deletion again before it is stamped, so the stamp
-never stands on a default branch the deletion has not seen.
+the default branch. Where the same sweep's default-setup step did not
+confirm not-configured, the deletion reads the state itself, and a
+response that carries no state does not count as not-configured.
+
+The deletion is cleanup, and nothing the sweep delivers depends on it:
+the files, the settings, the ruleset and default setup at
+not-configured are in place whether or not the old configurations are
+gone. It therefore runs last in every sweep, after the merges and the
+stamps, on every managed repo whose settings file was read, a repo
+already stamped current included:
+
+- after the stamps, so it cannot hold one back;
+- after the merges, so it sees a workflow that a converger pull request
+  merged in that sweep put on the default branch;
+- on stamped repos, since a stamped repo is not converged again and
+  nothing else would retry a deletion that failed.
+
+It writes no stamp and leaves a repo's stamps as they are.
+
+A failed or unfinished deletion is a warning. It does not fail the
+repo, does not withhold its stamp, and does not change the sweep's exit
+status. The next sweep tries again, and the warning recurs until the
+deletion goes through. A request that fails is one, and so is a status
+other than 403 or 404 from GitHub, whose response body the warning
+carries. A 403 or 404 on the default-setup read, the analyses list or a
+deletion means code scanning is unavailable there, and is reported as a
+skipped deletion with its reason, without a warning. The warning is on
+the repo's line in the sweep log, and the closing summary counts the
+warnings and names each repo with one, since a run that exits zero
+would otherwise read as clean.
+
+A dry run deletes nothing and names the configurations the real run
+would delete. It judges the workflow as the pull requests that run
+would merge, one it would open included, would leave the default
+branch. Where that turns on a pull request it cannot tell the merge of,
+it reports a warning in place of the preview.
 
 The sweep confirms every deletion it starts with `confirm_delete`,
 whatever the number of analyses the category lists: removing the whole
@@ -376,12 +413,8 @@ while the list still shows a deletable analysis under the prefix, so a
 category that one chain of deletions does not empty is still cleared in
 the same sweep. Where a list still shows as deletable an analysis the
 sweep already started a deletion from, another round would make no
-progress: the sweep stops deleting there, reports the category, and
-leaves the repo unstamped without failing it, so the next tick tries
-again. The sweep's closing summary counts those repos and names each
-one: where GitHub keeps listing that analysis, the repo stays unstamped
-tick after tick, and a run that exits zero would otherwise read as
-clean.
+progress: the sweep stops deleting there, and the deletion is
+unfinished, with a warning that names the analysis and its category.
 
 ### Community files are the org's own, seeded once
 
