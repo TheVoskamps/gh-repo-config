@@ -1021,9 +1021,10 @@ test("`Set up pnpm` installs the pnpm toolchain-versions.sh reports for a root w
 test("the install gate installs each pnpm manifest with the pnpm its nearest packageManager pins, installing that pnpm with npm where it differs or none can be run", () => {
   // A fake pnpm that logs each call with its version and fails every call,
   // as a missing pnpm would, when FAKE_PNPM_VERSION is empty, and a fake
-  // npm whose `pack pnpm@<version>` writes ./pnpm-<version>.tgz holding `fake pnpm <version> tarball`, and
-  // whose `install --global --prefix <dir> <spec>`, for `pnpm@<version>`
-  // or `./pnpm-<version>.tgz`, writes a pnpm into <dir>/bin that runs the
+  // npm whose `pack pnpm@<version>` writes ./pnpm-<version>.tgz holding
+  // `fake pnpm <version> tarball`, and whose
+  // `install --global --prefix <dir> <spec>`, for `pnpm@<version>` or
+  // `./pnpm-<version>.tgz`, writes a pnpm into <dir>/bin that runs the
   // fake as <version>; both fail when FAKE_NPM_INSTALL_FAILS is set.
   const fakePnpm =
     "#!/usr/bin/env bash\n" +
@@ -1045,9 +1046,10 @@ test("the install gate installs each pnpm manifest with the pnpm its nearest pac
     'chmod +x "$4/bin/pnpm"\n';
 
   // Runs the gate's pnpm mode over `tree` with `installed` as the pnpm the
-  // workflow set up ("" for none) and `rootPnpm` as the root's pnpm the
-  // workflow passes, and returns its status, stdout and the calls the
-  // fakes logged.
+  // workflow set up ("" for none), `rootPnpm` and `rootSha512` as the
+  // root's pnpm and its hash the workflow passes, and every npm call
+  // failing where `npmFails` is set, and returns its status, its stdout
+  // and stderr together as `stdout`, and the calls the fakes logged.
   const gatePnpm = (
     tree,
     { installed = "10.4.1", rootPnpm, rootSha512, npmFails = false } = {},

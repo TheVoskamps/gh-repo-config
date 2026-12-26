@@ -309,13 +309,13 @@ jobs:
       # that opens with a UTF-8 byte order mark. The pnpm the action
       # installs is not checked against the pin's hash. The install step
       # passes the script's `pnpm` and `pnpm_sha512` outputs to the gate
-      # script as the root's pnpm and its hash. The
-      # gate script installs, with npm, the pnpm a manifest's nearest
-      # `packageManager` below the repo root pins where
-      # that differs from this one or no pnpm can be run, and fails a
-      # manifest that nothing pins where no pnpm can be run. Runs BEFORE the
-      # CodeArtifact auth step, so the action's own bootstrap install
-      # resolves pnpm from the public registry rather than the repo's.
+      # script as the root's pnpm and its hash. The gate script installs,
+      # with npm, the pnpm a manifest's nearest `packageManager` below the
+      # repo root, or failing that the root's pnpm, pins where that differs
+      # from this one or no pnpm can be run, and fails a manifest that
+      # nothing pins where no pnpm can be run. Runs BEFORE the CodeArtifact
+      # auth step, so the action's own bootstrap install resolves pnpm from
+      # the public registry rather than the repo's.
       - name: Set up pnpm
         if: ${{ steps.toolchain.outputs.pnpm != '' }}
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1

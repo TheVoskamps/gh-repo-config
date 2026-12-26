@@ -479,18 +479,18 @@ sha512_hex() {
 # PINNED_PNPM_ROOT, by this script's own user, so REGEN_USER can run it
 # but not write it. npm runs from / or from a fresh directory mktemp
 # made, so no project's .npmrc chooses the registry, and only a release
-# version (MAJOR.MINOR.PATCH, no component
-# with a leading zero, with an optional prerelease) is installed, so a pin
-# naming a URL, a path or a dist-tag never fetches anything but a pnpm
-# release, and the tarball `npm pack` writes is named by <version> as
-# given. With no <sha512>,
+# version (MAJOR.MINOR.PATCH, no component with a leading zero, with an
+# optional prerelease) is installed, so a pin naming a URL, a path or a
+# dist-tag never fetches anything but a pnpm release, and the tarball
+# `npm pack` writes is named by <version> as given. With no <sha512>,
 # `pnpm@<version>` is installed the first time a lockfile pins it. With
 # one, `npm pack`, run in a fresh directory, fetches the tarball into that
-# directory on every npm version and runs nothing, and that tarball is installed only when its SHA-512 is
-# <sha512>; on a mismatch, print an error naming <lockfile>, <version>
-# and the mismatch, install nothing and fail. On any other failure, or
-# when the installed pnpm reports another version, print an error naming
-# <lockfile>, <version> and <source> and fail.
+# directory on every npm version and runs nothing, and that tarball is
+# installed only when its SHA-512 is <sha512>; on a mismatch, print an
+# error naming <lockfile>, <version> and the mismatch, install nothing and
+# fail. On any other failure, or when the installed pnpm reports another
+# version, print an error naming <lockfile>, <version> and <source> and
+# fail.
 install_pinned_pnpm() {
   local lockfile="$1" version="$2" source="$3" sha512="$4" prefix reported pack actual
   local release='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.]+)?$'
