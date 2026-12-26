@@ -1972,6 +1972,162 @@ test("the rebase job persists no App token, hands it only to gh and to git's fet
   }
 });
 
+test("the rebase pass deletes the branch of a PR its rebase leaves empty, unless the branch moved, and force-pushes any other", () => {
+  const files = buildDesiredFiles(CTX);
+  const rebase = files.find((f) => f.path === ".github/workflows/auto-rebase-prs.yml").content;
+  const heads = ["landed", "moved", "locked", "live"];
+  const graphql = JSON.stringify({
+    data: {
+      repository: {
+        pullRequests: {
+          nodes: heads.map((headRefName, i) => ({
+            number: i + 1,
+            isDraft: false,
+            mergeStateStatus: "BEHIND",
+            headRefName,
+            headRepositoryOwner: { login: "owner" },
+            author: { login: "someone" },
+            commits: { nodes: [{ commit: { author: { user: { login: "someone" } } } }] },
+            labels: { nodes: [] },
+          })),
+        },
+      },
+    },
+  });
+  const hasMapfile = spawnSync("bash", ["-c", "type mapfile"]).status === 0;
+  const mapfileShim = hasMapfile
+    ? ""
+    : 'mapfile() { local name="$2" line; eval "$name=()"; while IFS= read -r line; do eval "$name+=(\\"\\$line\\")"; done; }\n';
+  const realGit = execFileSync("bash", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+  const gitEnv = {
+    GIT_CONFIG_GLOBAL: "/dev/null",
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_AUTHOR_NAME: "test",
+    GIT_AUTHOR_EMAIL: "test@example.invalid",
+    GIT_COMMITTER_NAME: "test",
+    GIT_COMMITTER_EMAIL: "test@example.invalid",
+  };
+
+  // Against a real origin holding, beside main, `landed`, `moved` and
+  // `locked`, whose one change main also carries, and `live`, whose change
+  // it does not. A fake `git` pushes a commit to `moved` just before the
+  // step's own push to it reaches origin, origin refuses to delete
+  // `locked`, and a fake `gh` lists the four PRs and prints every other
+  // call it is given.
+  const shas = {};
+  const run = runStep(
+    absoluteBin +
+      "( " +
+      mapfileShim +
+      stepScript(rebase, "Rebase eligible PRs") +
+      "\n)\nrc=$?\ngit --git-dir=origin.git for-each-ref --format='ref %(refname) %(objectname)' refs/heads\n" +
+      "git --git-dir=origin.git log -1 --format='live parent %P' live\nexit \"$rc\"\n",
+    {},
+    {
+      setup: (dir) => {
+        const git = (...args) =>
+          execFileSync("git", args, {
+            cwd: dir,
+            encoding: "utf8",
+            stdio: ["ignore", "pipe", "pipe"],
+            env: { ...process.env, ...gitEnv },
+          }).trim();
+        const commit = (file) => {
+          writeFileSync(join(dir, file), `${file}\n`);
+          git("add", file);
+          git("commit", "-q", "-m", `Add ${file}`);
+        };
+        git("init", "-q", "--bare", "origin.git");
+        git("init", "-q");
+        git("remote", "add", "origin", join(dir, "origin.git"));
+        git("checkout", "-q", "-b", "main");
+        commit("base");
+        for (const head of heads) {
+          git("checkout", "-q", "-b", head, "main");
+          commit(head);
+          shas[head] = git("rev-parse", "HEAD");
+        }
+        git("checkout", "-q", "-b", "late", "moved");
+        commit("late");
+        shas.late = git("rev-parse", "HEAD");
+        git("checkout", "-q", "main");
+        commit("other");
+        git("cherry-pick", "landed", "moved", "locked");
+        shas.main = git("rev-parse", "HEAD");
+        git("push", "-q", "origin", "main", ...heads, "late:refs/test/late");
+        writeFileSync(
+          join(dir, "origin.git", "hooks", "update"),
+          '#!/bin/bash\n[ "$1" != refs/heads/locked ]\n',
+          { mode: 0o755 },
+        );
+
+        const bin = join(dir, "bin");
+        mkdirSync(bin);
+        writeFileSync(
+          join(bin, "git"),
+          '#!/bin/bash\ncase " $* " in\n' +
+            `  *" push "*:refs/heads/moved" ") "${realGit}" --git-dir=origin.git update-ref refs/heads/moved refs/test/late ;;\n` +
+            `esac\nexec "${realGit}" "$@"\n`,
+          { mode: 0o755 },
+        );
+        writeFileSync(
+          join(bin, "gh"),
+          '#!/bin/bash\n[ "$GH_TOKEN" = token ] || exit 1\n' +
+            `if [ "$1" = api ]; then printf '%s\\n' '${graphql}'; else echo "gh $*"; fi\n`,
+          { mode: 0o755 },
+        );
+      },
+      env: {
+        ...gitEnv,
+        PATH: `bin:${process.env.PATH}`,
+        GH_TOKEN: "token",
+        REPO: "owner/name",
+        EVENT_NAME: "schedule",
+        BASE_BRANCH: "main",
+      },
+    },
+  );
+  assert.equal(run.status, 0, run.stdout + run.stderr);
+
+  // `landed` is gone, and its PR alone is commented on, then closed.
+  const refs = Object.fromEntries(
+    [...run.stdout.matchAll(/^ref refs\/heads\/(\S+) (\S+)$/gm)].map((m) => [m[1], m[2]]),
+  );
+  assert.deepEqual(Object.keys(refs).sort(), ["live", "locked", "main", "moved"]);
+  assert.deepEqual(run.stdout.match(/^gh .*$/gm), [
+    "gh pr comment 1 --repo owner/name --body The changes in this pull request are already on `main`, so this run deleted its branch and closed it.",
+    "gh pr close 1 --repo owner/name",
+  ]);
+  assert.ok(
+    run.stdout.indexOf("PR #1: its changes are already on main; deleted landed\n") <
+      run.stdout.indexOf("gh pr comment 1 "),
+    run.stdout,
+  );
+
+  // `moved` keeps the commit pushed during the run, and one line names the
+  // PR, the commit read and that commit.
+  assert.equal(refs.moved, shas.late);
+  assert.deepEqual(
+    run.stdout.split("\n").filter((line) => line.includes(shas.late) && !line.startsWith("ref ")),
+    [`PR #2: moved moved during this run, from ${shas.moved} to ${shas.late}; not deleting it`],
+  );
+
+  // A deletion origin refuses is not reported as a move.
+  assert.equal(refs.locked, shas.locked);
+  assert.match(
+    run.stdout,
+    new RegExp(
+      `^PR #3: deletion of locked rejected, though it still holds ${shas.locked}; skipping$`,
+      "m",
+    ),
+  );
+
+  // `live` is force-pushed with its commit on top of main.
+  assert.equal(refs.main, shas.main);
+  assert.match(run.stdout, new RegExp(`^live parent ${shas.main}$`, "m"));
+  assert.match(run.stdout, /^PR #4: rebased and force-pushed$/m);
+});
+
 test("the lockfile-regen pass runs the regen as a user it creates and checks, and stops on a regen it could not contain", () => {
   const files = buildDesiredFiles(CTX);
   const rebase = files.find((f) => f.path === ".github/workflows/auto-rebase-prs.yml").content;
