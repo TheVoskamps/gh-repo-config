@@ -324,11 +324,12 @@ on:
 #     It then checks as that user that it cannot run sudo and cannot write
 #     RUNNER_TEMP, the runner's file-command files, the checkout's .git,
 #     /usr/bin, /bin, the copied toolchain, or any of those PATH paths,
-#     sticky ones included, and skips the pass where it can. After each PR's regen, the script, and
-#     then the step whatever the script's exit, kill every process that
-#     user owns before the next git command runs, and where one may
-#     survive the step deletes the checkout's .git and fails, so not even
-#     actions/checkout's post-job cleanup runs git in it. Behind that,
+#     sticky ones included, and skips the pass where it can. After each
+#     PR's regen, the script, and then the step whatever the script's
+#     exit, kill every process that user owns before the next git command
+#     runs, and where one may survive the step deletes the checkout's .git
+#     and fails, so not even actions/checkout's post-job cleanup runs git
+#     in it. Behind that,
 #     every git command in the regen step and the steps after it passes
 #     `-c core.hooksPath=/dev/null` and runs with
 #     GIT_CONFIG_GLOBAL=/dev/null and GIT_CONFIG_NOSYSTEM=1, the regen
