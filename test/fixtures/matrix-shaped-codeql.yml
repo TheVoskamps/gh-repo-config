@@ -14,10 +14,8 @@
 #   - present + clean  -> the leg is green,
 #   - present + broken -> the leg is red (blocking),
 #   - absent           -> NO leg at all (fails OPEN — no phantom check).
-# This inverts the old install-time-narrowed model: a language that
-# lands AFTER setup (e.g. the repo's first `.ts` file) lights its leg up
-# automatically on the next PR, with NO skill re-run. See issues #91/#230
-# for the phantom-check hang the runtime-fail-open model avoids.
+# A language that lands AFTER setup (e.g. the repo's first `.ts` file)
+# lights its leg up automatically on the next PR, with NO skill re-run.
 #
 # THE AGGREGATOR IS THE REQUIRED CHECK. GitHub `required_status_checks`
 # is a static list of names and cannot express "require Analyze (python)
@@ -26,16 +24,16 @@
 # `codeql-required` aggregator is the single required check. It concludes
 # success iff every spawned leg succeeded AND success when the matrix was
 # empty (no analyzable language) — so a language-less repo is mergeable,
-# not hung. Listing a per-leg name as required on a repo lacking that
-# language is exactly the #91/#230 hang; do not do it.
+# not hung. Never list a per-leg name as required: on a repo lacking that
+# language the check never reports, and every PR hangs waiting for it.
 #
 # Advanced-setup workflow. Committing this workflow AUTOMATICALLY
 # DISABLES GitHub's default CodeQL setup — that is the mechanism that
 # makes "start at Advanced from the first commit" work. The skill also
 # disables default setup server-side (SKILL.md Step 5a) so the two cannot
-# coexist. Proven against ExampleProject's example-app-repo workflow.
+# coexist.
 #
-# Hardening invariants (do not regress these — see issue #222 item 9):
+# Hardening invariants (do not regress these):
 #   - Every action is SHA-pinned (a floating @v3/@v4 tag is a supply-
 #     chain risk; the trailing comment records the human-readable tag).
 #   - No `autobuild` step: the analyzed languages are extracted from
@@ -147,11 +145,10 @@ jobs:
   #     -> mergeable, NOT hung),
   #   - success when every spawned analyze leg succeeded,
   #   - failure when any analyze leg failed or was cancelled.
-  # `if: always()` is MANDATORY: without it the job is SKIPPED when the
-  # matrix is empty, and a required check treats "skipped" as not-passed,
-  # reintroducing the #91/#230 phantom-check hang. The `protect-main`
-  # ruleset lists THIS job's name (`codeql-required`) as the required
-  # check, never the per-leg `Analyze (<lang>)` names.
+  # `if: always()` is MANDATORY: without it the job is SKIPPED when
+  # `analyze` is skipped or fails, and never concludes on its result.
+  # The `protect-main` ruleset lists THIS job's name (`codeql-required`)
+  # as the required check, never the per-leg `Analyze (<lang>)` names.
   codeql-required:
     name: codeql-required
     needs: analyze

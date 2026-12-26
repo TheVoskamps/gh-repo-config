@@ -10,7 +10,7 @@ import {
 
 const SHIPPED_WORKFLOW = readFileSync(new URL("../assets/codeql.yml", import.meta.url), "utf8");
 
-// A verbatim copy of a matrix-shaped payload, which uploads under
+// A complete matrix-shaped CodeQL workflow, which uploads under
 // `/language:<lang>` and also has a `codeql-required` job.
 const MATRIX_WORKFLOW = readFileSync(
   new URL("./fixtures/matrix-shaped-codeql.yml", import.meta.url),
