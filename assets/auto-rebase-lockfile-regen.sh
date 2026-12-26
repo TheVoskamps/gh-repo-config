@@ -307,7 +307,7 @@ UNCONTAINED=false
 trap '
   if [ -n "$WORK" ]; then
     for _ in 1 2 3 4 5 6 7 8 9 10; do
-      sudo -n -u "$REGEN_USER" -- kill -s KILL -- -1 >/dev/null 2>&1
+      sudo -n -u "$REGEN_USER" -- kill -9 -1 >/dev/null 2>&1
       if [ "$(sudo -n -- pgrep -c -u "$REGEN_USER" 2>/dev/null)" = 0 ]; then
         KILLED=true
         break
