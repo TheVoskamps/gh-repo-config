@@ -52,9 +52,13 @@ rejects:
 
 `dasel` reads both formats with a real parser, from one binary. Its
 cost is that an environment has to provide it. Every environment does
-so the same way, by running `install-dasel.sh` before the script: this
-repo's CI before the self-test, and an adopting workflow or buildspec
-before its own run. That installer holds the one pinned `dasel` version
+so the same way, by running `install-dasel.sh` before the script: each
+job of this repo's workflows that runs the script's tests, the release
+job included, and an adopting workflow or buildspec before its own run.
+A job that runs those tests without it fails them: on 2026-12-26 the
+release job installed no `dasel`, and the runs for the tags `v0.28.0`
+and `v0.29.0` stopped at the tests and published no release. That
+installer holds the one pinned `dasel` version
 and its checksums, so no workflow, buildspec or recipe pins a second
 copy that could fall out of step with it.
 
