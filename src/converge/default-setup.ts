@@ -157,9 +157,10 @@ export interface StaleConfigurationsResult {
   readonly skipped?: string;
   /**
    * The error that stopped the deletion, or the analysis still deletable
-   * after its deletion. The sweep reports it without failing the repo or
-   * withholding its stamp, since nothing the converger delivers depends on
-   * the deletion, and the next sweep tries again.
+   * after its deletion, or under `dryRun` the PR whose merge the preview
+   * turns on and the dry run cannot tell of. The sweep reports it without
+   * failing the repo or withholding its stamp, since nothing the converger
+   * delivers depends on the deletion, and the next sweep tries again.
    */
   readonly warning?: string;
 }
@@ -286,8 +287,9 @@ async function shippedAfterMerges(
  * anything is listed, since a deletion is irreversible, and so does a 403/404
  * on that read. Under `dryRun` the workflow is judged as
  * `options.previewedMerges` would leave it, so one that only a previewed
- * merge lands does not skip. A 403/404 on a list, or on any deletion, returns
- * `skipped` too. It never throws, since cleanup must not fail the repo: any
+ * merge lands does not skip, and one that turns on an `unknown` merge returns
+ * `warning` with that entry's reason. A 403/404 on a list, or on any deletion,
+ * returns `skipped` too. It never throws, since cleanup must not fail the repo: any
  * other error returns `warning` with the error's message, and so does a list
  * that still shows as deletable an analysis this call already started a
  * deletion from, naming the analysis and its category.
