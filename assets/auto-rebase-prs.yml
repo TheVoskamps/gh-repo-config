@@ -305,26 +305,30 @@ on:
 #   - The PNPMFILE. Every regen and replay runs with --ignore-scripts, so
 #     no package script runs to read the CodeArtifact token. A PR head's
 #     .pnpmfile.cjs still runs under --ignore-scripts: pnpm loads its
-#     hooks in the regen process, where they can read the CodeArtifact
-#     token. They reach no App token, and cannot reach a later command
-#     through a git hook, the checkout's or the user's git
-#     configuration, or the runner's environment, path or output
-#     variables: the regen runs npm
-#     and pnpm in a copy of the tree with no .git, every git command in
-#     the regen step and the steps after it passes
+#     hooks in the regen, where they can read the CodeArtifact token. They
+#     reach no App token, and cannot reach a later command through a git
+#     hook, git configuration, the runner's file-command files, sudo, a
+#     PATH directory, or a background process. The regen step creates
+#     `lockfile-regen`, an unprivileged system user denied cron and at,
+#     and the regen script runs every npm and pnpm command as that user,
+#     in a copy of the tree with no .git that the user owns, and copies
+#     only the regenerated lockfiles back into the checkout. Before any
+#     PR's regen, the step checks as that user that it cannot run sudo
+#     and cannot write RUNNER_TEMP, the runner's file-command files, the
+#     checkout's .git, a directory on PATH or the Node and pnpm
+#     toolchain, and skips the pass where it can. After each PR's regen,
+#     the script kills every process that user owns before the next git
+#     command runs, and where one survives the step fails. Behind that,
+#     every git command in the regen step and the steps after it passes
 #     `-c core.hooksPath=/dev/null` and runs with
-#     GIT_CONFIG_GLOBAL=/dev/null and GIT_CONFIG_NOSYSTEM=1, so no hook
-#     and no user, XDG or system git config they write applies, the regen
+#     GIT_CONFIG_GLOBAL=/dev/null and GIT_CONFIG_NOSYSTEM=1, the regen
 #     script writes the checkout's .git/config back byte for byte after
-#     each PR's regen, so no `core.fsmonitor`, filter driver or
-#     `url.*.insteadOf` they add there applies later, and the regen
+#     each PR's regen, failing the step where it cannot, and the regen
 #     process runs with GITHUB_ENV, GITHUB_PATH and GITHUB_OUTPUT pointed
-#     at /dev/null, so what they write through those variables reaches no
-#     later step.
-#   - RESIDUAL RISK. Two paths stay open to a PR head's pnpmfile: it can
-#     write the runner's file-command files by their real path under
-#     $RUNNER_TEMP, bypassing the /dev/null variables, and it can leave a
-#     background process running into later steps.
+#     at /dev/null. `Set up pnpm` installs pnpm under the runner's tool
+#     cache, beside the Node `Set up Node` installs, rather than in the
+#     runner's home directory, which a runner image can close to other
+#     users, so that user can run the pnpm the job sets up.
 #
 # Auth: this workflow MUST run as the GitHub App "__APP_NAME__", not as
 # the default GITHUB_TOKEN. A push made with GITHUB_TOKEN does NOT
@@ -571,7 +575,9 @@ jobs:
 
       # The pnpm on PATH for the lockfile-regen pass, at the version the
       # default branch's root package.json pins; where it pins none, no
-      # pnpm is set up. The action is given no `version`: it reads the root
+      # pnpm is set up. Its `dest` is under the runner's tool cache, so the
+      # unprivileged user the regen runs pnpm as can reach it (see the
+      # header). The action is given no `version`: it reads the root
       # package.json's pnpm pin itself, an object `devEngines.packageManager`
       # first and `packageManager` second, and a `version` input would make
       # it fail wherever those two fields name different versions. It
@@ -593,6 +599,8 @@ jobs:
         if: ${{ steps.toolchain.outputs.pnpm != '' }}
         continue-on-error: true
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          dest: ${{ runner.tool_cache }}/setup-pnpm
 
       # The lockfile-regen pass's credential for a CodeArtifact-backed
       # registry; no-ops where `CODEARTIFACT_ROLE` is unset. Runs after
@@ -884,10 +892,10 @@ jobs:
           OWNER="${REPO%/*}"
           NAME="${REPO#*/}"
 
-          # A PR head's pnpmfile runs in the regen and can write a hook into
-          # .git/hooks or a user, XDG or system git config, so every git
-          # command here and in the steps after this one ignores all of
-          # them.
+          # Every git command here and in the steps after this one ignores
+          # hooks and the user, XDG and system git config, so none a PR
+          # head's pnpmfile wrote would apply to it, were the user the regen
+          # runs it as able to write them.
           git() { GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 command git -c core.hooksPath=/dev/null "$@"; }
           # The App token reaches only `gh` and, through remote_git, the
           # git commands that reach origin, each in that command's own
@@ -902,8 +910,8 @@ jobs:
               "$@"
           }
 
-          # Read before the first regen runs: a PR head's pnpmfile hooks run
-          # as this user and can rewrite any copy, so every PR's regen runs
+          # Read before the first regen runs, so no PR's regen can change a
+          # later one's scripts by rewriting a copy: every PR's regen runs
           # this text, never the file, and reads its root pnpm, and installs
           # dasel, with fresh files holding the toolchain script's and the
           # installer's text.
@@ -1010,6 +1018,63 @@ jobs:
             exit 0
           fi
 
+          # The regen script runs every npm and pnpm command against a PR
+          # head as REGEN_USER, which this step creates: a system user in
+          # no group but its own, with no sudo rights, home or login shell.
+          # Before any PR's regen, the step checks as that user that it
+          # cannot run sudo, and cannot write RUNNER_TEMP, the runner's
+          # file-command files, the checkout's .git/config or .git/hooks, a
+          # directory on PATH, the directory holding node, npm or pnpm, or
+          # any directory above one of them. Where it can, or the user
+          # cannot be created, the pass is skipped before any PR's regen.
+          REGEN_USER=lockfile-regen
+          if id -u "$REGEN_USER" >/dev/null 2>&1; then
+            echo "::error::A user named $REGEN_USER already exists, so the regen cannot run as a user this step created; skipping the lockfile-regen pass."
+            exit 0
+          fi
+          if ! sudo -n useradd --system --user-group --no-create-home --home-dir /nonexistent \
+            --shell /usr/sbin/nologin "$REGEN_USER"; then
+            echo "::error::Could not create the user $REGEN_USER the regen runs as; skipping the lockfile-regen pass."
+            exit 0
+          fi
+          # Denied cron and at, so no job it schedules starts a process after
+          # the regen's processes are killed.
+          if ! printf '%s\n' "$REGEN_USER" | sudo -n tee -a /etc/cron.deny /etc/at.deny >/dev/null; then
+            echo "::error::Could not deny $REGEN_USER cron and at; skipping the lockfile-regen pass."
+            exit 0
+          fi
+          guarded=("${RUNNER_TEMP:-}" "${GITHUB_ENV:-}" "${GITHUB_PATH:-}" "${GITHUB_OUTPUT:-}" \
+            "${GITHUB_STATE:-}" "${GITHUB_STEP_SUMMARY:-}" "$PWD/.git/config" "$PWD/.git/hooks")
+          IFS=: read -r -a path_dirs <<< "$PATH"
+          guarded+=("${path_dirs[@]}")
+          for tool in node npm pnpm; do
+            if tool_path="$(command -v "$tool")"; then
+              resolved="$(readlink -f "$tool_path")" || resolved="$tool_path"
+              guarded+=("$(dirname "$resolved")")
+            fi
+          done
+          writable=()
+          for target in "${guarded[@]}"; do
+            while [ -n "$target" ]; do
+              if sudo -n -u "$REGEN_USER" -- test -w "$target"; then
+                writable+=("$target")
+              fi
+              if [ "$target" = / ] || [ "$target" = . ]; then
+                break
+              fi
+              target="$(dirname "$target")"
+            done
+          done
+          if [ "${#writable[@]}" -gt 0 ]; then
+            echo "::error::$REGEN_USER can write ${writable[*]}; skipping the lockfile-regen pass."
+            exit 0
+          fi
+          if sudo -n -u "$REGEN_USER" -- sudo -n true >/dev/null 2>&1; then
+            echo "::error::$REGEN_USER can run sudo; skipping the lockfile-regen pass."
+            exit 0
+          fi
+          export REGEN_USER
+
           # Removes the current PR's toolchain-versions.sh and
           # install-dasel.sh copies, whichever exist. Each iteration that
           # creates one runs it before moving on, and the EXIT trap runs it
@@ -1065,23 +1130,34 @@ jobs:
             # branch ref locally (same pattern as the rebase loop).
             git checkout -B "auto-regen-$PR_NUMBER" --no-track "origin/$HEAD_REF"
 
-            # The regen script mutates only the lockfiles in the working
-            # tree and signals via exit code:
+            # Of the working tree, the regen script writes only the
+            # regenerated lockfiles, and of .git only the config, which it
+            # writes back as it found it; its git commands are
+            # `git ls-files` and `git rev-parse`. It runs npm and pnpm as
+            # REGEN_USER and kills every process that user owns before it
+            # exits. It signals via exit code:
             #   0 -- one or more lockfiles regenerated and replay cleanly;
             #        commit + force-push.
             #   1 -- a lockfile is unfixable: its replay failed without
             #        the desync signature, its regen failed or left the
             #        replay red, no pnpm can be run and nothing pins one
             #        for it, a nested `packageManager` field cannot be
-            #        read, dasel could not be installed for the root pnpm
-            #        read, toolchain-versions.sh rejected the PR head's
-            #        root pnpm pin or failed, its pin names a pnpm version
-            #        the script cannot install or whose tarball does not
-            #        match the pin's hash, its regenerated lockfile cannot
-            #        be copied back, or its directory tracks both
+            #        read or carries a malformed sha512 hash, dasel could
+            #        not be installed for the root pnpm read,
+            #        toolchain-versions.sh rejected the PR head's root pnpm
+            #        pin or failed, its pin names a pnpm version the script
+            #        cannot install or whose tarball does not match the
+            #        pin's hash, its regenerated lockfile cannot be copied
+            #        back or is a symlink, or its directory tracks both
             #        package-lock.json and pnpm-lock.yaml; leave for a
             #        human.
+            #   2 -- it ran no npm or pnpm: an input is missing, or the
+            #        tree could not be copied; leave for a human.
             #   3 -- nothing to do (no desync); leave alone.
+            #   4 -- a process REGEN_USER owns survived, or the checkout's
+            #        git config could not be written back; the step runs
+            #        no further git command and fails, which skips the
+            #        REST-merge pass.
             #
             # The script takes the PR's root pnpm from TOOLCHAIN_VERSIONS,
             # run against the PR head checkout, first running INSTALL_DASEL
@@ -1163,6 +1239,9 @@ jobs:
               echo "PR #$PR_NUMBER: no lockfile desync to fix; leaving alone"
             elif [ "$REGEN_RC" -eq 1 ]; then
               echo "PR #$PR_NUMBER: a lockfile is unfixable by regeneration (the regen output above names each one and why); leaving for a human"
+            elif [ "$REGEN_RC" -eq 4 ]; then
+              echo "::error::PR #$PR_NUMBER: the lockfile-regen script could not contain the regen (its output above says why); running no further git command and failing the job."
+              exit 1
             else
               echo "PR #$PR_NUMBER: the lockfile-regen script failed with exit $REGEN_RC; leaving for a human"
             fi
@@ -1291,9 +1370,10 @@ jobs:
           OWNER="${REPO%/*}"
           NAME="${REPO#*/}"
 
-          # A PR head's pnpmfile, run by the lockfile regen before this
-          # step, can write a hook into .git/hooks or a user, XDG or system
-          # git config, so every git command here ignores all of them.
+          # Every git command here ignores hooks and the user, XDG and
+          # system git config, so none a PR head's pnpmfile wrote in the
+          # lockfile regen before this step would apply to it, were the user
+          # the regen runs it as able to write them.
           git() { GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 command git -c core.hooksPath=/dev/null "$@"; }
           # The App token reaches only `gh` and, through remote_git, the
           # git commands that reach origin, each in that command's own

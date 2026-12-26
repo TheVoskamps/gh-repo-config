@@ -80,7 +80,9 @@
 #     root ROOT_PNPM_SHA512 -- is installed only from a tarball `npm pack`
 #     fetched whose SHA-512 is that hex; on a mismatch nothing is
 #     installed and the manifest fails its check, naming the pinned
-#     version and the mismatch. A
+#     version and the mismatch. A nested pin whose suffix holds `sha512.`
+#     but is not `+sha512.<hex>` fails its manifest's check, and nothing
+#     is installed or run for it. A
 #     manifest that pins no pnpm where no pnpm can be run fails its check,
 #     saying to pin pnpm in the root package.json's `packageManager`, and
 #     runs no install.
@@ -285,10 +287,12 @@ sha512_hex() {
 # install_pinned_pnpm <manifest> <version> <source> <sha512>: set PNPM_CMD
 # to a pnpm at <version>, which <source> pins, installed with npm under
 # PINNED_PNPM_ROOT. npm runs from /, so no project's .npmrc chooses the
-# registry, and only a release version (MAJOR.MINOR.PATCH with an
-# optional prerelease) is installed, so a pin naming a URL, a path or a
-# dist-tag never fetches anything but a pnpm release. With no <sha512>,
-# `pnpm@<version>` is installed the first time a manifest pins it. With
+# registry, and only a release version (MAJOR.MINOR.PATCH, no component
+# with a leading zero, with an optional prerelease) is installed, so a pin
+# naming a URL, a path or a dist-tag never fetches anything but a pnpm
+# release, and the tarball `npm pack` writes is named by <version> as
+# given. With no <sha512>, `pnpm@<version>` is installed the first time a
+# manifest pins it. With
 # one, `npm pack` fetches the tarball into a fresh directory, which runs
 # nothing, and that tarball is installed only when its SHA-512 is
 # <sha512>; on a mismatch, print an error naming <manifest>, <version>
@@ -297,7 +301,7 @@ sha512_hex() {
 # <manifest>, <version> and <source> and fail.
 install_pinned_pnpm() {
   local manifest="$1" version="$2" source="$3" sha512="$4" prefix reported pack actual
-  local release='^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$'
+  local release='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.]+)?$'
   local failed="::error file=$manifest::Could not install pnpm $version, which $source pins for $manifest; running no pnpm install for it."
   if ! [[ "$version" =~ $release ]]; then
     echo "$failed"
@@ -368,10 +372,19 @@ select_pnpm() {
     case "$pm" in
       pnpm@*)
         # `packageManager` is `pnpm@<version>[+<integrity>]`, where the
-        # integrity `sha512.<hex>` is checked on install.
+        # integrity `sha512.<hex>` is checked on install. A suffix that
+        # holds `sha512.` but is not `sha512.<hex>` is refused, as
+        # toolchain-versions.sh refuses it on the root's pin.
         pinned="${pm#pnpm@}"
         case "$pinned" in
-          *+sha512.*) sha512="${pinned#*+sha512.}" ;;
+          *+*)
+            if [[ ${pinned#*+} =~ ^sha512[.]([0-9A-Fa-f]+)$ ]]; then
+              sha512="${BASH_REMATCH[1]}"
+            elif [[ ${pinned#*+} == *sha512.* ]]; then
+              echo "::error file=$manifest::The packageManager pin $pm for $manifest carries a sha512 hash that is not +sha512.<hex>; running no pnpm install for it."
+              return 1
+            fi
+            ;;
         esac
         pinned="${pinned%%+*}"
         source=packageManager
