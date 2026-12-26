@@ -1,10 +1,16 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { createServer } from "node:http";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import {
   runSweep,
   runSweepFromEnv,
   convergeGhasSettings,
   convergeDefaultSetup,
+  deleteStaleConfigurations,
+  CodeScanningClient,
   convergeDoNotMergeLabel,
   LabelsClient,
   DO_NOT_MERGE_LABEL,
@@ -843,8 +849,17 @@ test("runSweepFromEnv drives runSweep against the real CURRENT_VERSION", async (
     assert.equal(report.defaultSetupResults.length, 1);
     assert.equal(report.defaultSetupResults[0].repo, "fixture-behind");
     assert.equal(report.defaultSetupResults[0].result.outcome, "changed");
-    assert.deepEqual(report.defaultSetupResults[0].result.staleConfigurationsDeleted, [
-      "/language:actions",
+    // Its stale configurations are deleted. fixture-current, stamped and so
+    // not converged, is still read, and its default setup is `configured`.
+    assert.deepEqual(report.staleConfigurationsResults, [
+      { repo: "fixture-behind", result: { deleted: ["/language:actions"] } },
+      {
+        repo: "fixture-current",
+        result: {
+          deleted: [],
+          skipped: "default setup is configured, and the deletion requires not-configured",
+        },
+      },
     ]);
     assert.ok(!calls.some((c) => c.method === "DELETE" && c.url.endsWith("/analyses/12")));
 
@@ -1258,404 +1273,496 @@ test("dryRun is passed through to evaluateAndMerge so the merge pass never issue
   assert.deepEqual(report.stamped, []); // dryRun symmetry with stamping
 });
 
-// Stale `/language:*` configuration deletion after the merge pass. Each
-// repo is behind and opens a converger PR; `merges` names the repos whose
-// PR the merge pass merges. `defaultSetup` stands in for the default-setup
-// step, which runs before that merge, and `deleteStale` for the post-merge
-// deletion. `privateRepos` names the repos the GHAS step reports private,
-// and `codeSecurityRead` is the Code Security schema default's read.
-function staleRerunSweep({
-  repos,
-  merges,
-  defaultSetup,
-  deleteStale,
-  privateRepos = [],
-  codeSecurityRead,
-}) {
+// The stale `/language:*` CodeQL configuration cleanup, driven through the
+// real default-setup step and deletion against an in-memory GitHub. Each
+// repo is behind unless its `version` says otherwise, has default setup
+// `not-configured`, and holds one `/language:go` analysis, 9, beside the
+// shipped workflow. `override` answers a request in place of that state,
+// `sticky` keeps the analysis listed after its deletion, and `pr` has the
+// converge open a PR that the merge pass merges, which lands the workflow.
+// The state outlives a sweep, stamps included, so `sweep` can run again.
+function cleanupOrg(repos) {
   const events = [];
+  const logs = [];
+  const state = new Map(
+    repos.map((r) => [
+      r.repo,
+      {
+        mode: "opt-in",
+        version: "0.1.0",
+        defaultSetup: "not-configured",
+        workflow: true,
+        listed: true,
+        ...r,
+      },
+    ]),
+  );
+  const answer = (status, body = {}) => ({
+    ok: status < 300,
+    status,
+    statusText: String(status),
+    json: async () => body,
+    text: async () => JSON.stringify(body),
+  });
+  const codeScanning = new CodeScanningClient({
+    token: "t",
+    apiBase: "https://api",
+    fetch: async (url, init = {}) => {
+      const method = init.method ?? "GET";
+      const [, repo, path] = /^https:\/\/api\/repos\/O\/([^/]+)(.*)$/.exec(url);
+      const at = state.get(repo);
+      const overridden = at.override?.(method, path);
+      if (overridden !== undefined) return answer(...overridden);
+      if (path === "") return answer(200, { default_branch: "main" });
+      if (path.startsWith("/contents/.github/workflows/codeql.yml")) {
+        if (!at.workflow) return answer(404);
+        const content = Buffer.from("jobs:\n  codeql-required:\n").toString("base64");
+        return answer(200, { type: "file", encoding: "base64", content });
+      }
+      if (path === "/code-scanning/default-setup") {
+        if (method === "PATCH") at.defaultSetup = "not-configured";
+        return answer(200, { state: at.defaultSetup });
+      }
+      if (path.startsWith("/code-scanning/analyses?")) {
+        return answer(200, at.listed ? [{ id: 9, category: "/language:go", deletable: true }] : []);
+      }
+      if (path === "/code-scanning/analyses/9?confirm_delete" && method === "DELETE") {
+        events.push(`delete ${repo}`);
+        if (!at.sticky) at.listed = false;
+        return answer(200, { next_analysis_url: null, confirm_delete_url: null });
+      }
+      throw new Error(`unexpected fetch: ${method} ${url}`);
+    },
+  });
   const client = fakeClient({
     defaultMode: "opt-out",
-    codeSecurityRead,
-    repos: repos.map((repo) => ({ repo, mode: "opt-in", version: "0.1.0" })),
-    stampVersionImpl: async (names) => {
-      events.push(`stamp ${names.join(",")}`);
+    repos: [...state.values()],
+    stampVersionImpl: async (names, version) => {
+      for (const name of names) {
+        state.get(name).version = version;
+        events.push(`stamp ${name}`);
+      }
     },
   });
-  const openPr = (repo) => ({
-    number: 1,
-    headSha: `sha-${repo}`,
-    headRef: "converger/work",
-    baseRef: "main",
-    authorLogin: "test-converger[bot]",
-    authorType: "Bot",
-  });
+  client.clearVersion = async (repo) => {
+    if (state.get(repo).clearFails) throw new Error("Failed to clear: 500");
+    events.push(`clear ${repo}`);
+  };
   const mergeClient = {
-    listOwnOpenPullRequests: async (org, repo) => [openPr(repo)],
+    listOwnOpenPullRequests: async (org, repo) =>
+      state.get(repo).pr
+        ? [{ number: 1, headSha: "s", headRef: "gh-repo-config/converge", baseRef: "main" }]
+        : [],
     evaluateAndMerge: async (org, repo, pr) => {
-      const outcome = merges.includes(repo) ? "merged" : "pending";
-      events.push(`${outcome} ${repo}`);
-      return { pr, outcome, checks: [], reason: outcome };
+      events.push(`merge ${repo}`);
+      state.get(repo).workflow = true;
+      return { pr, outcome: "merged", checks: [], reason: "merged" };
     },
   };
-  const options = {
-    log: () => {},
-    mergeClient,
-    appSlug: "test-converger",
-    converge: () => ({
-      noop: false,
-      changed: [".github/workflows/codeql.yml"],
-      pullRequest: { number: 1, url: "u" },
-    }),
-    convergeGhas: (repo) => ({
-      noop: true,
-      results: [],
-      privateRepo: privateRepos.includes(repo),
-      codeSecurityEnabled: false,
-      codeSecurityEnabledThisPass: false,
-    }),
-    convergeDefaultSetup: (repo) => {
-      events.push(`default-setup ${repo}`);
-      return defaultSetup(repo);
-    },
-    deleteStaleConfigurations: async (repo) => {
-      events.push(`delete ${repo}`);
-      return deleteStale(repo);
-    },
-    convergeRuleset: (repo) => {
-      events.push(`ruleset ${repo}`);
-    },
+  const sweep = (options = {}) => {
+    const dryRun = options.dryRun ?? false;
+    return runSweep(client, "O", V, {
+      log: (line) => logs.push(line),
+      mergeClient,
+      appSlug: "test-converger",
+      converge: (repo) =>
+        state.get(repo).pr
+          ? { noop: false, changed: ["f"], pullRequest: { number: 1, url: "u" } }
+          : { noop: true, changed: [] },
+      convergeDefaultSetup: (repo) => convergeDefaultSetup(codeScanning, "O", repo, dryRun),
+      deleteStaleConfigurations: (repo, confirmed) =>
+        deleteStaleConfigurations(codeScanning, "O", repo, dryRun, confirmed),
+      convergeRuleset: (repo) => {
+        events.push(`ruleset ${repo}`);
+      },
+      ...options,
+    });
   };
-  return { client, events, options };
+  return { events, logs, state, sweep };
 }
 
-const GUARD_SKIP =
-  "the default branch has no .github/workflows/codeql.yml with a codeql-required job";
+const onList = (method, path) => path.startsWith("/code-scanning/analyses?");
+const onDelete = (method) => method === "DELETE";
+const onDefaultSetup = (verb) => (method, path) =>
+  method === verb && path === "/code-scanning/default-setup";
+const deletionsIn = (events) => events.filter((e) => e.startsWith("delete "));
 
-test("a repo whose codeql.yml merges in the merge pass has its /language:* configurations deleted before it is stamped", async () => {
-  const { client, events, options } = staleRerunSweep({
-    repos: ["fixture-a"],
-    merges: ["fixture-a"],
-    defaultSetup: () => ({
-      outcome: "changed",
-      reason: "was configured → not-configured",
-      staleConfigurationsDeleted: [],
-      staleConfigurationsSkipped: GUARD_SKIP,
-    }),
-    deleteStale: () => ({ deleted: ["/language:python", "/language:actions"] }),
-  });
-
-  const report = await runSweep(client, "TheVoskamps", V, options);
-
-  assert.deepEqual(events, [
-    "default-setup fixture-a",
-    "merged fixture-a",
-    "delete fixture-a",
-    "ruleset fixture-a",
-    "stamp fixture-a",
-  ]);
-  assert.deepEqual(report.stamped, ["fixture-a"]);
-  assert.deepEqual(report.defaultSetupResults, [
-    {
-      repo: "fixture-a",
-      result: {
-        outcome: "changed",
-        reason: "was configured → not-configured",
-        staleConfigurationsDeleted: ["/language:python", "/language:actions"],
+for (const [name, matches] of [
+  ["stale-analysis list", onList],
+  ["stale-analysis delete", onDelete],
+  ["default branch read", (method, path) => path === ""],
+  ["workflow read", (method, path) => path.startsWith("/contents/")],
+]) {
+  test(`a non-ok status from the ${name} is a warning, and the repo is stamped`, async () => {
+    const { logs, sweep } = cleanupOrg([
+      {
+        repo: "fixture-a",
+        override: (...request) =>
+          matches(...request) ? [400, { message: "Refused." }] : undefined,
       },
-    },
+    ]);
+
+    const report = await sweep();
+
+    assert.deepEqual(report.stamped, ["fixture-a"]);
+    assert.deepEqual(report.failed, []);
+    const [{ repo, result }] = report.staleConfigurationsResults;
+    assert.equal(repo, "fixture-a");
+    assert.match(result.warning, /: 400 400: \{"message":"Refused\."\}$/);
+    assert.ok(logs.some((l) => l.startsWith("  fixture-a: ") && l.includes(result.warning)));
+  });
+
+  test(`a failed request on the ${name} is a warning, and the repo is stamped`, async () => {
+    const { sweep } = cleanupOrg([
+      {
+        repo: "fixture-a",
+        override: (...request) => {
+          if (matches(...request)) throw new TypeError("fetch failed");
+        },
+      },
+    ]);
+
+    const report = await sweep();
+
+    assert.deepEqual(report.stamped, ["fixture-a"]);
+    assert.deepEqual(report.failed, []);
+    assert.deepEqual(report.staleConfigurationsResults, [
+      { repo: "fixture-a", result: { deleted: [], warning: "fetch failed" } },
+    ]);
+  });
+}
+
+test("an analysis still deletable after its deletion is a warning naming it and its category, and the repo is stamped", async () => {
+  const { logs, sweep } = cleanupOrg([{ repo: "fixture-a", sticky: true }]);
+
+  const report = await sweep();
+
+  const warning = "analysis 9 in /language:go is still deletable after its deletion";
+  assert.deepEqual(report.stamped, ["fixture-a"]);
+  assert.deepEqual(report.converged, ["fixture-a"]);
+  assert.deepEqual(report.failed, []);
+  assert.deepEqual(report.staleConfigurationsResults, [
+    { repo: "fixture-a", result: { deleted: [], warning } },
   ]);
+  assert.ok(logs.some((l) => l.startsWith("  fixture-a: ") && l.includes(warning)));
 });
 
-test("the post-merge deletion keeps what the default-setup step deleted, and reports its own skip", async () => {
-  const { client, options } = staleRerunSweep({
-    repos: ["fixture-a"],
-    merges: ["fixture-a"],
-    defaultSetup: () => ({
-      outcome: "already-converged",
-      staleConfigurationsDeleted: ["/language:go"],
-    }),
-    deleteStale: () => ({
-      deleted: ["/language:go", "/language:ruby"],
-      skipped: "code scanning analysis deletion unavailable (403) at /language:swift",
-    }),
-  });
+for (const status of [403, 404]) {
+  for (const [name, matches, skipped] of [
+    ["analyses list", onList, `code scanning analyses unavailable (${status})`],
+    ["delete", onDelete, `code scanning analysis deletion unavailable (${status}) at /language:go`],
+  ]) {
+    test(`a ${status} from the ${name} is a skipped cleanup, and the repo is stamped`, async () => {
+      const { sweep } = cleanupOrg([
+        {
+          repo: "fixture-a",
+          override: (...request) => (matches(...request) ? [status] : undefined),
+        },
+      ]);
 
-  const report = await runSweep(client, "TheVoskamps", V, options);
+      const report = await sweep();
 
-  assert.deepEqual(report.defaultSetupResults[0].result, {
-    outcome: "already-converged",
-    staleConfigurationsDeleted: ["/language:go", "/language:ruby"],
-    staleConfigurationsSkipped:
-      "code scanning analysis deletion unavailable (403) at /language:swift",
-  });
-  assert.deepEqual(report.stamped, ["fixture-a"]);
-});
-
-const STILL_DELETABLE = {
-  deleted: [],
-  skipped: "analysis 9 in /language:go is still deletable after its deletion",
-  unfinished: true,
-};
-
-test("a repo whose post-merge deletion is unfinished is converged but left unstamped", async () => {
-  const { client, events, options } = staleRerunSweep({
-    repos: ["fixture-a", "fixture-b"],
-    merges: ["fixture-a", "fixture-b"],
-    defaultSetup: () => ({ outcome: "already-converged", staleConfigurationsDeleted: [] }),
-    deleteStale: (repo) => (repo === "fixture-a" ? STILL_DELETABLE : { deleted: [] }),
-  });
-
-  const report = await runSweep(client, "TheVoskamps", V, options);
-
-  assert.ok(events.includes("ruleset fixture-a"));
-  assert.deepEqual(report.stamped, ["fixture-b"]);
-  assert.deepEqual(report.converged, ["fixture-b"]);
-  assert.deepEqual(report.failed, []);
-  assert.equal(report.defaultSetupResults[0].result.staleConfigurationsUnfinished, true);
-  assert.deepEqual(report.staleConfigurationsUnfinished, ["fixture-a"]);
-});
-
-test("staleConfigurationsUnfinished keeps the default-setup results' order", async () => {
-  const { client, options } = staleRerunSweep({
-    repos: ["fixture-z", "fixture-m", "fixture-a"],
-    merges: ["fixture-z", "fixture-m", "fixture-a"],
-    defaultSetup: () => ({ outcome: "already-converged", staleConfigurationsDeleted: [] }),
-    deleteStale: (repo) => (repo === "fixture-m" ? { deleted: [] } : STILL_DELETABLE),
-  });
-
-  const report = await runSweep(client, "TheVoskamps", V, options);
-
-  assert.deepEqual(report.staleConfigurationsUnfinished, ["fixture-z", "fixture-a"]);
-  assert.deepEqual(report.stamped, ["fixture-m"]);
-});
-
-test("a repo whose deletion is unfinished and whose ruleset then fails is both unfinished and failed", async () => {
-  const { client, options } = staleRerunSweep({
-    repos: ["fixture-a"],
-    merges: ["fixture-a"],
-    defaultSetup: () => ({ outcome: "already-converged", staleConfigurationsDeleted: [] }),
-    deleteStale: () => STILL_DELETABLE,
-  });
-  options.convergeRuleset = () => {
-    throw new Error("Failed to create ruleset: 500");
-  };
-
-  const report = await runSweep(client, "TheVoskamps", V, options);
-
-  assert.deepEqual(report.staleConfigurationsUnfinished, ["fixture-a"]);
-  assert.deepEqual(report.failed, ["fixture-a"]);
-  assert.deepEqual(report.stamped, []);
-});
-
-test("a private repo left unstamped for Code Security whose deletion is unfinished is on both lists", async () => {
-  const { client, options } = staleRerunSweep({
-    repos: ["fixture-a"],
-    merges: ["fixture-a"],
-    privateRepos: ["fixture-a"],
-    codeSecurityRead: { provenance: "not-defined" },
-    defaultSetup: () => ({ outcome: "already-converged", staleConfigurationsDeleted: [] }),
-    deleteStale: () => STILL_DELETABLE,
-  });
-
-  const report = await runSweep(client, "TheVoskamps", V, options);
-
-  assert.deepEqual(report.codeSecurityUnstamped, ["fixture-a"]);
-  assert.deepEqual(report.staleConfigurationsUnfinished, ["fixture-a"]);
-  assert.deepEqual(report.stamped, []);
-  assert.deepEqual(report.converged, []);
-});
-
-test("a dry run fills staleConfigurationsUnfinished as a real run does", async () => {
-  const { client, options } = staleRerunSweep({
-    repos: ["fixture-a", "fixture-b"],
-    merges: ["fixture-a", "fixture-b"],
-    defaultSetup: () => ({ outcome: "already-converged", staleConfigurationsDeleted: [] }),
-    deleteStale: (repo) => (repo === "fixture-a" ? STILL_DELETABLE : { deleted: [] }),
-  });
-  options.dryRun = true;
-
-  const report = await runSweep(client, "TheVoskamps", V, options);
-
-  assert.deepEqual(report.staleConfigurationsUnfinished, ["fixture-a"]);
-  assert.deepEqual(report.converged, ["fixture-b"]);
-  assert.deepEqual(report.stamped, []);
-});
-
-test("a repo whose default-setup step's deletion is unfinished is left unstamped", async () => {
-  const { client, options } = staleRerunSweep({
-    repos: ["fixture-a"],
-    merges: ["fixture-a"],
-    defaultSetup: () => ({
-      outcome: "already-converged",
-      staleConfigurationsDeleted: [],
-      staleConfigurationsSkipped: STILL_DELETABLE.skipped,
-      staleConfigurationsUnfinished: true,
-    }),
-    deleteStale: () => {
-      throw new Error("must not run");
-    },
-  });
-  delete options.deleteStaleConfigurations;
-
-  const report = await runSweep(client, "TheVoskamps", V, options);
-
-  assert.deepEqual(report.stamped, []);
-  assert.deepEqual(report.converged, []);
-  assert.deepEqual(report.failed, []);
-  assert.deepEqual(report.staleConfigurationsUnfinished, ["fixture-a"]);
-});
-
-test("a post-merge deletion that finishes clears the default-setup step's unfinished deletion", async () => {
-  const { client, options } = staleRerunSweep({
-    repos: ["fixture-a"],
-    merges: ["fixture-a"],
-    defaultSetup: () => ({
-      outcome: "already-converged",
-      staleConfigurationsDeleted: [],
-      staleConfigurationsSkipped: STILL_DELETABLE.skipped,
-      staleConfigurationsUnfinished: true,
-    }),
-    deleteStale: () => ({ deleted: ["/language:go"] }),
-  });
-
-  const report = await runSweep(client, "TheVoskamps", V, options);
-
-  assert.deepEqual(report.stamped, ["fixture-a"]);
-  assert.deepEqual(report.defaultSetupResults[0].result, {
-    outcome: "already-converged",
-    staleConfigurationsDeleted: ["/language:go"],
-  });
-  assert.deepEqual(report.staleConfigurationsUnfinished, []);
-});
-
-// Each way the post-merge deletion can end, after a default-setup step
-// whose deletion did or did not stop unfinished. Only a run that skips
-// nothing clears an unfinished deletion; a skipping run keeps it.
-const RERUN_ENDINGS = [
-  { name: "finishes", end: () => ({ deleted: ["/language:go"] }), keeps: false },
-  { name: "is unfinished", end: () => STILL_DELETABLE, keeps: true, sets: true },
-  {
-    name: "gets a 403 on its list",
-    end: () => ({ deleted: [], skipped: "code scanning analyses unavailable (403)" }),
-    keeps: true,
-  },
-  {
-    name: "gets a 404 on its list",
-    end: () => ({ deleted: [], skipped: "code scanning analyses unavailable (404)" }),
-    keeps: true,
-  },
-  {
-    name: "gets a 403 on a deletion",
-    end: () => ({
-      deleted: [],
-      skipped: "code scanning analysis deletion unavailable (403) at /language:go",
-    }),
-    keeps: true,
-  },
-  {
-    name: "gets a 404 on a deletion",
-    end: () => ({
-      deleted: [],
-      skipped: "code scanning analysis deletion unavailable (404) at /language:go",
-    }),
-    keeps: true,
-  },
-  {
-    name: "stops at the missing-workflow guard",
-    end: () => ({ deleted: [], skipped: GUARD_SKIP }),
-    keeps: true,
-  },
-  {
-    name: "throws",
-    end: () => {
-      throw new Error("Failed to list code-scanning analyses: 500");
-    },
-    throws: true,
-  },
-];
-
-for (const firstUnfinished of [true, false]) {
-  for (const { name, end, keeps, sets, throws } of RERUN_ENDINGS) {
-    const first = firstUnfinished ? "an unfinished" : "a finished";
-    test(`a post-merge deletion that ${name}, after ${first} default-setup deletion`, async () => {
-      const { client, options } = staleRerunSweep({
-        repos: ["fixture-a"],
-        merges: ["fixture-a"],
-        defaultSetup: () =>
-          firstUnfinished
-            ? {
-                outcome: "already-converged",
-                staleConfigurationsDeleted: [],
-                staleConfigurationsSkipped: STILL_DELETABLE.skipped,
-                staleConfigurationsUnfinished: true,
-              }
-            : { outcome: "already-converged", staleConfigurationsDeleted: [] },
-        deleteStale: end,
-      });
-
-      const report = await runSweep(client, "TheVoskamps", V, options);
-
-      const unfinished = sets === true || (firstUnfinished && keeps === true);
-      const stamped = throws !== true && !unfinished;
-      assert.deepEqual(report.stamped, stamped ? ["fixture-a"] : []);
-      assert.deepEqual(report.converged, stamped ? ["fixture-a"] : []);
-      assert.deepEqual(report.failed, throws === true ? ["fixture-a"] : []);
-      if (throws !== true) {
-        assert.equal(
-          report.defaultSetupResults[0].result.staleConfigurationsUnfinished,
-          unfinished ? true : undefined,
-        );
-        assert.deepEqual(report.staleConfigurationsUnfinished, unfinished ? ["fixture-a"] : []);
-      }
+      assert.deepEqual(report.stamped, ["fixture-a"]);
+      assert.deepEqual(report.failed, []);
+      assert.deepEqual(report.staleConfigurationsResults, [
+        { repo: "fixture-a", result: { deleted: [], skipped } },
+      ]);
     });
   }
 }
 
-test("the post-merge deletion skips a repo whose PR did not merge, or whose default setup was skipped", async () => {
-  const { client, events, options } = staleRerunSweep({
-    repos: ["fixture-open", "fixture-unavailable"],
-    merges: ["fixture-unavailable"],
-    defaultSetup: (repo) =>
-      repo === "fixture-unavailable"
-        ? {
-            outcome: "skipped",
-            reason: "code scanning unavailable (404)",
-            staleConfigurationsDeleted: [],
-          }
-        : { outcome: "already-converged", staleConfigurationsDeleted: [] },
-    deleteStale: () => {
-      throw new Error("must not run");
+test("a repo whose codeql.yml merges in the merge pass has its stale configurations deleted in that sweep", async () => {
+  const { events, sweep } = cleanupOrg([{ repo: "fixture-a", pr: true, workflow: false }]);
+
+  const report = await sweep();
+
+  assert.deepEqual(events, [
+    "clear fixture-a",
+    "merge fixture-a",
+    "ruleset fixture-a",
+    "stamp fixture-a",
+    "delete fixture-a",
+  ]);
+  assert.deepEqual(report.staleConfigurationsResults, [
+    { repo: "fixture-a", result: { deleted: ["/language:go"] } },
+  ]);
+});
+
+test("a cleanup error after a converger PR merges is a warning, and the repo is stamped", async () => {
+  const { sweep } = cleanupOrg([
+    {
+      repo: "fixture-a",
+      pr: true,
+      workflow: false,
+      override: (...request) => (onList(...request) ? [500] : undefined),
+    },
+  ]);
+
+  const report = await sweep();
+
+  assert.equal(report.merged.length, 1);
+  assert.deepEqual(report.stamped, ["fixture-a"]);
+  assert.deepEqual(report.failed, []);
+  assert.match(report.staleConfigurationsResults[0].result.warning, /500/);
+});
+
+test("a repo stamped current has its stale configurations deleted and its stamps left in place", async () => {
+  const { events, state, sweep } = cleanupOrg([{ repo: "fixture-current", version: V }]);
+
+  const report = await sweep();
+
+  assert.equal(report.skippedCurrent, 1);
+  // Neither a stamp write nor a clear.
+  assert.deepEqual(events, ["delete fixture-current"]);
+  assert.equal(state.get("fixture-current").version, V);
+  assert.deepEqual(report.staleConfigurationsResults, [
+    { repo: "fixture-current", result: { deleted: ["/language:go"] } },
+  ]);
+});
+
+test("a cleanup that fails is attempted again by the next sweep, on the repo by then stamped", async () => {
+  const { events, state, sweep } = cleanupOrg([
+    { repo: "fixture-a", override: (...request) => (onDelete(...request) ? [400] : undefined) },
+  ]);
+
+  const first = await sweep();
+  assert.match(first.staleConfigurationsResults[0].result.warning, /400/);
+  assert.deepEqual(first.stamped, ["fixture-a"]);
+
+  // Still failing: the warning recurs.
+  const second = await sweep();
+  assert.equal(second.skippedCurrent, 1);
+  assert.match(second.staleConfigurationsResults[0].result.warning, /400/);
+  assert.deepEqual(second.failed, []);
+
+  delete state.get("fixture-a").override;
+  const third = await sweep();
+  assert.deepEqual(third.staleConfigurationsResults, [
+    { repo: "fixture-a", result: { deleted: ["/language:go"] } },
+  ]);
+  assert.deepEqual(deletionsIn(events), ["delete fixture-a"]);
+});
+
+test("a stamped repo whose default setup is configured keeps its analyses", async () => {
+  const { events, state, sweep } = cleanupOrg([
+    { repo: "fixture-current", version: V, defaultSetup: "configured" },
+  ]);
+
+  const report = await sweep();
+
+  assert.deepEqual(events, []);
+  assert.equal(state.get("fixture-current").defaultSetup, "configured");
+  assert.match(report.staleConfigurationsResults[0].result.skipped, /default setup is configured/);
+  assert.equal(report.staleConfigurationsResults[0].result.warning, undefined);
+});
+
+for (const status of [403, 404]) {
+  test(`a ${status} on a stamped repo's default-setup read is a skipped cleanup with no warning`, async () => {
+    const { events, sweep } = cleanupOrg([
+      {
+        repo: "fixture-current",
+        version: V,
+        override: (...request) => (onDefaultSetup("GET")(...request) ? [status] : undefined),
+      },
+    ]);
+
+    const report = await sweep();
+
+    assert.deepEqual(events, []);
+    assert.deepEqual(report.failed, []);
+    assert.deepEqual(report.staleConfigurationsResults, [
+      {
+        repo: "fixture-current",
+        result: { deleted: [], skipped: `code scanning unavailable (${status})` },
+      },
+    ]);
+  });
+}
+
+test("any other error on a stamped repo's default-setup read is a warning that does not fail it", async () => {
+  const { events, sweep } = cleanupOrg([
+    {
+      repo: "fixture-current",
+      version: V,
+      override: (...request) => (onDefaultSetup("GET")(...request) ? [500] : undefined),
+    },
+  ]);
+
+  const report = await sweep();
+
+  assert.deepEqual(events, []);
+  assert.deepEqual(report.failed, []);
+  assert.match(report.staleConfigurationsResults[0].result.warning, /default-setup.*500/);
+});
+
+for (const verb of ["GET", "PATCH"]) {
+  test(`a 500 on a due repo's default-setup ${verb} fails the repo, unstamped, and deletes nothing`, async () => {
+    const { events, sweep } = cleanupOrg([
+      {
+        repo: "fixture-a",
+        defaultSetup: "configured",
+        override: (...request) => (onDefaultSetup(verb)(...request) ? [500] : undefined),
+      },
+    ]);
+
+    const report = await sweep();
+
+    assert.deepEqual(report.failed, ["fixture-a"]);
+    assert.match(report.results[0].reason, /default-setup convergence failed: .*500/);
+    assert.deepEqual(report.stamped, []);
+    assert.deepEqual(deletionsIn(events), []);
+  });
+}
+
+test("a repo without the shipped CodeQL workflow keeps its analyses, due or stamped", async () => {
+  const { events, sweep } = cleanupOrg([
+    { repo: "fixture-due", workflow: false },
+    { repo: "fixture-current", version: V, workflow: false },
+  ]);
+
+  const report = await sweep();
+
+  assert.deepEqual(deletionsIn(events), []);
+  for (const { result } of report.staleConfigurationsResults) {
+    assert.match(result.skipped, /codeql-required/);
+  }
+});
+
+test("a dry run deletes nothing and names what it would delete, on due and stamped repos alike", async () => {
+  const { events, logs, sweep } = cleanupOrg([
+    { repo: "fixture-due" },
+    // The real run would PATCH this one to not-configured before deleting.
+    { repo: "fixture-configured", defaultSetup: "configured" },
+    { repo: "fixture-current", version: V },
+  ]);
+
+  const report = await sweep({ dryRun: true });
+
+  assert.deepEqual(deletionsIn(events), []);
+  const names = ["fixture-due", "fixture-configured", "fixture-current"];
+  assert.deepEqual(
+    report.staleConfigurationsResults,
+    names.map((repo) => ({ repo, result: { deleted: ["/language:go"] } })),
+  );
+  for (const name of names) {
+    assert.ok(
+      logs.includes(`  ${name}: stale CodeQL configurations would be deleted: /language:go`),
+    );
+  }
+});
+
+test("the cleanup runs on every managed repo whose settings file was read, and on no other", async () => {
+  const { events, sweep } = cleanupOrg([
+    { repo: "fixture-unmanaged", mode: "opt-out" },
+    { repo: "fixture-unreadable" },
+    { repo: "fixture-converge-fails" },
+    { repo: "fixture-clear-fails", clearFails: true },
+  ]);
+
+  const report = await sweep({
+    readRepoConfig: (repo) => {
+      if (repo === "fixture-unreadable") throw new Error("invalid JSON");
+      return { config: {} };
+    },
+    converge: (repo) => {
+      if (repo === "fixture-converge-fails") throw new Error("boom");
     },
   });
 
-  const report = await runSweep(client, "TheVoskamps", V, options);
-
-  assert.ok(!events.some((e) => e.startsWith("delete ")));
-  assert.deepEqual(report.failed, []);
-  assert.deepEqual(report.rulesetDeferred, ["fixture-open"]);
-  assert.deepEqual(report.stamped, ["fixture-unavailable"]);
+  assert.deepEqual(deletionsIn(events), [
+    "delete fixture-converge-fails",
+    "delete fixture-clear-fails",
+  ]);
+  assert.deepEqual(report.stamped, []);
 });
 
-test("a post-merge deletion failure marks the repo failed and leaves it unstamped", async () => {
-  const { client, events, options } = staleRerunSweep({
-    repos: ["fixture-a", "fixture-b"],
-    merges: ["fixture-a", "fixture-b"],
-    defaultSetup: () => ({ outcome: "already-converged", staleConfigurationsDeleted: [] }),
-    deleteStale: (repo) => {
-      if (repo === "fixture-a") throw new Error("Failed to list code-scanning analyses: 500");
+test("a deletion step that throws is a warning on that repo, and the next repo's still runs", async () => {
+  const { sweep } = cleanupOrg([{ repo: "fixture-a" }, { repo: "fixture-b" }]);
+
+  const report = await sweep({
+    deleteStaleConfigurations: (repo) => {
+      if (repo === "fixture-a") throw new Error("boom");
       return { deleted: [] };
     },
   });
 
-  const report = await runSweep(client, "TheVoskamps", V, options);
+  assert.deepEqual(report.failed, []);
+  assert.deepEqual(report.stamped, ["fixture-a", "fixture-b"]);
+  assert.deepEqual(report.staleConfigurationsResults, [
+    { repo: "fixture-a", result: { deleted: [], warning: "boom" } },
+    { repo: "fixture-b", result: { deleted: [] } },
+  ]);
+});
 
-  assert.deepEqual(report.failed, ["fixture-a"]);
-  assert.match(
-    report.results.find((r) => r.repo === "fixture-a").reason,
-    /stale CodeQL configuration deletion failed: .*500/,
-  );
-  assert.ok(!events.includes("ruleset fixture-a"));
-  assert.deepEqual(report.stamped, ["fixture-b"]);
+test("the CLI names a repo with a cleanup warning in its summary, and exits zero", async () => {
+  // Answers the requests a sweep of one stamped repo makes, with a 500 on
+  // the analyses list.
+  const routes = [
+    [
+      /\/installations/,
+      200,
+      {
+        installations: [
+          {
+            app_id: 1,
+            app_slug: DEFAULT_PR_AUTOMATION_IDENTITY.appName,
+            permissions: PR_AUTOMATION_REQUIRED_PERMISSIONS,
+          },
+        ],
+      },
+    ],
+    [/\/properties\/schema\//, 200, { default_value: "opt-in" }],
+    [
+      /\/properties\/values/,
+      200,
+      [
+        {
+          repository_name: "fixture-current",
+          properties: [{ property_name: "gh-repo-config-version", value: CURRENT_VERSION }],
+        },
+      ],
+    ],
+    [/\/contents\/\.github\/gh-repo-config\.json/, 404, {}],
+    [/\/pulls\?/, 200, []],
+    [/\/code-scanning\/default-setup$/, 200, { state: "not-configured" }],
+    [
+      /\/contents\/\.github\/workflows\/codeql\.yml/,
+      200,
+      { type: "file", content: " codeql-required:" },
+    ],
+    [/\/code-scanning\/analyses\?/, 500, { message: "Server trouble." }],
+    [/\/repos\/O\/fixture-current$/, 200, { default_branch: "main" }],
+  ];
+  const server = createServer((request, response) => {
+    const route = routes.find(([pattern]) => pattern.test(request.url));
+    const [, status, body] = route ?? [undefined, 418, { message: `unexpected ${request.url}` }];
+    response.writeHead(status, { "content-type": "application/json" });
+    response.end(JSON.stringify(body));
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  try {
+    // Rejects on a non-zero exit.
+    const { stdout } = await promisify(execFile)(
+      process.execPath,
+      [fileURLToPath(new URL("../bin/gh-repo-config.js", import.meta.url)), "sweep"],
+      {
+        env: {
+          GH_REPO_CONFIG_ORG: "O",
+          GH_REPO_CONFIG_TOKEN: "test-token",
+          GH_REPO_CONFIG_APP_SLUG: "test-converger",
+          GITHUB_API_URL: `http://127.0.0.1:${server.address().port}`,
+        },
+      },
+    );
+    const summary = stdout.slice(stdout.indexOf("Sweep complete:"));
+    assert.match(summary, /^Sweep complete: .* 0 failed, .* 1 stale CodeQL deletion warning\(s\)/);
+    assert.match(
+      summary,
+      /^ {2}fixture-current: warning: .*: 500 .*: \{"message":"Server trouble\."\}$/m,
+    );
+  } finally {
+    server.close();
+  }
 });
 
 // Issue #67: the default read reports provenance, so an operator can

@@ -66,9 +66,10 @@ export type DefaultSetupReadResult =
   | { readonly kind: "read"; readonly status: DefaultSetupStatus }
   /**
    * The endpoint returned a 403/404 — code scanning is not available on
-   * this repo/plan. Not thrown; the caller reports-and-skips the whole
-   * default-setup convergence for this repo, except that it fails a 403
-   * on a repo whose Code Security it expects on.
+   * this repo/plan. Not thrown; the default-setup convergence and the
+   * stale-configuration deletion each report-and-skip the repo, except
+   * that the convergence fails a 403 on a repo whose Code Security it
+   * expects on.
    */
   | { readonly kind: "unavailable"; readonly status: number };
 
@@ -156,8 +157,10 @@ export class CodeScanningClient {
    * unavailable) is reported as `unavailable` rather than thrown — the
    * caller report-and-skips this repo's default-setup convergence, or
    * fails it on a 403 when it expects Code Security on. Any
-   * other non-ok status is a real failure and throws (auth/scope errors
-   * must not be silently swallowed).
+   * other non-ok status is a real failure and throws with GitHub's
+   * response body (auth/scope errors must not be silently swallowed). A
+   * response with no `state` reads as `unknown`, never as
+   * `not-configured`, which is what permits deleting analyses.
    */
   async readDefaultSetup(owner: string, repo: string): Promise<DefaultSetupReadResult> {
     const url = `${this.apiBase}/repos/${owner}/${repo}/code-scanning/default-setup`;
@@ -167,14 +170,14 @@ export class CodeScanningClient {
     }
     if (!res.ok) {
       throw new Error(
-        `Failed to read code-scanning default-setup for ${owner}/${repo}: ${res.status} ${res.statusText}`,
+        `Failed to read code-scanning default-setup for ${owner}/${repo}: ${res.status} ${res.statusText}: ${await res.text()}`,
       );
     }
     const body = (await res.json()) as RawDefaultSetup;
     return {
       kind: "read",
       status: {
-        state: body.state ?? "not-configured",
+        state: body.state ?? "unknown",
         languages: body.languages ?? [],
       },
     };
@@ -198,7 +201,7 @@ export class CodeScanningClient {
   /**
    * Read the repo's default branch and the file at `path` on it. A 404 on
    * the file, or a path that is not a regular file, leaves `content`
-   * absent; any other non-ok status throws.
+   * absent; any other non-ok status throws with GitHub's response body.
    */
   async readDefaultBranchFile(
     owner: string,
@@ -210,7 +213,7 @@ export class CodeScanningClient {
     });
     if (!repoRes.ok) {
       throw new Error(
-        `Failed to read repo ${owner}/${repo}: ${repoRes.status} ${repoRes.statusText}`,
+        `Failed to read repo ${owner}/${repo}: ${repoRes.status} ${repoRes.statusText}: ${await repoRes.text()}`,
       );
     }
     const branch = ((await repoRes.json()) as RawRepo).default_branch;
@@ -224,7 +227,7 @@ export class CodeScanningClient {
     }
     if (!res.ok) {
       throw new Error(
-        `Failed to read ${path} from ${owner}/${repo}@${branch}: ${res.status} ${res.statusText}`,
+        `Failed to read ${path} from ${owner}/${repo}@${branch}: ${res.status} ${res.statusText}: ${await res.text()}`,
       );
     }
     // A directory at that path returns an array.
@@ -245,7 +248,8 @@ export class CodeScanningClient {
 
   /**
    * List every CodeQL analysis on `branch`, newest first, reading every
-   * page. A 403/404 is `unavailable`; any other non-ok status throws.
+   * page. A 403/404 is `unavailable`; any other non-ok status throws
+   * with GitHub's response body.
    */
   async listCodeqlAnalyses(
     owner: string,
@@ -264,7 +268,7 @@ export class CodeScanningClient {
       }
       if (!res.ok) {
         throw new Error(
-          `Failed to list code-scanning analyses for ${owner}/${repo}: ${res.status} ${res.statusText}`,
+          `Failed to list code-scanning analyses for ${owner}/${repo}: ${res.status} ${res.statusText}: ${await res.text()}`,
         );
       }
       const body = (await res.json()) as readonly RawAnalysis[];

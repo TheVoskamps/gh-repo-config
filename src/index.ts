@@ -99,6 +99,7 @@ export {
   type SweepConvergeResult,
   type SweepGhasResult,
   type SweepDefaultSetupResult,
+  type SweepStaleConfigurationsResult,
   type SweepLabelResult,
   type SweepRulesetResult,
   type SweepOptions,
