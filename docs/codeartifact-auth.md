@@ -266,9 +266,15 @@ than a failure because the action cannot tell whether the repo uses
 yarn Berry at all; where it does, the annotation sits beside the failed
 install of a scoped package.
 
-`$RUNNER_TEMP` is created and wiped per job, so the token cannot be
-committed and does not outlive the run. You do **not** need to add
-`.npmrc` to the repo's `.gitignore` for this action's sake.
+`$RUNNER_TEMP` is created and wiped per job, so the token the action
+writes cannot be committed, and the file it writes does not outlive the
+run. You do **not** need to add `.npmrc` to the repo's `.gitignore` for
+this action's sake.
+
+The lockfile-regen pass copies that file outside `$RUNNER_TEMP`, for the
+user its npm and pnpm run as. The copy is outside the working tree too,
+and a regen that is killed, or whose cleanup fails, leaves it on the
+runner.
 
 ### Coexisting with other registries
 
@@ -543,10 +549,35 @@ other steps write, so it keeps its write bits, and where
 `lockfile-regen` can write one among those `PATH` paths the pass is
 skipped.
 
-The step also adds `lockfile-regen` to `/etc/cron.deny` and
-`/etc/at.deny`, and it removes neither the user nor those entries. The
-root-owned directory holding the toolchain copy is removed when the
-step ends.
+The step creates the `lockfile-regen` user and, with it, a group of the
+same name, and adds the user to `/etc/cron.deny` and `/etc/at.deny`. It
+removes none of them.
+
+Outside the checkout and `$RUNNER_TEMP`, the step and the regen script
+it runs also write:
+
+- dasel, installed into `/usr/local/bin` the first time a PR head
+  tracks a pnpm lockfile and no dasel is on `PATH`, and left there;
+- npm's cache, in the home of the step's own user, wherever a regen
+  installs a pinned pnpm;
+- a root-owned directory the step makes as `/lockfile-regen.XXXXXX`,
+  holding the toolchain copy, each pinned pnpm, and each PR's work
+  directory;
+- whatever code a PR head names writes as `lockfile-regen` where that
+  user can write, a sticky directory such as `/tmp` included.
+
+A PR's work directory belongs to `lockfile-regen` and holds the copy of
+the head's tracked files, the `HOME` and `TMPDIR` npm and pnpm run
+with, and, where `NPM_CONFIG_USERCONFIG` is set, a copy of the file it
+names. Where the action configured CodeArtifact, that copy holds the
+CodeArtifact token, which the user must read to resolve.
+
+Of these, only the root-owned directory and what it holds are removed,
+each from a shell exit trap: a PR's work directory and pinned pnpms
+when that PR's regen ends, and the directory itself when the step ends.
+A work directory or root-owned directory that cannot be removed is left
+with a warning, and a step killed before its traps run removes nothing.
+Nothing removes what `lockfile-regen` wrote elsewhere.
 
 The job runs on `ubuntu-latest`, a hosted runner discarded with the
 job, so none of this outlasts it. On a runner that keeps its filesystem
@@ -557,7 +588,12 @@ between jobs, all of it persists:
 - the step refuses a `lockfile-regen` user it did not create, so every
   run after the one that created it writes an error and skips the
   lockfile-regen pass, wherever a gate-red PR brings it that far, until
-  that user is removed.
+  that user is removed;
+- dasel, the npm cache and anything `lockfile-regen` wrote outside its
+  work directory stay;
+- a `/lockfile-regen.XXXXXX` directory a failed removal or a killed
+  step left behind stays, with the copy of the CodeArtifact token in
+  any work directory still in it.
 
 ## Using the action from a repo-owned workflow
 
@@ -604,10 +640,15 @@ repos that accept fork PRs do not use CodeArtifact.
   attacker-controlled host receives no credentials.
 - Role ARNs are not secrets; the IAM trust policy is the control.
 - The minted token is masked in the log before it can reach any output
-  line, and never enters the working tree at all — it lives in
-  `$RUNNER_TEMP`, which the runner creates and wipes per job. The
-  can't-be-committed property is therefore structural, not asserted:
-  there is no in-tree path to get it wrong.
+  line, and never enters the working tree at all — the action writes
+  it to `$RUNNER_TEMP`, which the runner creates and wipes per job, and
+  the lockfile-regen pass's copy of it sits in a directory of its own
+  under `/`. The can't-be-committed property is therefore structural,
+  not asserted: there is no in-tree path to get it wrong.
+- That copy is outside `$RUNNER_TEMP`, so the runner's per-job wipe
+  does not remove it. The regen step removes it, and a step killed
+  before it does, or whose removal fails, leaves the token on a runner
+  that keeps its filesystem.
 - The `role` input reaches the shell as an environment variable, never
   interpolated into a `run:` body, so a crafted variable value cannot
   inject shell.
