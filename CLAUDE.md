@@ -3,11 +3,11 @@
 Org-wide repo-configuration converger: TypeScript, Node >=22, ESM. A
 scheduled sweep renders the payloads under `assets/` onto every managed
 repo in an org through one converger PR per repo, converges each repo's
-settings and `protect-main` ruleset through the API, and stamps the repo
-with this package's `version`, a hash of the org's
-`gh-repo-config.json`, and a hash of the repo's own optional settings
-file, `.github/gh-repo-config.json`. A repo is due when any of them has
-changed since its stamps.
+settings and its `protect-main` and `protect-automerge-branches` rulesets
+through the API, and stamps the repo with this package's `version`, a
+hash of the org's `gh-repo-config.json`, and a hash of the repo's own
+optional settings file, `.github/gh-repo-config.json`. A repo is due when
+any of them has changed since its stamps.
 
 ## Commands
 
@@ -31,8 +31,10 @@ message as a failed call, never as a grep that found nothing.
 
 A sweep, dry run included, throws before reading any repo when the
 PR-automation App is not installed on the org or lacks a permission its
-fanned-out workflows need. That preflight is
-`assertPrAutomationPermissions` in `src/converge/app-permissions.ts`.
+fanned-out workflows need, when the org config's
+`converger-identity.app-name` is not the App the sweep runs as, or when an
+App name in that config resolves to no App ID. Those checks are in
+`src/converge/app-permissions.ts`.
 
 ## Index
 

@@ -12,6 +12,10 @@
  * org-governed / bypass-union / code_quality-retry without a live API.
  * {@link convergeProtectMainRuleset} is the thin I/O orchestration on
  * top.
+ *
+ * Also the `protect-automerge-branches` ruleset, which lets only the Apps
+ * that own the branches whose pull requests merge unattended create or push
+ * to them ({@link convergeProtectAutomergeBranches}).
  */
 import { readAssetText } from "./assets.js";
 import type {
@@ -23,8 +27,11 @@ import type {
   RulesetsClient,
 } from "../github/rulesets.js";
 
-/** The ruleset name this converger owns. */
+/** The name of the default-branch ruleset this converger owns. */
 export const RULESET_NAME = "protect-main";
+
+/** The name of the ruleset this converger owns on the automated-merge branches. */
+export const AUTOMERGE_RULESET_NAME = "protect-automerge-branches";
 
 /** GitHub's symbolic ref for a repo's default branch. */
 const DEFAULT_BRANCH_SYMBOLIC = "~DEFAULT_BRANCH";
@@ -37,7 +44,7 @@ export type RulesetOutcome =
   /** An org-level ruleset governs the default branch; repo copy deleted/deferred. */
   | "org-governed";
 
-/** Full result of converging one repo's `protect-main` ruleset. */
+/** Full result of converging one of a repo's rulesets. */
 export interface RulesetConvergeResult {
   readonly outcome: RulesetOutcome;
   /** For `updated`: the field names that differed. */
@@ -597,4 +604,116 @@ async function writeWithCodeQualityRetry(
   throw new Error(
     "ruleset write still returned a code_quality 422 after dropping the code_quality rule",
   );
+}
+
+/**
+ * The `protect-automerge-branches` body: the shape
+ * `assets/protect-automerge-branches-ruleset.json` carries, with `appIds` as
+ * its whole bypass list. Each bypasses `always`, since these Apps push to
+ * the branches directly rather than through a pull request.
+ */
+export function buildAutomergeBranchesRuleset(appIds: readonly number[]): RulesetBody {
+  const template = JSON.parse(
+    readAssetText("protect-automerge-branches-ruleset.json"),
+  ) as RulesetBody;
+  return {
+    ...template,
+    bypass_actors: appIds.map((appId) => ({
+      actor_id: appId,
+      actor_type: "Integration",
+      bypass_mode: "always",
+    })),
+  };
+}
+
+/**
+ * Whether two rules of one type set the same parameters. An unset option and
+ * one that is `false` are the same: the asset leaves an option it does not
+ * grant unset, and the server may spell it either way.
+ */
+function ruleParamsEqual(a: RulesetRule, b: RulesetRule): boolean {
+  const keys = new Set([...Object.keys(a.parameters ?? {}), ...Object.keys(b.parameters ?? {})]);
+  return [...keys].every((key) =>
+    jsonEquals(a.parameters?.[key] ?? false, b.parameters?.[key] ?? false),
+  );
+}
+
+/**
+ * The fields of an existing `protect-automerge-branches` ruleset that differ
+ * from the desired body, empty when converged. Every compare is exact, the
+ * bypass list included: unlike on `protect-main`, an actor added by hand is
+ * drift, because each one is a way onto a branch that merges unreviewed.
+ */
+function automergeBranchesDiff(desired: RulesetBody, existing: ExistingRuleset): string[] {
+  const changed: string[] = [];
+  if (existing.target !== desired.target) {
+    changed.push("target");
+  }
+  if (existing.enforcement !== desired.enforcement) {
+    changed.push("enforcement");
+  }
+  for (const list of ["include", "exclude"] as const) {
+    const want = new Set(desired.conditions.ref_name[list]);
+    if (!setEquals(want, new Set(existing.conditions.ref_name[list]))) {
+      changed.push(`conditions.ref_name.${list}`);
+    }
+  }
+  const actors = (body: RulesetBody) => new Set(body.bypass_actors.map(bypassKey));
+  if (!setEquals(actors(desired), actors(existing))) {
+    changed.push("bypass_actors");
+  }
+  const rulesMatch =
+    setEquals(ruleTypes(desired), ruleTypes(existing)) &&
+    existing.rules.every((rule) => {
+      const desiredRule = findRule(desired, rule.type);
+      return desiredRule !== undefined && ruleParamsEqual(desiredRule, rule);
+    });
+  if (!rulesMatch) {
+    changed.push("rules");
+  }
+  return changed;
+}
+
+/**
+ * Converge one repo's `protect-automerge-branches` ruleset: create it when
+ * absent, replace it when any field differs, and leave it alone otherwise.
+ * It requires no status check, so it needs nothing on the default branch
+ * first. An org-level ruleset never stands in for it, since none is known to
+ * cover these branches.
+ *
+ * @param appIds the app_ids of the Apps that may create and push to the
+ *   branches. The caller resolves every one: an App left out is locked out.
+ * @param dryRun when `true`, decide and report without writing.
+ * @throws Error on any failed read or write.
+ */
+export async function convergeProtectAutomergeBranches(
+  client: RulesetsClient,
+  owner: string,
+  repo: string,
+  appIds: readonly number[],
+  dryRun: boolean,
+): Promise<RulesetConvergeResult> {
+  const desired = buildAutomergeBranchesRuleset(appIds);
+  const summary = (await client.listRulesets(owner, repo)).find(
+    (r) => r.name === AUTOMERGE_RULESET_NAME && r.source_type !== "Organization",
+  );
+
+  if (!summary) {
+    if (!dryRun) {
+      await writeWithCodeQualityRetry(desired, (body) => client.createRuleset(owner, repo, body));
+    }
+    return { outcome: "created" };
+  }
+
+  const existing = await client.getRuleset(owner, repo, summary.id);
+  const changedFields = automergeBranchesDiff(desired, existing);
+  if (changedFields.length === 0) {
+    return { outcome: "unchanged" };
+  }
+  if (!dryRun) {
+    await writeWithCodeQualityRetry(desired, (body) =>
+      client.updateRuleset(owner, repo, existing.id, body),
+    );
+  }
+  return { outcome: "updated", changedFields };
 }

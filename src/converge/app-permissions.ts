@@ -10,6 +10,10 @@
  * workflows need. The converger cannot grant a permission itself, and
  * workflows that half-work go unnoticed: an App lacking `issues: write`
  * merges a PR carrying a closing keyword and leaves the issue open.
+ *
+ * And the App name checks, which stop the sweep on an org config naming an
+ * App wrongly: its app_id would otherwise be missing from the bypass list
+ * of a ruleset that locks out everyone else.
  */
 import type { InstallationInfo } from "../github/rulesets.js";
 
@@ -132,4 +136,44 @@ export function assertPrAutomationPermissions(
         `grant and this check keeps failing.`,
     ].join("\n"),
   );
+}
+
+/**
+ * Throw unless `converger-identity.app-name` is the slug of the App the
+ * sweep runs as. Naming another App would shut the converger out of its own
+ * branches once the ruleset covering them is converged.
+ *
+ * @param configured the org config's `converger-identity.app-name`.
+ * @param appSlug the slug of the App whose token the sweep holds.
+ */
+export function assertConvergerIdentity(configured: string, appSlug: string): void {
+  if (configured !== appSlug) {
+    throw new Error(
+      `org config "converger-identity.app-name" is ${JSON.stringify(configured)}, but the ` +
+        `sweep runs as the App ${JSON.stringify(appSlug)}. Set it to that App's slug.`,
+    );
+  }
+}
+
+/**
+ * `appId`, or a thrown error naming the config key whose App did not
+ * resolve to one, so no ruleset is ever written with a bypass actor missing.
+ *
+ * @param key the org config key that named the App.
+ * @param slug the slug that key resolved to.
+ * @param lookup where the slug was looked up, as the error words it.
+ */
+export function requireAppId(
+  appId: number | undefined,
+  key: string,
+  slug: string,
+  lookup: string,
+): number {
+  if (appId === undefined) {
+    throw new Error(
+      `org config "${key}.app-name": ${JSON.stringify(slug)} does not resolve to an App ID, ` +
+        `because it is not the slug of an App ${lookup}.`,
+    );
+  }
+  return appId;
 }

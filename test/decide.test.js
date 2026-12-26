@@ -85,7 +85,7 @@ test("a matching config hash does not hide a behind version", () => {
   assert.equal(d.action, "converge");
 });
 
-test("with no config file the version alone decides, whatever hash the stamp carries", () => {
+test("with no config hash the version alone decides, whatever hash the stamp carries", () => {
   const action = (version) => decideRepo({ mode: "opt-in", version }, "opt-out", V).action;
   assert.equal(action(formatStamp(V, HASH)), "skip-current");
   assert.equal(action(formatStamp("0.1.0", HASH)), "converge");

@@ -1,15 +1,15 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import {
   runSweep,
   runSweepFromEnv,
+  readOrgConfig,
+  formatStamp,
   convergeGhasSettings,
   convergeDefaultSetup,
   deleteStaleConfigurations,
@@ -66,6 +66,14 @@ function fakeClient({ defaultMode, defaultModeRead, codeSecurityRead, repos, sta
 // Repo stamps written as "0.1.0" below are the behind case against
 // this V; a repo stamped at V itself is the skip-current case.
 const V = "9.9.9";
+
+// The org config every sweep driven from the environment reads, naming the
+// converger App `test-converger` and the Dependabot App `test-dependabot`.
+const ORG_CONFIG_FILE = fileURLToPath(new URL("fixtures/org-config.json", import.meta.url));
+const CURRENT_STAMP = formatStamp(
+  CURRENT_VERSION,
+  (await readOrgConfig(ORG_CONFIG_FILE)).configHash,
+);
 
 const SHIPPED_CODEQL_WORKFLOW = readFileSync(
   new URL("../assets/codeql.yml", import.meta.url),
@@ -404,6 +412,79 @@ test("a dry run reports the label it would create and writes nothing", async () 
   assert.deepEqual(report.failed, []);
 });
 
+/** Sweep one due repo, its converger PR opened and still waiting on a check. */
+function sweepWithOpenPr(options) {
+  const client = fakeClient({
+    defaultMode: "opt-out",
+    repos: [{ repo: "fixture-due", mode: "opt-in", version: "0.1.0" }],
+  });
+  const pr = { number: 1, headSha: "head", headRef: CONVERGE_BRANCH, baseRef: "main" };
+  const mergeClient = {
+    listOwnOpenPullRequests: async () => [pr],
+    evaluateAndMerge: async () => ({ pr, outcome: "awaiting-checks", checks: [], reason: "red" }),
+  };
+  return runSweep(client, "TheVoskamps", V, {
+    log: () => {},
+    converge: () => ({
+      changed: [".github/dependabot.yml"],
+      pullRequest: { number: 1, url: "https://example/pr/1", headSha: "head", draft: false },
+      noop: false,
+    }),
+    convergeRuleset: () => {
+      throw new Error("protect-main must wait for the PR");
+    },
+    mergeClient,
+    appSlug: "test-converger",
+    ...options,
+  });
+}
+
+test("protect-automerge-branches is converged while the repo's converger PR is still open", async () => {
+  const report = await sweepWithOpenPr({
+    convergeAutomergeRuleset: () => ({ outcome: "created" }),
+  });
+  assert.deepEqual(report.automergeRulesetResults, [
+    { repo: "fixture-due", result: { outcome: "created" } },
+  ]);
+  assert.deepEqual(report.rulesetDeferred, ["fixture-due"]);
+  assert.deepEqual(report.failed, []);
+});
+
+test("a protect-automerge-branches failure fails the repo, unstamped, and runs even when the other steps fail", async () => {
+  const client = fakeClient({
+    defaultMode: "opt-out",
+    repos: [
+      { repo: "fixture-due", mode: "opt-in", version: "0.1.0" },
+      { repo: "fixture-other", mode: "opt-in", version: "0.1.0" },
+    ],
+  });
+  const boom = () => {
+    throw new Error("boom");
+  };
+  const convergeAutomergeRuleset = (repo) =>
+    repo === "fixture-due" ? boom() : { outcome: "unchanged" };
+  const report = await runSweep(client, "TheVoskamps", V, {
+    log: () => {},
+    convergeAutomergeRuleset,
+  });
+  assert.deepEqual(report.failed, ["fixture-due"]);
+  assert.equal(
+    report.results[0].reason,
+    "protect-automerge-branches ruleset convergence failed: boom",
+  );
+  assert.deepEqual(report.stamped, ["fixture-other"]);
+
+  const othersFail = await runSweep(client, "TheVoskamps", V, {
+    log: () => {},
+    converge: boom,
+    convergeGhas: boom,
+    convergeDefaultSetup: boom,
+    convergeLabel: boom,
+    convergeAutomergeRuleset: () => ({ outcome: "created" }),
+  });
+  assert.equal(othersFail.automergeRulesetResults.length, 2);
+});
+
 test("a declared default of opt-in converges the unset repo", async () => {
   const client = fakeClient({
     defaultMode: "opt-in",
@@ -547,7 +628,7 @@ test("runSweepFromEnv drives runSweep against the real CURRENT_VERSION", async (
               { property_name: "gh-repo-config-mode", value: "opt-in" },
               {
                 property_name: "gh-repo-config-version",
-                value: CURRENT_VERSION,
+                value: CURRENT_STAMP,
               },
             ],
           },
@@ -686,8 +767,11 @@ test("runSweepFromEnv drives runSweep against the real CURRENT_VERSION", async (
         }),
       };
     }
-    // protect-main ruleset convergence (issue #16): no existing ruleset,
-    // no org ruleset governs, so the converger creates it.
+    if (url.endsWith("/apps/test-dependabot")) {
+      return { ok: true, status: 200, statusText: "OK", json: async () => ({ id: 7770001 }) };
+    }
+    // Ruleset convergence: no existing ruleset, and no org ruleset governs,
+    // so the converger creates both of its own.
     if (url.includes("/rulesets") && method === "GET" && !url.match(/\/rulesets\/\d+/)) {
       return { ok: true, status: 200, statusText: "OK", json: async () => [] };
     }
@@ -696,7 +780,7 @@ test("runSweepFromEnv drives runSweep against the real CURRENT_VERSION", async (
         ok: true,
         status: 201,
         statusText: "Created",
-        json: async () => ({ id: 42, name: "protect-main" }),
+        json: async () => ({ id: 42, name: JSON.parse(init.body).name }),
       };
     }
     // The real GHAS/merge-button settings-convergence step (issue #15)
@@ -819,6 +903,7 @@ test("runSweepFromEnv drives runSweep against the real CURRENT_VERSION", async (
       GH_REPO_CONFIG_ORG: "TheVoskamps",
       GH_REPO_CONFIG_TOKEN: "test-token",
       GH_REPO_CONFIG_APP_SLUG: "test-converger",
+      GH_REPO_CONFIG_FILE: ORG_CONFIG_FILE,
     });
 
     assert.equal(report.version, CURRENT_VERSION);
@@ -885,6 +970,9 @@ test("runSweepFromEnv drives runSweep against the real CURRENT_VERSION", async (
     assert.equal(report.rulesetResults[0].repo, "fixture-behind");
     assert.equal(report.rulesetResults[0].result.outcome, "created");
     assert.equal(report.rulesetResults[0].result.uninstalledApps, undefined);
+    assert.deepEqual(report.automergeRulesetResults, [
+      { repo: "fixture-behind", result: { outcome: "created" } },
+    ]);
 
     // Finding: runSweepFromEnv's converge callback must not discard the
     // ConvergeResult — the real convergeRepoFiles() write path opened a
@@ -945,6 +1033,7 @@ async function sweepAgainstInstallations(installations, extraEnv = {}) {
       GH_REPO_CONFIG_ORG: "TheVoskamps",
       GH_REPO_CONFIG_TOKEN: "test-token",
       GH_REPO_CONFIG_APP_SLUG: "test-converger",
+      GH_REPO_CONFIG_FILE: ORG_CONFIG_FILE,
       ...extraEnv,
     }).then(
       () => ({ error: undefined }),
@@ -2154,20 +2243,24 @@ test("a deletion step that throws is a warning on that repo, and the next repo's
   ]);
 });
 
-// The installations read every CLI sweep makes first, with the PR-automation
-// App granted everything its preflight requires.
-const INSTALLATIONS_ROUTE = [
-  /\/installations/,
-  200,
-  {
-    installations: [
-      {
-        app_id: 1,
-        app_slug: DEFAULT_PR_AUTOMATION_IDENTITY.appName,
-        permissions: PR_AUTOMATION_REQUIRED_PERMISSIONS,
-      },
-    ],
-  },
+// The App reads every CLI sweep makes first, with every App name resolving
+// and the PR-automation App granted everything its preflight requires.
+const APP_ROUTES = [
+  [
+    /\/installations/,
+    200,
+    {
+      installations: [
+        { app_id: 2, app_slug: "test-converger" },
+        {
+          app_id: 1,
+          app_slug: DEFAULT_PR_AUTOMATION_IDENTITY.appName,
+          permissions: PR_AUTOMATION_REQUIRED_PERMISSIONS,
+        },
+      ],
+    },
+  ],
+  [/\/apps\/test-dependabot$/, 200, { id: 3 }],
 ];
 
 // Run the CLI's `sweep` against a server answering each GET from the first
@@ -2196,6 +2289,7 @@ async function cliSummary(routes, env = {}) {
           GH_REPO_CONFIG_ORG: "O",
           GH_REPO_CONFIG_TOKEN: "test-token",
           GH_REPO_CONFIG_APP_SLUG: "test-converger",
+          GH_REPO_CONFIG_FILE: ORG_CONFIG_FILE,
           GITHUB_API_URL: `http://127.0.0.1:${server.address().port}`,
           ...env,
         },
@@ -2211,7 +2305,7 @@ test("the CLI names a repo with a cleanup warning in its summary, and exits zero
   // Answers the requests a sweep of one stamped repo makes, with a 500 on
   // the analyses list.
   const routes = [
-    INSTALLATIONS_ROUTE,
+    ...APP_ROUTES,
     [/\/properties\/schema\//, 200, { default_value: "opt-in" }],
     [
       /\/properties\/values/,
@@ -2219,7 +2313,7 @@ test("the CLI names a repo with a cleanup warning in its summary, and exits zero
       [
         {
           repository_name: "fixture-current",
-          properties: [{ property_name: "gh-repo-config-version", value: CURRENT_VERSION }],
+          properties: [{ property_name: "gh-repo-config-version", value: CURRENT_STAMP }],
         },
       ],
     ],
@@ -2248,7 +2342,7 @@ test("the CLI names a repo with a cleanup warning in its summary, and exits zero
 function cliDryRunSummary(routes = [], env = {}) {
   const all = [
     ...routes,
-    INSTALLATIONS_ROUTE,
+    ...APP_ROUTES,
     [/\/properties\/schema\//, 200, { default_value: "opt-in" }],
     [/\/properties\/values/, 200, [{ repository_name: "fixture-due", properties: [] }]],
     [/\/contents\//, 404, {}],
@@ -2274,6 +2368,7 @@ test("the CLI's dry-run summary counts the stamp and the merge that follow a PR 
   assert.match(summary, /^Sweep complete: 1 stamped, .* 0 failed, 1 PR\(s\) merged, 0 PR\(s\) /);
   assert.match(summary, / 0 ruleset\(s\) deferred, .*\(dry-run, no stamps or merges written\)$/m);
   assert.match(summary, /^ {2}fixture-due: protect-main ruleset created/m);
+  assert.match(summary, /^ {2}fixture-due: protect-automerge-branches ruleset created$/m);
 });
 
 const REQUIRES_CI = [
@@ -2295,25 +2390,21 @@ test("the CLI's dry-run summary counts a PR the real run would open and leave wa
     / 0 PR\(s\) merged, 1 PR\(s\) awaiting checks, 0 PR\(s\) held for a human, /,
   );
   assert.match(summary, / 1 ruleset\(s\) deferred, /);
+  // The ruleset that waits for no PR is previewed all the same.
+  assert.match(summary, /^ {2}fixture-due: protect-automerge-branches ruleset created$/m);
+  assert.doesNotMatch(summary, /protect-main ruleset created/);
 });
 
 test("the CLI's dry-run summary counts a PR the real run would open and hold for a human", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "gh-repo-config-"));
-  try {
-    const file = join(dir, "config.json");
-    writeFileSync(file, JSON.stringify({ "sweeper-update-policy": "manual" }));
-    const summary = await cliDryRunSummary([REQUIRES_CI], {
-      GH_REPO_CONFIG_FILE: file,
-      GH_REPO_CONFIG_SWEEPER_REPO: "O/fixture-due",
-    });
+  // The org config sets no sweeper-update-policy, which holds as `manual`.
+  const summary = await cliDryRunSummary([REQUIRES_CI], {
+    GH_REPO_CONFIG_SWEEPER_REPO: "O/fixture-due",
+  });
 
-    assert.match(
-      summary,
-      / 0 PR\(s\) merged, 0 PR\(s\) awaiting checks, 1 PR\(s\) held for a human, /,
-    );
-  } finally {
-    rmSync(dir, { recursive: true });
-  }
+  assert.match(
+    summary,
+    / 0 PR\(s\) merged, 0 PR\(s\) awaiting checks, 1 PR\(s\) held for a human, /,
+  );
 });
 
 test("the CLI's dry run exits zero while GitHub computes whether a PR merges, and says that is not known", async () => {

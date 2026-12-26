@@ -69,8 +69,8 @@ export interface RepoDecision {
 
 /**
  * The `gh-repo-config-version` value a converged repo is stamped with:
- * `<version>+cfg.<configHash>`, or the bare version when the sweep runs
- * with no org config file. The hash sits in semver build metadata, which
+ * `<version>+cfg.<configHash>`, or the bare version when no hash is
+ * given. The hash sits in semver build metadata, which
  * the version comparison ignores, so a converger that knows nothing of
  * it still reads the stamp's version.
  *
@@ -102,8 +102,8 @@ function stampConfigHash(stamp: string | undefined | null): string | undefined {
  * config edit that moves `version-pin` back to an older release must
  * reach every managed repo when that release runs.
  *
- * @param configHash the current org config file's hash. Absent means the
- *   sweep runs with no config file, and no config hash is asked for.
+ * @param configHash the current org config file's hash. Absent means no
+ *   config hash is asked for.
  * @param repoFileHash the hash of the repo's settings file as it now is.
  *   Absent means the repo has none, so a repo stamped with one is due.
  */

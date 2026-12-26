@@ -2,11 +2,14 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   convergeProtectMainRuleset,
+  convergeProtectAutomergeBranches,
+  buildAutomergeBranchesRuleset,
   buildDesiredRuleset,
   unionBypassActors,
   orgRulesetGoverns,
   rulesetSemanticDiff,
   RULESET_NAME,
+  AUTOMERGE_RULESET_NAME,
   DEFAULT_PR_AUTOMATION_IDENTITY,
 } from "../dist/index.js";
 
@@ -910,4 +913,153 @@ test("converge: a repo's required checks create no ruleset where an org ruleset 
   const args = [client, "O", "r", "main", APPS, false, ["ci"]];
   assert.equal((await convergeProtectMainRuleset(...args)).outcome, "org-governed");
   assert.deepEqual(calls, []);
+});
+
+// ---------------------------------------------------------------------
+// protect-automerge-branches
+// ---------------------------------------------------------------------
+
+const APP_IDS = [111, 222, 333];
+const AUTOMERGE_BODY = {
+  name: "protect-automerge-branches",
+  target: "branch",
+  enforcement: "active",
+  conditions: {
+    ref_name: {
+      include: [
+        "refs/heads/dependabot/**/*",
+        "refs/heads/gh-repo-config/*",
+        "refs/heads/changeset-release/*",
+      ],
+      exclude: [],
+    },
+  },
+  bypass_actors: [
+    { actor_id: 111, actor_type: "Integration", bypass_mode: "always" },
+    { actor_id: 222, actor_type: "Integration", bypass_mode: "always" },
+    { actor_id: 333, actor_type: "Integration", bypass_mode: "always" },
+  ],
+  rules: [{ type: "creation" }, { type: "update" }],
+};
+
+/**
+ * Converge `protect-automerge-branches` on a repo holding `existing` under
+ * its name, or no such ruleset, beside rulesets that are not the converger's.
+ */
+async function convergeAutomerge(existing, dryRun = false) {
+  const writes = [];
+  const others = [
+    { id: 1, name: RULESET_NAME, source_type: "Repository", target: "branch" },
+    { id: 2, name: AUTOMERGE_RULESET_NAME, source_type: "Organization", enforcement: "active" },
+  ];
+  const own = { id: 7, name: AUTOMERGE_RULESET_NAME, source_type: "Repository" };
+  const client = {
+    listRulesets: async () => (existing ? [...others, own] : others),
+    getRuleset: async (_owner, _repo, id) => {
+      assert.equal(id, 7);
+      return { ...existing, id: 7 };
+    },
+    createRuleset: async (_owner, _repo, body) => {
+      writes.push({ create: body });
+      return { kind: "ok" };
+    },
+    updateRuleset: async (_owner, _repo, id, body) => {
+      writes.push({ update: id, body });
+      return { kind: "ok" };
+    },
+  };
+  const result = await convergeProtectAutomergeBranches(client, "O", "r", APP_IDS, dryRun);
+  return { result, writes };
+}
+
+test("buildAutomergeBranchesRuleset is exactly the three patterns, two rules and given Apps", () => {
+  assert.deepEqual(buildAutomergeBranchesRuleset(APP_IDS), AUTOMERGE_BODY);
+});
+
+test("protect-automerge-branches: absent -> created, an org ruleset notwithstanding", async () => {
+  const { result, writes } = await convergeAutomerge(undefined);
+  assert.deepEqual(result, { outcome: "created" });
+  assert.deepEqual(writes, [{ create: AUTOMERGE_BODY }]);
+});
+
+test("protect-automerge-branches: matching in any order -> unchanged, no write", async () => {
+  const { include } = AUTOMERGE_BODY.conditions.ref_name;
+  const { result, writes } = await convergeAutomerge({
+    ...AUTOMERGE_BODY,
+    conditions: { ref_name: { include: include.toReversed(), exclude: [] } },
+    bypass_actors: AUTOMERGE_BODY.bypass_actors.toReversed(),
+    // The unset option, as the server may spell it.
+    rules: [
+      { type: "update", parameters: { update_allows_fetch_and_merge: false } },
+      { type: "creation" },
+    ],
+  });
+  assert.deepEqual(result, { outcome: "unchanged" });
+  assert.deepEqual(writes, []);
+});
+
+const { ref_name: REFS } = AUTOMERGE_BODY.conditions;
+const ROLE = { actor_id: 5, actor_type: "RepositoryRole", bypass_mode: "always" };
+for (const [name, drift, field] of [
+  ["another ref kind", { target: "tag" }, "target"],
+  ["enforcement off", { enforcement: "disabled" }, "enforcement"],
+  [
+    "a pattern missing",
+    { conditions: { ref_name: { ...REFS, include: REFS.include.slice(1) } } },
+    "conditions.ref_name.include",
+  ],
+  [
+    "a pattern added",
+    { conditions: { ref_name: { ...REFS, include: [...REFS.include, "refs/heads/x"] } } },
+    "conditions.ref_name.include",
+  ],
+  [
+    "a branch excluded",
+    { conditions: { ref_name: { ...REFS, exclude: ["refs/heads/dependabot/npm/x"] } } },
+    "conditions.ref_name.exclude",
+  ],
+  ["an App missing", { bypass_actors: AUTOMERGE_BODY.bypass_actors.slice(1) }, "bypass_actors"],
+  [
+    "a role added by hand",
+    { bypass_actors: [...AUTOMERGE_BODY.bypass_actors, ROLE] },
+    "bypass_actors",
+  ],
+  [
+    "an App's bypass mode changed",
+    {
+      bypass_actors: AUTOMERGE_BODY.bypass_actors.map((a) => ({
+        ...a,
+        bypass_mode: "pull_request",
+      })),
+    },
+    "bypass_actors",
+  ],
+  ["a rule missing", { rules: [{ type: "creation" }] }, "rules"],
+  ["a rule added", { rules: [...AUTOMERGE_BODY.rules, { type: "deletion" }] }, "rules"],
+  [
+    "the update rule loosened",
+    {
+      rules: [
+        { type: "creation" },
+        { type: "update", parameters: { update_allows_fetch_and_merge: true } },
+      ],
+    },
+    "rules",
+  ],
+]) {
+  test(`protect-automerge-branches: ${name} -> updated to the exact body, or previewed under dry run`, async () => {
+    const existing = { ...AUTOMERGE_BODY, ...drift };
+    const { result, writes } = await convergeAutomerge(existing);
+    assert.deepEqual(result, { outcome: "updated", changedFields: [field] });
+    assert.deepEqual(writes, [{ update: 7, body: AUTOMERGE_BODY }]);
+
+    const preview = await convergeAutomerge(existing, true);
+    assert.deepEqual(preview, { result, writes: [] });
+  });
+}
+
+test("protect-automerge-branches: a dry run previews the create without writing", async () => {
+  const { result, writes } = await convergeAutomerge(undefined, true);
+  assert.deepEqual(result, { outcome: "created" });
+  assert.deepEqual(writes, []);
 });

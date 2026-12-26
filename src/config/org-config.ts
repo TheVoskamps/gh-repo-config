@@ -6,10 +6,10 @@
  * carries this file as org-owned content the converger never converges.
  * The sweep reads its path from `GH_REPO_CONFIG_FILE` and feeds the
  * parsed render values into the pipeline through `OrgRenderOptions`'s
- * fields. The resolved identity's `appName` is also the slug the sweep
- * ensures as a `protect-main` bypass actor (`src/sweep.ts`), so the
- * org's own App reaches the ruleset and the rendered workflows from
- * this one source.
+ * fields. The resolved PR-automation identity's `appName` is also the
+ * slug the sweep ensures as a bypass actor of the rulesets it converges
+ * (`src/sweep.ts`), so the org's own App reaches the rulesets and the
+ * rendered workflows from this one source.
  *
  * The format is JSON, not YAML, because the release tarball is
  * dependency-free and runs under bare `node bin/gh-repo-config.js
@@ -69,14 +69,25 @@ export type SweeperUpdatePolicy = (typeof SWEEPER_UPDATE_POLICIES)[number];
  */
 export const DEFAULT_SWEEPER_UPDATE_POLICY: SweeperUpdatePolicy = "manual";
 
+/** An App the org config names by slug alone. */
+export interface AppIdentity {
+  /** The App's slug, unchecked against GitHub: the parse makes no API call. */
+  readonly appName: string;
+}
+
 /**
  * The resolved per-org configuration. Every render input is optional —
- * absent means the baked default applies, exactly as a sweep with no
- * config file behaves — while `sweeperUpdatePolicy` always carries a
- * value: the default is applied at the parse, so a consumer reading an
- * `OrgConfig` never has to.
+ * absent means the baked default applies — while `sweeperUpdatePolicy`
+ * always carries a value: the default is applied at the parse, so a
+ * consumer reading an `OrgConfig` never has to. The converger's and
+ * Dependabot's identities are required, since no default could name an
+ * org's own converger App.
  */
 export interface OrgConfig {
+  /** The App the org's sweep runs as. */
+  readonly convergerIdentity: AppIdentity;
+  /** The App that opens Dependabot's pull requests, which no org installs. */
+  readonly dependabotIdentity: AppIdentity;
   /**
    * A **full replacement** of `DEFAULT_NAMED_DEPENDABOT_GROUPS`, never a
    * merge: an org that sets `named-dependabot-groups` gets exactly that
@@ -144,18 +155,10 @@ export interface OrgConfig {
   /**
    * The first 8 lowercase hex digits of the SHA-256 of the config file's
    * raw bytes. No key sets it: {@link readOrgConfig} computes it from the
-   * same read it parses, and it is absent when no file was read.
+   * same read it parses, and it is absent from a bare {@link parseOrgConfig}.
    */
   readonly configHash?: string;
 }
-
-/**
- * The config a sweep runs with when `GH_REPO_CONFIG_FILE` is unset or
- * empty — the shape an unset Actions expression renders as.
- */
-export const DEFAULT_ORG_CONFIG: OrgConfig = {
-  sweeperUpdatePolicy: DEFAULT_SWEEPER_UPDATE_POLICY,
-};
 
 /**
  * Where an unknown-key warning goes. The parse calls this the moment it
@@ -178,6 +181,8 @@ const KNOWN_KEYS = [
   "dependabot-registries",
   "dependabot-ignore",
   "dependabot-cooldown-exclude",
+  "converger-identity",
+  "dependabot-identity",
   "pr-automation-identity",
   "auto-rebase-schedule",
   "sweep-schedule",
@@ -186,15 +191,19 @@ const KNOWN_KEYS = [
 ] as const;
 
 /**
- * `pr-automation-identity`'s sub-keys. All of them are required
- * whenever the object is present.
+ * Each identity key's sub-keys. All of them are required whenever the
+ * object is present.
  */
-const IDENTITY_KEYS = [
-  "app-name",
-  "app-client-id-secret",
-  "app-private-key-secret",
-  "bot-slug",
-] as const;
+const IDENTITY_KEYS = {
+  "converger-identity": ["app-name"],
+  "dependabot-identity": ["app-name"],
+  "pr-automation-identity": [
+    "app-name",
+    "app-client-id-secret",
+    "app-private-key-secret",
+    "bot-slug",
+  ],
+} as const;
 
 /** A release tag: `v` then a bare `MAJOR.MINOR.PATCH` core. */
 const VERSION_PIN_PATTERN = /^v\d+\.\d+\.\d+$/;
@@ -328,7 +337,7 @@ function parseRegistry(name: string, definition: unknown): Record<string, string
 
 /**
  * Report every key this converger version does not understand, at the
- * top level and inside `pr-automation-identity`.
+ * top level and inside each identity object.
  *
  * This runs as its own pass before any value is validated, so an
  * unknown key is reported even when another key's malformed value then
@@ -340,15 +349,32 @@ function warnUnknownKeys(parsed: Record<string, unknown>, onWarning: OrgConfigWa
       onWarning(`org config: unknown key "${key}" (ignored)`);
     }
   }
-  const identity = parsed["pr-automation-identity"];
-  if (!isPlainObject(identity)) {
-    return;
-  }
-  for (const key of Object.keys(identity)) {
-    if (!(IDENTITY_KEYS as readonly string[]).includes(key)) {
-      onWarning(`org config: unknown key "pr-automation-identity.${key}" (ignored)`);
+  for (const [identityKey, subKeys] of Object.entries(IDENTITY_KEYS)) {
+    const identity = parsed[identityKey];
+    if (!isPlainObject(identity)) {
+      continue;
+    }
+    for (const key of Object.keys(identity)) {
+      if (!(subKeys as readonly string[]).includes(key)) {
+        onWarning(`org config: unknown key "${identityKey}.${key}" (ignored)`);
+      }
     }
   }
+}
+
+/** Validate the required App identity under `key`, absent or not. */
+function parseAppIdentity(
+  key: "converger-identity" | "dependabot-identity",
+  raw: unknown,
+): AppIdentity {
+  if (!isPlainObject(raw)) {
+    throw new Error(`org config "${key}": required, must be an object carrying app-name`);
+  }
+  const appName = raw["app-name"];
+  if (typeof appName !== "string" || appName.length === 0) {
+    throw new Error(`org config "${key}.app-name": required, must be a non-empty string`);
+  }
+  return { appName };
 }
 
 function parseIdentity(raw: unknown): PrAutomationIdentity {
@@ -480,7 +506,8 @@ function parsePolicy(raw: unknown): SweeperUpdatePolicy {
  *   `dependabot-cooldown-exclude` pattern repeated or one too many, an
  *   `additional-dependabot-groups` name another rendered group uses, a
  *   schedule entry GitHub Actions rejects, or a `pr-automation-identity`
- *   value that can render a `__…__` run — or when the text is not a JSON
+ *   value that can render a `__…__` run — when `converger-identity` or
+ *   `dependabot-identity` is absent, or when the text is not a JSON
  *   object.
  */
 export function parseOrgConfig(
@@ -546,6 +573,8 @@ export function parseOrgConfig(
       "sweeper-update-policy" in parsed
         ? parsePolicy(parsed["sweeper-update-policy"])
         : DEFAULT_SWEEPER_UPDATE_POLICY,
+    convergerIdentity: parseAppIdentity("converger-identity", parsed["converger-identity"]),
+    dependabotIdentity: parseAppIdentity("dependabot-identity", parsed["dependabot-identity"]),
   };
   return config;
 }
@@ -553,8 +582,7 @@ export function parseOrgConfig(
 /**
  * Read an org config file, parse it, and hash its raw bytes into
  * {@link OrgConfig.configHash}. A missing or unreadable file is a hard
- * error: the path was stated explicitly by the invoker, so its absence
- * is a misconfiguration rather than "no config".
+ * error, since no sweep runs without a config.
  *
  * @param path the file path `GH_REPO_CONFIG_FILE` named.
  * @param onWarning where each unknown key's warning goes; defaults to

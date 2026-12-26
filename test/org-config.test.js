@@ -1,9 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   parseOrgConfig,
   readOrgConfig,
@@ -11,7 +12,6 @@ import {
   parseSweeperRepo,
   buildDesiredFiles,
   DEPENDABOT_REGISTRY_ECOSYSTEMS,
-  DEFAULT_ORG_CONFIG,
   DEFAULT_SWEEPER_UPDATE_POLICY,
   SWEEPER_UPDATE_POLICIES,
   DEFAULT_PR_AUTOMATION_IDENTITY,
@@ -32,6 +32,24 @@ const IDENTITY_JSON = {
   "app-private-key-secret": "ACME_APP_PRIVATE_KEY",
   "bot-slug": "acme-bot[bot]",
 };
+
+/** The keys no org config parses without. */
+const REQUIRED_KEYS = {
+  "converger-identity": { "app-name": "test-converger" },
+  "dependabot-identity": { "app-name": "test-dependabot" },
+};
+
+/** An org config file's text: the required keys, and `keys` over them. */
+function configText(keys = {}) {
+  return JSON.stringify({ ...REQUIRED_KEYS, ...keys });
+}
+
+const ORG_CONFIG_FIXTURE = fileURLToPath(new URL("fixtures/org-config.json", import.meta.url));
+
+const EXAMPLE_CONFIG = readFileSync(
+  new URL("../template/gh-repo-config.example.json", import.meta.url),
+  "utf8",
+);
 
 /** Write `text` to a fresh temp file and hand its path to `body`. */
 async function withConfigFile(text, body) {
@@ -59,18 +77,21 @@ function unreadableConfigError(path) {
 // parseOrgConfig — defaults and the populated shapes
 // ---------------------------------------------------------------------
 
-test("an empty object takes every default and warns about nothing", () => {
+test("the required keys alone take every default and warn about nothing", () => {
   const warnings = [];
-  const config = parseOrgConfig("{}", (w) => warnings.push(w));
-  assert.deepEqual(config, DEFAULT_ORG_CONFIG);
-  assert.equal(config.sweeperUpdatePolicy, DEFAULT_SWEEPER_UPDATE_POLICY);
+  const config = parseOrgConfig(configText(), (w) => warnings.push(w));
+  assert.deepEqual(config, {
+    convergerIdentity: { appName: "test-converger" },
+    dependabotIdentity: { appName: "test-dependabot" },
+    sweeperUpdatePolicy: DEFAULT_SWEEPER_UPDATE_POLICY,
+  });
   assert.deepEqual(warnings, []);
 });
 
 test("a fully populated file resolves every key", () => {
   const warnings = [];
   const config = parseOrgConfig(
-    JSON.stringify({
+    configText({
       "named-dependabot-groups": { "acme-sdk": ["@acme/*", "acme-core"] },
       "pr-automation-identity": IDENTITY_JSON,
       "version-pin": "v1.2.3",
@@ -93,29 +114,29 @@ test("a fully populated file resolves every key", () => {
 });
 
 test("each key alone leaves the others at their defaults", () => {
-  const groupsOnly = parseOrgConfig(JSON.stringify({ "named-dependabot-groups": { g: ["p"] } }));
+  const groupsOnly = parseOrgConfig(configText({ "named-dependabot-groups": { g: ["p"] } }));
   assert.deepEqual(groupsOnly.namedDependabotGroups, { g: ["p"] });
   assert.equal(groupsOnly.prAutomationIdentity, undefined);
   assert.equal(groupsOnly.versionPin, undefined);
   assert.equal(groupsOnly.sweeperUpdatePolicy, DEFAULT_SWEEPER_UPDATE_POLICY);
 
-  const identityOnly = parseOrgConfig(JSON.stringify({ "pr-automation-identity": IDENTITY_JSON }));
+  const identityOnly = parseOrgConfig(configText({ "pr-automation-identity": IDENTITY_JSON }));
   assert.equal(identityOnly.prAutomationIdentity.appName, "acme-pr-automations");
   assert.equal(identityOnly.namedDependabotGroups, undefined);
 
-  const pinOnly = parseOrgConfig(JSON.stringify({ "version-pin": "v0.1.0" }));
+  const pinOnly = parseOrgConfig(configText({ "version-pin": "v0.1.0" }));
   assert.equal(pinOnly.versionPin, "v0.1.0");
   assert.equal(pinOnly.namedDependabotGroups, undefined);
 
   for (const policy of SWEEPER_UPDATE_POLICIES) {
-    const policyOnly = parseOrgConfig(JSON.stringify({ "sweeper-update-policy": policy }));
+    const policyOnly = parseOrgConfig(configText({ "sweeper-update-policy": policy }));
     assert.equal(policyOnly.sweeperUpdatePolicy, policy);
     assert.equal(policyOnly.versionPin, undefined);
   }
 });
 
 test("an empty named-groups map is a real value, not an absent key", () => {
-  const config = parseOrgConfig(JSON.stringify({ "named-dependabot-groups": {} }));
+  const config = parseOrgConfig(configText({ "named-dependabot-groups": {} }));
   // Full replacement, not a merge: `{}` means "no named groups at all",
   // which must NOT fall back to DEFAULT_NAMED_DEPENDABOT_GROUPS.
   assert.deepEqual(config.namedDependabotGroups, {});
@@ -129,6 +150,39 @@ test("invalid JSON is a hard error", () => {
   assert.throws(() => parseOrgConfig("{ nope"), /invalid JSON/);
 });
 
+for (const key of Object.keys(REQUIRED_KEYS)) {
+  test(`an absent or malformed ${key} is a hard error naming the key`, () => {
+    // JSON.stringify drops an undefined value, so the key is absent.
+    for (const bad of [undefined, null, "acme", ["acme"]]) {
+      assert.throws(() => parseOrgConfig(configText({ [key]: bad })), {
+        message: `org config "${key}": required, must be an object carrying app-name`,
+      });
+    }
+    for (const bad of [{}, { "app-name": "" }, { "app-name": 7 }]) {
+      assert.throws(() => parseOrgConfig(configText({ [key]: bad })), {
+        message: `org config "${key}.app-name": required, must be a non-empty string`,
+      });
+    }
+  });
+}
+
+test("the template's example config parses, without a warning, to its placeholders", () => {
+  const warnings = [];
+  const config = parseOrgConfig(EXAMPLE_CONFIG, (w) => warnings.push(w));
+  assert.deepEqual(config, {
+    sweeperUpdatePolicy: "manual",
+    convergerIdentity: { appName: "<your-converger-app-slug>" },
+    dependabotIdentity: { appName: "dependabot" },
+    prAutomationIdentity: {
+      appName: "<your-pr-automation-app-slug>",
+      appClientIdSecret: "AUTOMERGE_APP_CLIENT_ID",
+      appPrivateKeySecret: "AUTOMERGE_APP_PRIVATE_KEY",
+      botSlug: "<your-pr-automation-app-slug>[bot]",
+    },
+  });
+  assert.deepEqual(warnings, []);
+});
+
 test("a non-object top level is a hard error", () => {
   assert.throws(() => parseOrgConfig("[]"), /top level must be a JSON object/);
   assert.throws(() => parseOrgConfig('"x"'), /top level must be a JSON object/);
@@ -137,23 +191,23 @@ test("a non-object top level is a hard error", () => {
 
 test("a malformed named-dependabot-groups is a hard error naming the group", () => {
   assert.throws(
-    () => parseOrgConfig(JSON.stringify({ "named-dependabot-groups": [] })),
+    () => parseOrgConfig(configText({ "named-dependabot-groups": [] })),
     /"named-dependabot-groups": must be an object/,
   );
   assert.throws(
-    () => parseOrgConfig(JSON.stringify({ "named-dependabot-groups": { g: "p" } })),
+    () => parseOrgConfig(configText({ "named-dependabot-groups": { g: "p" } })),
     /"named-dependabot-groups\.g": must be a non-empty array/,
   );
   assert.throws(
-    () => parseOrgConfig(JSON.stringify({ "named-dependabot-groups": { g: [] } })),
+    () => parseOrgConfig(configText({ "named-dependabot-groups": { g: [] } })),
     /"named-dependabot-groups\.g": must be a non-empty array/,
   );
   assert.throws(
-    () => parseOrgConfig(JSON.stringify({ "named-dependabot-groups": { g: [""] } })),
+    () => parseOrgConfig(configText({ "named-dependabot-groups": { g: [""] } })),
     /"named-dependabot-groups\.g": every pattern must be a non-empty string/,
   );
   assert.throws(
-    () => parseOrgConfig(JSON.stringify({ "named-dependabot-groups": { g: [7] } })),
+    () => parseOrgConfig(configText({ "named-dependabot-groups": { g: [7] } })),
     /"named-dependabot-groups\.g": every pattern must be a non-empty string/,
   );
 });
@@ -173,11 +227,11 @@ const REGISTRIES_JSON = {
 };
 
 test("dependabot-registries resolves to its definitions, values verbatim", () => {
-  const config = parseOrgConfig(JSON.stringify({ "dependabot-registries": REGISTRIES_JSON }));
+  const config = parseOrgConfig(configText({ "dependabot-registries": REGISTRIES_JSON }));
   assert.deepEqual(config.dependabotRegistries, REGISTRIES_JSON);
-  assert.equal(parseOrgConfig("{}").dependabotRegistries, undefined);
+  assert.equal(parseOrgConfig(configText()).dependabotRegistries, undefined);
   assert.deepEqual(
-    parseOrgConfig(JSON.stringify({ "dependabot-registries": {} })).dependabotRegistries,
+    parseOrgConfig(configText({ "dependabot-registries": {} })).dependabotRegistries,
     {},
   );
 });
@@ -185,7 +239,7 @@ test("dependabot-registries resolves to its definitions, values verbatim", () =>
 test("a malformed dependabot-registries is a hard error naming the key", () => {
   const rejects = (value) =>
     assert.throws(
-      () => parseOrgConfig(JSON.stringify({ "dependabot-registries": value })),
+      () => parseOrgConfig(configText({ "dependabot-registries": value })),
       /"dependabot-registries/,
       JSON.stringify(value),
     );
@@ -201,7 +255,7 @@ test("a malformed dependabot-registries is a hard error naming the key", () => {
   assert.throws(
     () =>
       parseOrgConfig(
-        JSON.stringify({
+        configText({
           "dependabot-registries": { "": { type: "npm-registry", url: "https://x" } },
         }),
       ),
@@ -225,21 +279,21 @@ test("DEPENDABOT_REGISTRY_ECOSYSTEMS maps each accepted type to the ecosystems i
 
 test("dependabot-ignore resolves to its patterns, in order", () => {
   const patterns = ["@acme/*", "acme-core"];
-  const config = parseOrgConfig(JSON.stringify({ "dependabot-ignore": patterns }));
+  const config = parseOrgConfig(configText({ "dependabot-ignore": patterns }));
   assert.deepEqual(config.dependabotIgnore, patterns);
-  assert.equal(parseOrgConfig("{}").dependabotIgnore, undefined);
+  assert.equal(parseOrgConfig(configText()).dependabotIgnore, undefined);
 });
 
 test("a malformed dependabot-ignore is a hard error naming the key", () => {
   for (const bad of ["@acme/*", {}, null, []]) {
     assert.throws(
-      () => parseOrgConfig(JSON.stringify({ "dependabot-ignore": bad })),
+      () => parseOrgConfig(configText({ "dependabot-ignore": bad })),
       /"dependabot-ignore": must be a non-empty array/,
     );
   }
   for (const entry of ["", 7, null, ["x"]]) {
     assert.throws(
-      () => parseOrgConfig(JSON.stringify({ "dependabot-ignore": ["ok", entry] })),
+      () => parseOrgConfig(configText({ "dependabot-ignore": ["ok", entry] })),
       /"dependabot-ignore": every pattern must be a non-empty string/,
     );
   }
@@ -247,7 +301,7 @@ test("a malformed dependabot-ignore is a hard error naming the key", () => {
 
 test("a dependabot-ignore pattern listed twice is a hard error naming the key and the pattern", () => {
   assert.throws(
-    () => parseOrgConfig(JSON.stringify({ "dependabot-ignore": ["a", "@acme/*", "@acme/*"] })),
+    () => parseOrgConfig(configText({ "dependabot-ignore": ["a", "@acme/*", "@acme/*"] })),
     /"dependabot-ignore": pattern "@acme\/\*" is listed more than once/,
   );
 });
@@ -257,7 +311,7 @@ test("a dependabot-ignore pattern in an effective named group is a hard error na
   assert.throws(
     () =>
       parseOrgConfig(
-        JSON.stringify({
+        configText({
           "named-dependabot-groups": { "acme-sdk": ["@acme/*", "acme-core"] },
           "dependabot-ignore": ["acme-core"],
         }),
@@ -266,7 +320,7 @@ test("a dependabot-ignore pattern in an effective named group is a hard error na
   );
   assert.deepEqual(
     parseOrgConfig(
-      JSON.stringify({
+      configText({
         "named-dependabot-groups": { "acme-sdk": ["@acme/*"] },
         "dependabot-ignore": ["vite"],
       }),
@@ -275,22 +329,22 @@ test("a dependabot-ignore pattern in an effective named group is a hard error na
   );
   // ...and the built-in groups when it does not.
   assert.throws(
-    () => parseOrgConfig(JSON.stringify({ "dependabot-ignore": ["vite"] })),
+    () => parseOrgConfig(configText({ "dependabot-ignore": ["vite"] })),
     /"dependabot-ignore": pattern "vite" appears in "named-dependabot-groups" group "vite-toolchain"/,
   );
 });
 
 test("dependabot-cooldown-exclude resolves to its patterns, in order, up to 150 of them", () => {
   const patterns = Array.from({ length: 150 }, (_, i) => `p${150 - i}`);
-  const config = parseOrgConfig(JSON.stringify({ "dependabot-cooldown-exclude": patterns }));
+  const config = parseOrgConfig(configText({ "dependabot-cooldown-exclude": patterns }));
   assert.deepEqual(config.dependabotCooldownExclude, patterns);
-  assert.equal(parseOrgConfig("{}").dependabotCooldownExclude, undefined);
+  assert.equal(parseOrgConfig(configText()).dependabotCooldownExclude, undefined);
 });
 
 test("a malformed dependabot-cooldown-exclude is a hard error naming the key", () => {
   const rejects = (value, expected) =>
     assert.throws(
-      () => parseOrgConfig(JSON.stringify({ "dependabot-cooldown-exclude": value })),
+      () => parseOrgConfig(configText({ "dependabot-cooldown-exclude": value })),
       expected,
     );
   for (const bad of ["@acme/*", {}, null, 3, []]) {
@@ -312,7 +366,10 @@ test("a malformed dependabot-cooldown-exclude is a hard error naming the key", (
 test("additional-dependabot-groups resolves to its map and leaves named-dependabot-groups alone", () => {
   // Parsed from text: an object literal's __proto__ is no own key.
   const config = parseOrgConfig(
-    '{"additional-dependabot-groups": {"example-org": ["@example-org/*"], "__proto__": ["p"]}}',
+    configText().replace(
+      "{",
+      '{"additional-dependabot-groups": {"example-org": ["@example-org/*"], "__proto__": ["p"]},',
+    ),
   );
   assert.deepEqual(Object.entries(config.additionalDependabotGroups), [
     ["example-org", ["@example-org/*"]],
@@ -320,17 +377,16 @@ test("additional-dependabot-groups resolves to its map and leaves named-dependab
   ]);
   assert.equal(config.namedDependabotGroups, undefined);
   assert.deepEqual(
-    parseOrgConfig(JSON.stringify({ "additional-dependabot-groups": {} }))
-      .additionalDependabotGroups,
+    parseOrgConfig(configText({ "additional-dependabot-groups": {} })).additionalDependabotGroups,
     {},
   );
-  assert.equal(parseOrgConfig("{}").additionalDependabotGroups, undefined);
+  assert.equal(parseOrgConfig(configText()).additionalDependabotGroups, undefined);
 });
 
 test("a malformed additional-dependabot-groups is a hard error naming the key, and the group at fault", () => {
   const rejects = (value, expected) =>
     assert.throws(
-      () => parseOrgConfig(JSON.stringify({ "additional-dependabot-groups": value })),
+      () => parseOrgConfig(configText({ "additional-dependabot-groups": value })),
       expected,
     );
   for (const bad of [[], "g", 3, null]) {
@@ -348,9 +404,7 @@ test("an additional-dependabot-groups name another rendered group uses is a hard
   const rejects = (name, extra = {}) =>
     assert.throws(
       () =>
-        parseOrgConfig(
-          JSON.stringify({ "additional-dependabot-groups": { [name]: ["p"] }, ...extra }),
-        ),
+        parseOrgConfig(configText({ "additional-dependabot-groups": { [name]: ["p"] }, ...extra })),
       (err) => err.message.includes(`"additional-dependabot-groups": group name "${name}"`),
     );
   rejects("aws-cdk");
@@ -360,7 +414,7 @@ test("an additional-dependabot-groups name another rendered group uses is a hard
   // Not a built-in name in effect, nor one inherited by every object.
   for (const name of ["aws-cdk", "toString"]) {
     const config = parseOrgConfig(
-      JSON.stringify({
+      configText({
         "additional-dependabot-groups": { [name]: ["p"] },
         "named-dependabot-groups": {},
       }),
@@ -373,7 +427,7 @@ test("a dependabot-ignore pattern in an additional group is a hard error naming 
   assert.throws(
     () =>
       parseOrgConfig(
-        JSON.stringify({
+        configText({
           "additional-dependabot-groups": { "example-org": ["@example-org/*"] },
           "dependabot-ignore": ["@example-org/*"],
         }),
@@ -409,17 +463,17 @@ for (const [key, field] of [
       "0 0 31 2 *",
     ];
     const warnings = [];
-    const config = parseOrgConfig(JSON.stringify({ [key]: entries }), (w) => warnings.push(w));
+    const config = parseOrgConfig(configText({ [key]: entries }), (w) => warnings.push(w));
     assert.deepEqual(config[field], entries);
     assert.deepEqual(warnings, []);
-    assert.equal(parseOrgConfig("{}")[field], undefined);
+    assert.equal(parseOrgConfig(configText())[field], undefined);
   });
 
   test(`a malformed ${key} is a hard error naming the key and the value, under every policy`, () => {
     const rejects = (value, message) => {
       for (const policy of SWEEPER_UPDATE_POLICIES) {
         assert.throws(
-          () => parseOrgConfig(JSON.stringify({ [key]: value, "sweeper-update-policy": policy })),
+          () => parseOrgConfig(configText({ [key]: value, "sweeper-update-policy": policy })),
           { message },
         );
       }
@@ -491,20 +545,20 @@ test("a partial pr-automation-identity is a hard error naming the missing sub-ke
   const partial = { ...IDENTITY_JSON };
   delete partial["bot-slug"];
   assert.throws(
-    () => parseOrgConfig(JSON.stringify({ "pr-automation-identity": partial })),
+    () => parseOrgConfig(configText({ "pr-automation-identity": partial })),
     /"pr-automation-identity\.bot-slug": required, must be a non-empty string/,
   );
   assert.throws(
     () =>
       parseOrgConfig(
-        JSON.stringify({
+        configText({
           "pr-automation-identity": { ...IDENTITY_JSON, "app-client-id-secret": "" },
         }),
       ),
     /"pr-automation-identity\.app-client-id-secret": required/,
   );
   assert.throws(
-    () => parseOrgConfig(JSON.stringify({ "pr-automation-identity": "acme" })),
+    () => parseOrgConfig(configText({ "pr-automation-identity": "acme" })),
     /"pr-automation-identity": must be an object/,
   );
 });
@@ -519,7 +573,7 @@ test("a pr-automation-identity value carrying a non-per-repo __…__ run is a ha
     assert.throws(
       () =>
         parseOrgConfig(
-          JSON.stringify({ "pr-automation-identity": { ...IDENTITY_JSON, [key]: value } }),
+          configText({ "pr-automation-identity": { ...IDENTITY_JSON, [key]: value } }),
         ),
       (error) =>
         error instanceof Error &&
@@ -547,7 +601,7 @@ test("a pr-automation-identity value whose per-repo token completes a __…__ ru
     assert.throws(
       () =>
         parseOrgConfig(
-          JSON.stringify({ "pr-automation-identity": { ...IDENTITY_JSON, "bot-slug": value } }),
+          configText({ "pr-automation-identity": { ...IDENTITY_JSON, "bot-slug": value } }),
         ),
       /"pr-automation-identity\.bot-slug": must render no /,
       value,
@@ -590,7 +644,7 @@ test("a pr-automation-identity value that renders clean for every org name GitHu
   ]) {
     assert.equal(unresolvedTokenWitness(value), undefined, value);
     const config = parseOrgConfig(
-      JSON.stringify({ "pr-automation-identity": { ...IDENTITY_JSON, "bot-slug": value } }),
+      configText({ "pr-automation-identity": { ...IDENTITY_JSON, "bot-slug": value } }),
     );
     assert.equal(config.prAutomationIdentity.botSlug, value);
   }
@@ -601,7 +655,7 @@ test("a pr-automation-identity value that renders clean for every org name GitHu
 
 test("a pr-automation-identity value carrying only per-repo tokens is accepted and renders per repo", () => {
   const config = parseOrgConfig(
-    JSON.stringify({
+    configText({
       "pr-automation-identity": { ...IDENTITY_JSON, "bot-slug": "__GH_REPO__-auto-rebase[bot]" },
     }),
   );
@@ -618,7 +672,7 @@ test("a pr-automation-identity value carrying only per-repo tokens is accepted a
 test("a malformed version-pin is a hard error", () => {
   for (const bad of ["1.2.3", "v1.2", "v1.2.3-rc.1", "latest", 3]) {
     assert.throws(
-      () => parseOrgConfig(JSON.stringify({ "version-pin": bad })),
+      () => parseOrgConfig(configText({ "version-pin": bad })),
       /"version-pin": must be a release tag of the form vX\.Y\.Z/,
     );
   }
@@ -626,7 +680,7 @@ test("a malformed version-pin is a hard error", () => {
 
 test("an unrecognized sweeper-update-policy is a hard error", () => {
   assert.throws(
-    () => parseOrgConfig(JSON.stringify({ "sweeper-update-policy": "sometimes" })),
+    () => parseOrgConfig(configText({ "sweeper-update-policy": "sometimes" })),
     /"sweeper-update-policy": must be one of manual, auto, off/,
   );
 });
@@ -638,9 +692,10 @@ test("an unrecognized sweeper-update-policy is a hard error", () => {
 test("unknown keys warn by name and parsing continues", () => {
   const warnings = [];
   const config = parseOrgConfig(
-    JSON.stringify({
+    configText({
       "version-pin": "v9.9.9",
       "future-key": true,
+      "converger-identity": { "app-name": "test-converger", "app-id": 1 },
       "pr-automation-identity": { ...IDENTITY_JSON, "app-owner": "acme" },
     }),
     (w) => warnings.push(w),
@@ -649,6 +704,7 @@ test("unknown keys warn by name and parsing continues", () => {
   assert.equal(config.prAutomationIdentity.appName, "acme-pr-automations");
   assert.deepEqual(warnings, [
     'org config: unknown key "future-key" (ignored)',
+    'org config: unknown key "converger-identity.app-id" (ignored)',
     'org config: unknown key "pr-automation-identity.app-owner" (ignored)',
   ]);
 });
@@ -663,7 +719,7 @@ test("unknown keys are reported even when another key then fails the parse", () 
   assert.throws(
     () =>
       parseOrgConfig(
-        JSON.stringify({
+        configText({
           "future-key": true,
           "named-dependabot-groups": { g: [] },
           "pr-automation-identity": partial,
@@ -680,7 +736,7 @@ test("unknown keys are reported even when another key then fails the parse", () 
   const identityOnly = [];
   assert.throws(
     () =>
-      parseOrgConfig(JSON.stringify({ "pr-automation-identity": partial }), (w) =>
+      parseOrgConfig(configText({ "pr-automation-identity": partial }), (w) =>
         identityOnly.push(w),
       ),
     /"pr-automation-identity\.bot-slug": required/,
@@ -697,7 +753,7 @@ test("unknown keys are reported even when another key then fails the parse", () 
 test("readOrgConfig reads and parses a file, passing its sink through", async () => {
   const warnings = [];
   const config = await withConfigFile(
-    JSON.stringify({ "sweeper-update-schedule": "daily", "version-pin": "v4.5.6" }),
+    configText({ "sweeper-update-schedule": "daily", "version-pin": "v4.5.6" }),
     (path) => readOrgConfig(path, (w) => warnings.push(w)),
   );
   assert.equal(config.versionPin, "v4.5.6");
@@ -705,14 +761,15 @@ test("readOrgConfig reads and parses a file, passing its sink through", async ()
 });
 
 test("readOrgConfig hashes the file's raw bytes, and a parse alone carries no hash", async () => {
-  // `printf '{}' | shasum -a 256` and `printf '{}\n' | shasum -a 256`:
-  // the same parsed config, so only the bytes tell them apart.
-  assert.equal((await withConfigFile("{}", (path) => readOrgConfig(path))).configHash, "44136fa3");
-  assert.equal(
-    (await withConfigFile("{}\n", (path) => readOrgConfig(path))).configHash,
-    "ca3d163b",
-  );
-  assert.equal(parseOrgConfig("{}").configHash, undefined);
+  // The same parsed config, so only the bytes tell the two apart.
+  const hashes = [];
+  for (const text of [configText(), `${configText()}\n`]) {
+    const { configHash } = await withConfigFile(text, (path) => readOrgConfig(path));
+    assert.equal(configHash, createHash("sha256").update(text).digest("hex").slice(0, 8));
+    hashes.push(configHash);
+  }
+  assert.notEqual(hashes[0], hashes[1]);
+  assert.equal(parseOrgConfig(configText()).configHash, undefined);
 });
 
 test("readOrgConfig on a missing file is a hard error naming the path", async () => {
@@ -746,11 +803,13 @@ test("parseSweeperRepo accepts owner/repo, treats absent as none, rejects the re
 // runSweepFromEnv wiring
 // ---------------------------------------------------------------------
 
+const DEPENDABOT_APP_ID = 7770001;
+
 /**
  * A `global.fetch` stand-in serving one behind repo through the whole
  * sweep (properties -> converge -> GHAS -> merge -> ruleset -> stamp).
  * Records what the sweep wrote: the created blobs (by the path the tree
- * POST assigns them), the `protect-main` ruleset create body, and the
+ * POST assigns them), the ruleset create bodies, and the
  * property values stamped. `settings` is the text of the repo's own
  * settings file, absent for none.
  */
@@ -827,12 +886,13 @@ function fakeApi({ settings } = {}) {
         ],
       });
     }
+    if (url.endsWith("/apps/test-dependabot")) return ok({ id: DEPENDABOT_APP_ID });
     if (url.includes("/rulesets") && method === "GET" && !url.match(/\/rulesets\/\d+/)) {
       return ok([]);
     }
     if (url.includes("/rulesets") && method === "POST") {
       rulesetBodies.push(body);
-      return ok({ id: 42, name: "protect-main" }, 201);
+      return ok({ id: 42, name: body.name }, 201);
     }
     if (url.includes("/vulnerability-alerts")) {
       return method === "GET"
@@ -888,8 +948,13 @@ function fakeApi({ settings } = {}) {
   return {
     fetchImpl,
     calls,
-    rulesetBodies,
     stamps,
+    /** The body the sweep created the ruleset called `name` with. */
+    ruleset(name) {
+      const bodies = rulesetBodies.filter((b) => b.name === name);
+      assert.equal(bodies.length, 1, `one create of ${name}`);
+      return bodies[0];
+    },
     /** The content the sweep wrote at `path`, as the tree POST mapped it. */
     written(path) {
       const sha = treePaths.get(path);
@@ -916,6 +981,21 @@ const BASE_ENV = {
   GH_REPO_CONFIG_APP_SLUG: "test-converger",
 };
 
+/** Sweep against `api` with an org config file holding `text`. */
+function sweepWithConfig(api, text, env = {}) {
+  return withConfigFile(text, (path) =>
+    withFetch(api.fetchImpl, () =>
+      runSweepFromEnv({ ...BASE_ENV, GH_REPO_CONFIG_FILE: path, ...env }),
+    ),
+  );
+}
+
+/** What `gh-repo-config-version` holds once a sweep with this config text stamps it. */
+function stampFor(text) {
+  const hash = createHash("sha256").update(text).digest("hex").slice(0, 8);
+  return `${CURRENT_VERSION}+cfg.${hash}`;
+}
+
 function bypassAppIds(rulesetBody) {
   return rulesetBody.bypass_actors
     .filter((a) => a.actor_type === "Integration")
@@ -923,16 +1003,16 @@ function bypassAppIds(rulesetBody) {
     .sort();
 }
 
-test("no config file and no sweeper repo: the sweep behaves exactly as before", async () => {
+test("a config file with only the required keys and no sweeper repo: every value takes its default", async () => {
   const api = fakeApi();
-  const report = await withFetch(api.fetchImpl, () => runSweepFromEnv({ ...BASE_ENV }));
+  const report = await sweepWithConfig(api, configText());
 
   assert.deepEqual(report.stamped, [REPO]);
   assert.equal(report.sweeperRepo, undefined);
   assert.equal(report.sweeperUpdatePolicy, DEFAULT_SWEEPER_UPDATE_POLICY);
   // The default identity's App is the bypass actor, and the rendered
   // payload carries the baked defaults.
-  assert.deepEqual(bypassAppIds(api.rulesetBodies[0]), [3835765, 4319606]);
+  assert.deepEqual(bypassAppIds(api.ruleset("protect-main")), [3835765, 4319606]);
   assert.match(api.written(".github/dependabot.yml"), /codeql-action/);
   assert.match(api.written(".github/workflows/auto-rebase-prs.yml"), /AUTOMERGE_APP_CLIENT_ID/);
   assert.equal(
@@ -945,7 +1025,7 @@ test("no config file and no sweeper repo: the sweep behaves exactly as before", 
   // The old stamp is cleared before the converge, and the new one written after.
   assert.deepEqual(api.stamps, [
     { property_name: "gh-repo-config-version", value: null },
-    { property_name: "gh-repo-config-version", value: CURRENT_VERSION },
+    { property_name: "gh-repo-config-version", value: stampFor(configText()) },
     { property_name: "gh-repo-config-repo-file-hash", value: null },
   ]);
 });
@@ -958,7 +1038,7 @@ test("a repo's own settings file reaches its files, its ruleset and its second s
     "required-checks": ["ci"],
   });
   const api = fakeApi({ settings });
-  const report = await withFetch(api.fetchImpl, () => runSweepFromEnv({ ...BASE_ENV }));
+  const report = await sweepWithConfig(api, configText());
 
   assert.deepEqual(report.stamped, [REPO]);
   assert.match(api.written(".github/codeql/codeql-config.yml"), /^ {2}- "ios\/\*\*"$/m);
@@ -971,11 +1051,11 @@ test("a repo's own settings file reaches its files, its ruleset and its second s
     / 'tools\/deploy\/pnpm-workspace\.yaml'/,
   );
   assert.match(api.written(".github/dependabot.yml"), /^ {6}- "\/web"$/m);
-  const rule = api.rulesetBodies[0].rules.find((r) => r.type === "required_status_checks");
+  const rule = api.ruleset("protect-main").rules.find((r) => r.type === "required_status_checks");
   assert.equal(rule.parameters.required_status_checks.at(-1).context, "ci");
   assert.deepEqual(api.stamps, [
     { property_name: "gh-repo-config-version", value: null },
-    { property_name: "gh-repo-config-version", value: CURRENT_VERSION },
+    { property_name: "gh-repo-config-version", value: stampFor(configText()) },
     {
       property_name: "gh-repo-config-repo-file-hash",
       value: createHash("sha256").update(settings).digest("hex").slice(0, 8),
@@ -993,7 +1073,7 @@ test("a repo's own settings file reaches its files, its ruleset and its second s
 test("a config file's sweep-schedule reaches the sweeper repo's sweep.yml, and its hash the stamp", async () => {
   const api = fakeApi();
   // `auto`, so the sweeper repo's PR merges and the repo is stamped.
-  const text = JSON.stringify({
+  const text = configText({
     "sweeper-update-policy": "auto",
     "sweep-schedule": ["0 18-23 * * 1-5", "0 0-7 * * 2-6"],
   });
@@ -1025,7 +1105,7 @@ test("a config file's sweep-schedule reaches the sweeper repo's sweep.yml, and i
 test("a populated config file reaches every consumer", async () => {
   const api = fakeApi();
   const report = await withConfigFile(
-    JSON.stringify({
+    configText({
       "named-dependabot-groups": { "acme-sdk": ["@acme/*"] },
       "dependabot-registries": REGISTRIES_JSON,
       "dependabot-ignore": ["@acme/internal-*"],
@@ -1088,7 +1168,102 @@ test("a populated config file reaches every consumer", async () => {
 
   // ...and the same identity's App is the protect-main bypass actor,
   // instead of the default identity's App the org has not installed.
-  assert.deepEqual(bypassAppIds(api.rulesetBodies[0]), [4319606, 5550001]);
+  // protect-automerge-branches takes that App too, beside the converger's and
+  // Dependabot's.
+  assert.deepEqual(bypassAppIds(api.ruleset("protect-main")), [4319606, 5550001]);
+  const { bypass_actors: actors } = api.ruleset("protect-automerge-branches");
+  assert.deepEqual(actors, [
+    { actor_id: 4319606, actor_type: "Integration", bypass_mode: "always" },
+    { actor_id: DEPENDABOT_APP_ID, actor_type: "Integration", bypass_mode: "always" },
+    { actor_id: 5550001, actor_type: "Integration", bypass_mode: "always" },
+  ]);
+});
+
+/**
+ * Sweep, under `env`, an org with these App slugs installed and knowing only
+ * `test-dependabot` by name. Resolves to the sweep's rejection and the calls
+ * it made; any call past the name checks rejects it with "went past".
+ */
+async function sweepNaming(text, installed, env = {}) {
+  const calls = [];
+  const respond = (status, json) => ({
+    ok: status < 300,
+    status,
+    statusText: String(status),
+    json: async () => json,
+  });
+  const fetchImpl = async (url) => {
+    calls.push(url.replace("https://api.github.com", "").replace(/\?.*/, ""));
+    if (url.includes("/installations")) {
+      const installations = installed.map((slug, i) => ({
+        app_id: 5550001 + i,
+        app_slug: slug,
+        permissions: PR_AUTOMATION_REQUIRED_PERMISSIONS,
+      }));
+      return respond(200, { installations });
+    }
+    if (url.endsWith("/apps/test-dependabot")) return respond(200, { id: DEPENDABOT_APP_ID });
+    if (url.includes("/apps/")) return respond(404, {});
+    throw new Error(`the sweep went past the name checks: ${url}`);
+  };
+  const error = await sweepWithConfig({ fetchImpl }, text, env).then(
+    () => undefined,
+    (err) => err,
+  );
+  return { message: error?.message, calls };
+}
+
+const PR_APP = IDENTITY_JSON["app-name"];
+const INSTALLATIONS_PATH = `/orgs/${ORG}/installations`;
+
+for (const [mode, env] of [
+  ["a sweep", {}],
+  ["a dry run", { GH_REPO_CONFIG_DRY_RUN: "true" }],
+]) {
+  test(`${mode} whose App names do not all check out throws before it reads any repo`, async () => {
+    const named = (keys = {}) => configText({ "pr-automation-identity": IDENTITY_JSON, ...keys });
+
+    const otherApp = named({ "converger-identity": { "app-name": "other-converger" } });
+    const mismatch = await sweepNaming(
+      otherApp,
+      ["test-converger", "other-converger", PR_APP],
+      env,
+    );
+    assert.match(
+      mismatch.message,
+      /"converger-identity\.app-name" is "other-converger", but the sweep runs as the App "test-converger"/,
+    );
+    assert.deepEqual(mismatch.calls, []);
+
+    const noConverger = await sweepNaming(named(), [PR_APP], env);
+    assert.match(noConverger.message, /"converger-identity\.app-name": "test-converger" does not/);
+    assert.deepEqual(noConverger.calls, [INSTALLATIONS_PATH]);
+
+    const noPrApp = await sweepNaming(named(), ["test-converger"], env);
+    assert.match(noPrApp.message, /PR-automation App acme-pr-automations is not installed/);
+    assert.deepEqual(noPrApp.calls, [INSTALLATIONS_PATH]);
+
+    const typo = named({ "dependabot-identity": { "app-name": "dependabto" } });
+    const noDependabot = await sweepNaming(typo, ["test-converger", PR_APP], env);
+    assert.match(noDependabot.message, /"dependabot-identity\.app-name": "dependabto" does not/);
+    assert.deepEqual(noDependabot.calls, [INSTALLATIONS_PATH, "/apps/dependabto"]);
+
+    // With every name right, the same sweep goes on to read the org.
+    const right = await sweepNaming(named(), ["test-converger", PR_APP], env);
+    assert.match(right.message, /went past the name checks/);
+  });
+}
+
+test("a sweep on the template's example config throws before it reads any repo", async () => {
+  // As shipped, and with only the converger's placeholder replaced.
+  const asShipped = await sweepNaming(EXAMPLE_CONFIG, ["test-converger", PR_APP]);
+  assert.match(asShipped.message, /"converger-identity\.app-name" is "<your-converger-app-slug>"/);
+  assert.deepEqual(asShipped.calls, []);
+
+  const halfFilled = EXAMPLE_CONFIG.replace("<your-converger-app-slug>", "test-converger");
+  const { message, calls } = await sweepNaming(halfFilled, ["test-converger", PR_APP]);
+  assert.match(message, /App <your-pr-automation-app-slug> is not installed/);
+  assert.deepEqual(calls, [INSTALLATIONS_PATH]);
 });
 
 test("the PR-automation preflight checks the configured identity's App, not the default's", async () => {
@@ -1106,7 +1281,7 @@ test("the PR-automation preflight checks the configured identity's App, not the 
     }
     throw new Error(`the sweep went past the preflight: ${url}`);
   };
-  await withConfigFile(JSON.stringify({ "pr-automation-identity": IDENTITY_JSON }), (path) =>
+  await withConfigFile(configText({ "pr-automation-identity": IDENTITY_JSON }), (path) =>
     assert.rejects(
       () => withFetch(fetchImpl, () => runSweepFromEnv({ ...BASE_ENV, GH_REPO_CONFIG_FILE: path })),
       /acme-pr-automations on TheVoskamps[\s\S]*issues: none \(need write\)/,
@@ -1117,7 +1292,7 @@ test("the PR-automation preflight checks the configured identity's App, not the 
 test("a version-pin matching CURRENT_VERSION lets the sweep run", async () => {
   const api = fakeApi();
   const report = await withConfigFile(
-    JSON.stringify({ "version-pin": `v${CURRENT_VERSION}` }),
+    configText({ "version-pin": `v${CURRENT_VERSION}` }),
     (path) =>
       withFetch(api.fetchImpl, () => runSweepFromEnv({ ...BASE_ENV, GH_REPO_CONFIG_FILE: path })),
   );
@@ -1130,7 +1305,7 @@ test("an unknown key warns on stderr and the sweep still runs", async () => {
   const errors = [];
   console.error = (m) => errors.push(m);
   try {
-    await withConfigFile(JSON.stringify({ "future-key": 1 }), (path) =>
+    await withConfigFile(configText({ "future-key": 1 }), (path) =>
       withFetch(api.fetchImpl, () => runSweepFromEnv({ ...BASE_ENV, GH_REPO_CONFIG_FILE: path })),
     );
   } finally {
@@ -1146,7 +1321,7 @@ test("an unknown key still warns on stderr when the same file then fails the swe
   const errors = [];
   console.error = (m) => errors.push(m);
   try {
-    await withConfigFile(JSON.stringify({ "pr-automation-identity": partial }), async (path) => {
+    await withConfigFile(configText({ "pr-automation-identity": partial }), async (path) => {
       await withFetch(
         async () => {
           throw new Error("no API call should have been made");
@@ -1169,6 +1344,12 @@ test("an unknown key still warns on stderr when the same file then fails the swe
 // Every hard error must land before the first API call, so a bad pin or
 // policy can never half-converge an org.
 const HARD_ERRORS = [
+  { name: "no config file", env: {}, match: /GH_REPO_CONFIG_FILE is required.*org config file/ },
+  {
+    name: "an empty config file path",
+    env: { GH_REPO_CONFIG_FILE: "" },
+    match: /GH_REPO_CONFIG_FILE is required.*org config file/,
+  },
   {
     name: "a config file that does not exist",
     env: { GH_REPO_CONFIG_FILE: join(tmpdir(), "gh-repo-config-absent.json") },
@@ -1176,7 +1357,7 @@ const HARD_ERRORS = [
   },
   {
     name: "a malformed sweeper repo",
-    env: { GH_REPO_CONFIG_SWEEPER_REPO: "not-a-repo" },
+    env: { GH_REPO_CONFIG_FILE: ORG_CONFIG_FIXTURE, GH_REPO_CONFIG_SWEEPER_REPO: "not-a-repo" },
     match: /GH_REPO_CONFIG_SWEEPER_REPO must be owner\/repo/,
   },
 ];
@@ -1228,28 +1409,24 @@ for (const [name, text, match] of [
   ["a non-object top level", "[]", /top level must be a JSON object/],
   [
     "a bad named-groups shape",
-    JSON.stringify({ "named-dependabot-groups": { g: [] } }),
+    configText({ "named-dependabot-groups": { g: [] } }),
     /"named-dependabot-groups\.g"/,
   ],
   [
     "a partial identity",
-    JSON.stringify({ "pr-automation-identity": { "app-name": "acme" } }),
+    configText({ "pr-automation-identity": { "app-name": "acme" } }),
     /"pr-automation-identity\.app-client-id-secret"/,
   ],
-  [
-    "a bad policy",
-    JSON.stringify({ "sweeper-update-policy": "sometimes" }),
-    /"sweeper-update-policy"/,
-  ],
+  ["a bad policy", configText({ "sweeper-update-policy": "sometimes" }), /"sweeper-update-policy"/],
   [
     "a bad sweep-schedule under policy off",
-    JSON.stringify({ "sweep-schedule": ["hourly"], "sweeper-update-policy": "off" }),
+    configText({ "sweep-schedule": ["hourly"], "sweeper-update-policy": "off" }),
     /"sweep-schedule": every entry .* got "hourly"/,
   ],
-  ["a bad pin shape", JSON.stringify({ "version-pin": "1.2.3" }), /"version-pin"/],
+  ["a bad pin shape", configText({ "version-pin": "1.2.3" }), /"version-pin"/],
   [
     "a pin naming another release",
-    JSON.stringify({ "version-pin": "v0.0.1" }),
+    configText({ "version-pin": "v0.0.1" }),
     /"version-pin" is v0\.0\.1 but this converger is/,
   ],
 ]) {
