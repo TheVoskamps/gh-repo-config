@@ -29,7 +29,8 @@
 # and a copy of the NPM_CONFIG_USERCONFIG file the user can read. As the
 # caller creates and checks it, that user has no sudo rights and cannot
 # write the checkout, REGEN_TOOLCHAIN, REGEN_WORK_DIR or any directory above
-# it, /usr/bin, /bin, a directory on PATH or $RUNNER_TEMP, so code a PR head's pnpmfile runs
+# it, /usr/bin, /bin, a directory on PATH, what an entry in one resolves to,
+# or $RUNNER_TEMP, so code a PR head's pnpmfile runs
 # here cannot change what a later command runs. The node, npm and pnpm
 # this script runs as its own user are REGEN_TOOLCHAIN's too. Each
 # regenerated lockfile is read as

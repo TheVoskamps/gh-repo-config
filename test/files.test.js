@@ -1585,7 +1585,8 @@ test("the lockfile-regen pass authenticates against CodeArtifact and starts the 
 // ./regen-root, and runs the step's chmod 755, mkdir, chown, cp, ln, find
 // and rm as the current user; it runs the toolchain's copies as the regen
 // user as the current user, finds that the user can write nothing it
-// checks and cannot run sudo, and counts no process of the user's left.
+// checks, the paths on PATH included, and cannot run sudo, and counts no
+// process of the user's left.
 const fakeRegenSudo =
   "#!/bin/bash\n" +
   'case " $* " in\n' +
@@ -1596,6 +1597,7 @@ const fakeRegenSudo =
   '  " -n mktemp -d /lockfile-regen.XXXXXX ") mkdir regen-root && echo "$PWD/regen-root"; exit $? ;;\n' +
   '  " -n -u lockfile-regen -- env "*) shift 4; exec "$@" ;;\n' +
   '  " -n -u lockfile-regen -- find "*) exit 0 ;;\n' +
+  '  " -n -u lockfile-regen -- xargs "*) cat > /dev/null; exit 0 ;;\n' +
   '  " -n chmod 755 "* | " -n mkdir "* | " -n chown "* | " -n cp "* | " -n ln "* | " -n rm -rf -- "* | " -n find "*)\n' +
   '    shift; exec "$@" ;;\n' +
   "esac\n" +
@@ -2195,51 +2197,110 @@ test("the lockfile-regen pass runs the regen as a user it creates and checks, an
     /^::error::Could not remove group and other write from (\/opt )?toolcache; skipping the lockfile-regen pass\.$/m,
   );
 
+  // The paths on PATH the user can write are asked of it in one call, as
+  // that user, with stdin naming each path, NUL-terminated; this fake
+  // answers that the paths matching `writable`, an ERE, are writable until
+  // a recursive chmod has run, and prints each chmod.
+  // Each replacement is a function's return, so its `$'` is not read as a
+  // replacement pattern.
+  const answersWritable = (writable) =>
+    fakeRegenSudo.replace(
+      'case " $* " in\n',
+      () =>
+        'case " $* " in\n' +
+        '  *" chmod -R go-w "*) echo "sudo $*"; touch "${SUDO_LOG%/*}/stripped"; exit 0 ;;\n' +
+        '  *" chmod go-w "*) echo "sudo $*"; exit 0 ;;\n' +
+        '  " -n -u lockfile-regen -- xargs "*)\n' +
+        `    if [ ! -e "\${SUDO_LOG%/*}/stripped" ]; then tr '\\0' '\\n' | grep -E '${writable}'; fi\n` +
+        "    cat > /dev/null; exit 0 ;;\n",
+    );
+
   // A user that can write a directory on PATH, or run sudo, skips the
   // pass before any PR's regen, naming why.
   const pathWritable = runRegen(
     'echo "regen ran"\nexit 3\n',
     fakeRegenSudo.replace(
-      'case " $* " in\n',
-      'case " $* " in\n  *" test -w /"*"/gh-repo-config-test-"*"/bin ") exit 0 ;;\n',
+      '  " -n -u lockfile-regen -- xargs "*) cat > /dev/null; exit 0 ;;\n',
+      () =>
+        `  " -n -u lockfile-regen -- xargs "*) tr '\\0' '\\n' | grep -E '/gh-repo-config-test-[^/]+/bin$'; exit 0 ;;\n`,
     ),
   );
   assert.equal(pathWritable.status, 0, pathWritable.stdout + pathWritable.stderr);
   assert.equal(regenRan(pathWritable.stdout), 0, pathWritable.stdout);
   assert.match(
     pathWritable.stdout,
-    /^::error::lockfile-regen can write \/\S+\/gh-repo-config-test-[^/\s]+\/bin; skipping the lockfile-regen pass\.$/m,
+    /^::error::lockfile-regen can write (\/\S+\/gh-repo-config-test-[^/\s]+\/bin ?)+; skipping the lockfile-regen pass\.$/m,
   );
 
-  // Before the write check, group and other write come off each directory
-  // on PATH the user can write, with everything under it, and off each
-  // directory above one that it can write, and not off one it cannot.
-  // The fake prints each chmod, and each write check of runner-temp, which
-  // comes first in the write check.
+  // Before the write check, group and other write come off the topmost
+  // path on PATH the user can write, with everything under it, and off no
+  // path below it on its own. The fake prints each write check of
+  // runner-temp, which comes first in the write check.
   const pathTreeWritable = runRegen(
     'echo "regen ran"\nexit 3\n',
-    fakeRegenSudo.replace(
+    answersWritable("/gh-repo-config-test-[^/]+(/bin)?$").replace(
       'case " $* " in\n',
-      'case " $* " in\n' +
-        '  *" chmod "*"go-w "*) echo "sudo $*"; exit 0 ;;\n' +
-        '  *" test -w runner-temp ") echo "sudo $*"; exit 1 ;;\n' +
-        '  *" test -w /"*"/gh-repo-config-test-"*) exit 0 ;;\n',
+      'case " $* " in\n  *" test -w runner-temp ") echo "sudo $*"; exit 1 ;;\n',
     ),
   );
   assert.equal(pathTreeWritable.status, 0, pathTreeWritable.stdout + pathTreeWritable.stderr);
-  assert.equal(regenRan(pathTreeWritable.stdout), 0, pathTreeWritable.stdout);
-  const pathChmod = /^sudo -n chmod -R go-w -- (?:\/opt )?toolcache (\S+)$/m.exec(
-    pathTreeWritable.stdout,
-  );
-  assert.ok(pathChmod, pathTreeWritable.stdout);
-  assert.match(pathChmod[1], /^\/\S+\/gh-repo-config-test-[^/\s]+\/bin$/);
-  const aboveChmod = /^sudo -n chmod go-w -- (\S+)$/m.exec(pathTreeWritable.stdout);
-  assert.ok(aboveChmod, pathTreeWritable.stdout);
-  assert.equal(aboveChmod[1], pathChmod[1].replace(/\/bin$/, ""));
+  assert.equal(regenRan(pathTreeWritable.stdout), 2, pathTreeWritable.stdout);
+  assert.doesNotMatch(pathTreeWritable.stdout, /::error::/);
+  const chmods = pathTreeWritable.stdout.match(/^sudo -n chmod (-R )?go-w .*$/gm) ?? [];
+  assert.equal(chmods.length, 1, pathTreeWritable.stdout);
+  const pathChmod = /^sudo -n chmod -R go-w -- (?:\/opt )?toolcache (\S+)$/.exec(chmods[0]);
+  assert.ok(pathChmod, chmods[0]);
+  assert.match(pathChmod[1], /^\/\S+\/gh-repo-config-test-[^/\s]+$/);
   assert.ok(
-    aboveChmod.index <
+    pathTreeWritable.stdout.indexOf(chmods[0]) <
       pathTreeWritable.stdout.indexOf("sudo -n -u lockfile-regen -- test -w runner-temp"),
     pathTreeWritable.stdout,
+  );
+
+  // An entry in a directory on PATH that links into another tree, as
+  // /usr/local/.ghcup/bin's entries link into the rest of /usr/local/.ghcup
+  // on ubuntu-latest, has group and other write come off the topmost
+  // directory above what it resolves to that the user can write, with
+  // everything under it, and the write check covers what it resolves to:
+  // where the chmod leaves it writable, the pass is skipped, naming it.
+  const linkedTree =
+    'mkdir -p linked/tree/bin\nprintf "#!/bin/sh\\n" > linked/tree/bin/tool-1\n' +
+    "ln -s ../linked/tree/bin/tool-1 bin/tool\n";
+  const linkWritable = "/gh-repo-config-test-[^/]+/linked/tree(/.*)?$";
+  const linkStripped = runRegen(
+    'echo "regen ran"\nexit 3\n',
+    answersWritable(linkWritable),
+    linkedTree,
+  );
+  assert.equal(linkStripped.status, 0, linkStripped.stdout + linkStripped.stderr);
+  assert.equal(regenRan(linkStripped.stdout), 2, linkStripped.stdout);
+  assert.doesNotMatch(linkStripped.stdout, /::error::/);
+  const linkChmods = linkStripped.stdout.match(/^sudo -n chmod (-R )?go-w .*$/gm) ?? [];
+  assert.equal(linkChmods.length, 1, linkStripped.stdout);
+  assert.match(
+    linkChmods[0],
+    /^sudo -n chmod -R go-w -- (?:\/opt )?toolcache \/\S+\/gh-repo-config-test-[^/\s]+\/linked\/tree$/,
+  );
+  const linkLeftWritable = runRegen(
+    'echo "regen ran"\nexit 3\n',
+    answersWritable(linkWritable).replace(
+      '  *" chmod -R go-w "*) echo "sudo $*"; touch "${SUDO_LOG%/*}/stripped"; exit 0 ;;\n',
+      "",
+    ),
+    linkedTree,
+  );
+  assert.equal(linkLeftWritable.status, 0, linkLeftWritable.stdout + linkLeftWritable.stderr);
+  assert.equal(regenRan(linkLeftWritable.stdout), 0, linkLeftWritable.stdout);
+  const linkError =
+    /^::error::lockfile-regen can write (.*); skipping the lockfile-regen pass\.$/m.exec(
+      linkLeftWritable.stdout,
+    );
+  assert.ok(linkError, linkLeftWritable.stdout);
+  assert.ok(
+    linkError[1]
+      .split(" ")
+      .some((p) => /\/gh-repo-config-test-[^/]+\/linked\/tree\/bin\/tool-1$/.test(p)),
+    linkError[1],
   );
   const sudoAllowed = runRegen(
     'echo "regen ran"\nexit 3\n',

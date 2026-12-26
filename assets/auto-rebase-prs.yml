@@ -316,12 +316,15 @@ on:
 #     /usr/bin and /bin, in a copy of the tree with no .git that the user
 #     owns, and copies only the regenerated lockfiles back into the
 #     checkout. Before any PR's regen, the step removes group and other
-#     write from /opt, the runner's tool cache, every directory on PATH
-#     that user can write and every directory above one that it can
-#     write, then checks as that user that it cannot run sudo and cannot
-#     write RUNNER_TEMP, the runner's file-command files, the checkout's
-#     .git, /usr/bin, /bin, a directory on PATH or the copied toolchain,
-#     and skips the pass where it can. After each PR's regen,
+#     write from /opt, the runner's tool cache, and the topmost of each
+#     directory on PATH, each entry in one, each link an entry's
+#     resolution passes through and what it resolves to, and every
+#     directory above any of them, that that user can write, each with
+#     everything under it. It then checks as that user that it cannot
+#     run sudo and cannot write RUNNER_TEMP, the runner's file-command
+#     files, the checkout's .git, /usr/bin, /bin, the copied toolchain,
+#     or any of those PATH paths, and skips the pass where it can. After
+#     each PR's regen,
 #     the script, and then the step whatever the script's exit, kill every
 #     process that user owns before the next git command runs, and where
 #     one may survive the step deletes the checkout's .git and fails, so
@@ -1035,8 +1038,10 @@ jobs:
           # cannot write REGEN_TOOLCHAIN or anything in it, and cannot write
           # RUNNER_TEMP, the runner's file-command files, the checkout's
           # .git/config or .git/hooks, REGEN_WORK_DIR, /usr/bin, /bin, a
-          # directory on PATH, or any directory above one of them or
-          # REGEN_TOOLCHAIN. Where it can, or the user or the
+          # directory on PATH, an entry in one, a link an entry's
+          # resolution passes through or what it resolves to, or any
+          # directory above one of them or REGEN_TOOLCHAIN. Where it can,
+          # or the user or the
           # copies cannot be made, the pass is skipped before any PR's
           # regen. After each PR's regen, the step kills every process the
           # user owns before its next git command.
@@ -1149,16 +1154,23 @@ jobs:
           export REGEN_TOOLCHAIN REGEN_WORK_DIR
           # A hosted runner image leaves /opt and the tool cache under it,
           # where `Set up Node` and `Set up pnpm` install node, npm and
-          # pnpm and put them on PATH, writable by every user, and puts
-          # other directories on PATH, such as /usr/local/bin and
-          # /usr/local/.ghcup/bin, writable by every user too, so the check
-          # below would skip the pass on every hosted run. Group and other
-          # write are removed first from both trees and from every directory
-          # on PATH REGEN_USER can write, each with everything under it, and
-          # from every directory above one on PATH that REGEN_USER can
-          # write; a tool cache under /opt is covered by /opt's. A sticky
-          # directory, such as /tmp, is shared scratch other steps write,
-          # so it keeps its write bits and the check below skips the pass.
+          # pnpm and put them on PATH, writable by every user. It leaves
+          # other directories on PATH, such as /usr/local/bin, writable by
+          # every user too, and links from some into trees writable by
+          # every user, as /usr/local/.ghcup/bin links into the rest of
+          # /usr/local/.ghcup, so the check below would skip the pass on
+          # every hosted run. A later command runs whatever a name in a
+          # directory on PATH resolves to, so LOCKED collects, for each
+          # absolute directory on PATH, that directory and what it resolves
+          # to, and for each entry in it every link its resolution passes
+          # through and the path it resolves to, each with every directory
+          # above it. Group and other write are removed, with everything
+          # under it, from /opt, the tool cache, and each path in LOCKED
+          # REGEN_USER can write that has no directory above it REGEN_USER
+          # can write; a tool cache under /opt is covered by /opt's. A
+          # sticky directory, such as /tmp, is shared scratch other steps
+          # write, so it keeps its write bits and the check below skips the
+          # pass.
           toolchain_trees=()
           for tree in /opt "${RUNNER_TOOL_CACHE:-}"; do
             case "$tree" in
@@ -1168,37 +1180,148 @@ jobs:
               toolchain_trees+=("$tree")
             fi
           done
-          above_path=()
+          LOCKED=()
+          # Adds $1 and every directory above it to LOCKED. A path holding a
+          # newline fails it, since the paths REGEN_USER can write come
+          # back one per line.
+          lock_path() {
+            local p="$1"
+            case "$p" in
+              *$'\n'*) return 1 ;;
+            esac
+            while [ -n "$p" ]; do
+              LOCKED+=("$p")
+              p="${p%/*}"
+            done
+            LOCKED+=(/)
+          }
+          # Adds to LOCKED, with lock_path, each link a lookup of $1 passes
+          # through and the path it resolves to or, where that does not
+          # exist, the nearest directory above it that does, since a user
+          # that can write that directory can create what the link names.
+          lock_resolved() {
+            local p="$1" link real hops=0
+            while [ -L "$p" ] && [ "$hops" -lt 40 ]; do
+              lock_path "$p" || return 1
+              link="$(readlink -- "$p")" || return 1
+              case "$link" in
+                /*) p="$link" ;;
+                *) p="${p%/*}/$link" ;;
+              esac
+              hops=$((hops + 1))
+            done
+            while [ ! -e "$p" ]; do
+              p="${p%/*}"
+              p="${p:-/}"
+            done
+            real="$(readlink -f -- "$p")" || return 1
+            lock_path "$real"
+          }
+          # Prints each path in LOCKED REGEN_USER can write, one per line,
+          # leaving out sticky directories when $1 is `nonsticky`.
+          locked_writable() {
+            local writable_test='[ -w "$p" ]'
+            if [ "$1" = nonsticky ]; then
+              writable_test='[ -w "$p" ] && [ ! -k "$p" ]'
+            fi
+            printf '%s\0' ${LOCKED[@]+"${LOCKED[@]}"} | sort -zu |
+              (cd / && sudo -n -u "$REGEN_USER" -- xargs -0 bash -c \
+                "for p do if $writable_test; then printf '%s\n' \"\$p\"; fi; done" bash)
+          }
+          lock_failed=""
+          scanned=()
+          restore_globs="$(shopt -p nullglob dotglob || true)"
+          shopt -s nullglob dotglob
           IFS=: read -r -a path_dirs <<< "$PATH"
           for dir in "${path_dirs[@]}"; do
             case "$dir" in
               /*) ;;
               *) continue ;;
             esac
-            if [ -d "$dir" ] && [ ! -k "$dir" ] && sudo -n -u "$REGEN_USER" -- test -w "$dir"; then
-              toolchain_trees+=("$dir")
+            if ! lock_path "$dir" || ! lock_resolved "$dir"; then
+              lock_failed=1
+              break
             fi
-            while [ "$dir" != / ]; do
-              dir="$(dirname "$dir")"
-              if [ ! -k "$dir" ] && sudo -n -u "$REGEN_USER" -- test -w "$dir"; then
-                above_path+=("$dir")
+            if [ ! -d "$dir" ]; then
+              continue
+            fi
+            if [ ! -r "$dir" ] || [ ! -x "$dir" ] || ! real_dir="$(readlink -f -- "$dir")"; then
+              lock_failed=1
+              break
+            fi
+            for seen in ${scanned[@]+"${scanned[@]}"}; do
+              if [ "$seen" = "$real_dir" ]; then
+                continue 2
               fi
             done
+            scanned+=("$real_dir")
+            for entry in "$real_dir"/*; do
+              if [ -L "$entry" ]; then
+                lock_resolved "$entry" || lock_failed=1
+              else
+                lock_path "$entry" || lock_failed=1
+              fi
+            done
+            if [ -n "$lock_failed" ]; then
+              break
+            fi
           done
-          if { [ "${#toolchain_trees[@]}" -gt 0 ] && ! sudo -n chmod -R go-w -- "${toolchain_trees[@]}"; } ||
-            { [ "${#above_path[@]}" -gt 0 ] && ! sudo -n chmod go-w -- "${above_path[@]}"; }; then
-            stripped=(${toolchain_trees[@]+"${toolchain_trees[@]}"} ${above_path[@]+"${above_path[@]}"})
-            echo "::error::Could not remove group and other write from ${stripped[*]}; skipping the lockfile-regen pass."
+          eval "$restore_globs"
+          if [ -n "$lock_failed" ]; then
+            echo "::error::Could not resolve the directories on PATH and the entries in them; skipping the lockfile-regen pass."
+            exit 0
+          fi
+          if ! lock_writable="$(locked_writable nonsticky)"; then
+            echo "::error::Could not find what $REGEN_USER can write of the directories on PATH and what their entries resolve to; skipping the lockfile-regen pass."
+            exit 0
+          fi
+          lock_real=()
+          while IFS= read -r path; do
+            if [ -z "$path" ]; then
+              continue
+            fi
+            if ! real="$(readlink -f -- "$path")" || [ "$real" = / ]; then
+              echo "::error::Could not remove group and other write from $path; skipping the lockfile-regen pass."
+              exit 0
+            fi
+            lock_real+=("$real")
+          done <<< "$lock_writable"
+          # Each path in lock_real with no directory above it in lock_real,
+          # once, and not under a tree already in toolchain_trees.
+          for path in ${lock_real[@]+"${lock_real[@]}"}; do
+            for above in ${lock_real[@]+"${lock_real[@]}"} ${toolchain_trees[@]+"${toolchain_trees[@]}"}; do
+              case "$path" in
+                "$above"/*) continue 2 ;;
+              esac
+            done
+            for tree in ${toolchain_trees[@]+"${toolchain_trees[@]}"}; do
+              if [ "$tree" = "$path" ]; then
+                continue 2
+              fi
+            done
+            toolchain_trees+=("$path")
+          done
+          if [ "${#toolchain_trees[@]}" -gt 0 ] && ! sudo -n chmod -R go-w -- "${toolchain_trees[@]}"; then
+            echo "::error::Could not remove group and other write from ${toolchain_trees[*]}; skipping the lockfile-regen pass."
             exit 0
           fi
           # The PATH the regen script runs npm and pnpm with as REGEN_USER
           # puts /usr/bin and /bin after REGEN_TOOLCHAIN, so the check
-          # covers them whether or not this job's PATH names them.
+          # covers them whether or not this job's PATH names them. Each path
+          # in LOCKED is checked too, sticky directories included.
           guarded=("${RUNNER_TEMP:-}" "${GITHUB_ENV:-}" "${GITHUB_PATH:-}" "${GITHUB_OUTPUT:-}" \
             "${GITHUB_STATE:-}" "${GITHUB_STEP_SUMMARY:-}" "$PWD/.git/config" "$PWD/.git/hooks" \
             "$REGEN_TOOLCHAIN" "$REGEN_WORK_DIR" /usr/bin /bin)
-          guarded+=("${path_dirs[@]}")
           writable=()
+          if ! lock_writable="$(locked_writable all)"; then
+            echo "::error::Could not check what $REGEN_USER can write of the directories on PATH and what their entries resolve to; skipping the lockfile-regen pass."
+            exit 0
+          fi
+          while IFS= read -r path; do
+            if [ -n "$path" ]; then
+              writable+=("$path")
+            fi
+          done <<< "$lock_writable"
           # find fails where REGEN_USER cannot enter the directory it starts
           # in, as it cannot this checkout's, so it starts in /.
           if ! found="$(cd / && sudo -n -u "$REGEN_USER" -- find "$REGEN_TOOLCHAIN" -writable -print -quit)" ||
