@@ -123,9 +123,9 @@ export interface OrgRenderOptions {
 export interface PrAutomationIdentity {
   /**
    * The App's slug — substitutes `__APP_NAME__`. It is also the slug the
-   * sweep ensures as a `protect-main` bypass actor (`src/sweep.ts`), so
-   * an org's own `appName` reaches both the rendered workflows and the
-   * ruleset.
+   * sweep ensures as a bypass actor of the rulesets it converges
+   * (`src/sweep.ts`), so an org's own `appName` reaches both the rendered
+   * workflows and the rulesets.
    */
   readonly appName: string;
   /**

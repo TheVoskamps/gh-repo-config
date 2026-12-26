@@ -10,7 +10,7 @@
  * source of truth for both the npm package version and the version part
  * of the `gh-repo-config-version` stamp the sweep writes to target repos.
  * `formatStamp` in
- * `./stamp/decide.js` adds the org config file's hash to it, when there is
+ * `./stamp/decide.js` adds the org config file's hash to it, when given
  * one.
  */
 import { createRequire } from "node:module";
