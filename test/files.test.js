@@ -1582,8 +1582,8 @@ test("the lockfile-regen pass authenticates against CodeArtifact and starts the 
 // A `sudo` for running the regen step: it creates the regen user, denies
 // it cron and at, and removes group and other write from the toolchain
 // trees; it makes the directory the toolchain is copied into as
-// ./regen-root, and runs the step's chmod 755, mkdir, chown, cp, ln and
-// rm as the current user; it runs the toolchain's copies as the regen
+// ./regen-root, and runs the step's chmod 755, mkdir, chown, cp, ln, find
+// and rm as the current user; it runs the toolchain's copies as the regen
 // user as the current user, finds that the user can write nothing it
 // checks and cannot run sudo, and counts no process of the user's left.
 const fakeRegenSudo =
@@ -1596,7 +1596,7 @@ const fakeRegenSudo =
   '  " -n mktemp -d /lockfile-regen.XXXXXX ") mkdir regen-root && echo "$PWD/regen-root"; exit $? ;;\n' +
   '  " -n -u lockfile-regen -- env "*) shift 4; exec "$@" ;;\n' +
   '  " -n -u lockfile-regen -- find "*) exit 0 ;;\n' +
-  '  " -n chmod 755 "* | " -n mkdir "* | " -n chown "* | " -n cp "* | " -n ln "* | " -n rm -rf -- "*)\n' +
+  '  " -n chmod 755 "* | " -n mkdir "* | " -n chown "* | " -n cp "* | " -n ln "* | " -n rm -rf -- "* | " -n find "*)\n' +
   '    shift; exec "$@" ;;\n' +
   "esac\n" +
   "exit 1\n";
@@ -1776,6 +1776,7 @@ test("the lockfile-regen pass runs the default branch's copies of its scripts, t
         TOOLCHAIN: "runner-temp/toolchain-versions.sh",
         DASEL_INSTALLER: "runner-temp/install-dasel.sh",
         RUNNER_TEMP: "runner-temp",
+        RUNNER_TOOL_CACHE: "toolcache",
       },
     },
   );
@@ -1897,6 +1898,7 @@ test("the rebase job persists no App token, hands it only to gh and to git's fet
         TOOLCHAIN: "runner-temp/toolchain-versions.sh",
         DASEL_INSTALLER: "runner-temp/install-dasel.sh",
         RUNNER_TEMP: "runner-temp",
+        RUNNER_TOOL_CACHE: "toolcache",
       },
     },
   );
@@ -1990,11 +1992,12 @@ test("the lockfile-regen pass runs the regen as a user it creates and checks, an
   // Runs the regen step over two gate-red PRs with `regen` as the regen
   // script and a fake `sudo` that logs each call to ./sudo.log and answers
   // as `sudo` says; git calls are logged to stdout, and once the step
-  // ends, whether the checkout's .git is still there.
-  const runRegen = (regen, sudo) =>
+  // ends, whether the checkout's .git is still there. `prelude` runs first.
+  const runRegen = (regen, sudo, prelude = "") =>
     runStep(
       absoluteBin +
         'export SUDO_LOG="$PWD/sudo.log"\n' +
+        prelude +
         "( " +
         mapfileShim +
         stepScript(rebase, "Regenerate desynced lockfiles on gate-red PRs") +
@@ -2136,6 +2139,43 @@ test("the lockfile-regen pass runs the regen as a user it creates and checks, an
   assert.match(
     toolchainWritable.stdout,
     /^::error::lockfile-regen can write \S+\/regen-root\/toolchain\/npm; skipping the lockfile-regen pass\.$/m,
+  );
+
+  // The pnpm `Set up pnpm` installed is copied with its install, without
+  // the links its store keeps to the projects installed from it; any other
+  // link out of the copy skips the pass.
+  const pnpmSetup = (extra) =>
+    'export RUNNER_TOOL_CACHE="$PWD/toolcache"\n' +
+    'dest="$RUNNER_TOOL_CACHE/setup-pnpm/node_modules"\n' +
+    'mkdir -p "$dest/@pnpm/exe" "$dest/.bin/bin" "$dest/.bin/store/v11/projects"\n' +
+    "printf '#!/bin/bash\\necho 12.0.0\\n' > \"$dest/@pnpm/exe/pnpm\"\n" +
+    'chmod 755 "$dest/@pnpm/exe/pnpm"\n' +
+    'ln -s ../../@pnpm/exe/pnpm "$dest/.bin/bin/pnpm"\n' +
+    'ln -s "$PWD" "$dest/.bin/store/v11/projects/abc"\n' +
+    extra +
+    'export PATH="$dest/.bin/bin:$PATH"\n';
+  const withPnpm = runRegen(
+    'echo "toolchain pnpm: $(PATH="$REGEN_TOOLCHAIN" pnpm --version)"\n' +
+      'if [ -e "$REGEN_TOOLCHAIN/lib/pnpm/node_modules/.bin/store/v11/projects" ]; then echo "projects: kept"; fi\n' +
+      'echo "regen ran"\nexit 3\n',
+    fakeRegenSudo,
+    pnpmSetup(""),
+  );
+  assert.equal(withPnpm.status, 0, withPnpm.stdout + withPnpm.stderr);
+  assert.equal(regenRan(withPnpm.stdout), 2, withPnpm.stdout);
+  assert.match(withPnpm.stdout, /^toolchain pnpm: 12\.0\.0$/m);
+  assert.doesNotMatch(withPnpm.stdout, /^projects: kept$/m);
+  assert.doesNotMatch(withPnpm.stdout, /::error::/);
+  const linkOut = runRegen(
+    'echo "regen ran"\nexit 3\n',
+    fakeRegenSudo,
+    pnpmSetup('ln -s "$PWD" "$dest/@pnpm/exe/out"\n'),
+  );
+  assert.equal(linkOut.status, 0, linkOut.stdout + linkOut.stderr);
+  assert.equal(regenRan(linkOut.stdout), 0, linkOut.stdout);
+  assert.match(
+    linkOut.stdout,
+    /^::error::\S+\/regen-root\/toolchain\/lib\/pnpm\/node_modules\/@pnpm\/exe\/out, in the regen's toolchain, leads out of \S+\/regen-root; skipping the lockfile-regen pass\.$/m,
   );
 
   // A tool-cache tree whose write cannot be removed skips the pass.

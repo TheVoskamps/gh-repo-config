@@ -1109,6 +1109,14 @@ jobs:
             echo "::error::Could not copy node, npm and pnpm into $REGEN_TOOLCHAIN; skipping the lockfile-regen pass."
             exit 0
           fi
+          # A pnpm store under the pnpm copied keeps, in projects/, a link to
+          # each project installed from it, the job's checkout among them.
+          # pnpm reads those links only to prune the store, so the copy
+          # drops them rather than leading out of REGEN_ROOT.
+          if ! sudo -n find "$REGEN_TOOLCHAIN" -type d -path '*/store/v*/projects' -prune -exec rm -rf -- {} +; then
+            echo "::error::Could not remove the pnpm store's project links from $REGEN_TOOLCHAIN; skipping the lockfile-regen pass."
+            exit 0
+          fi
           while IFS= read -r -d '' link; do
             if ! target="$(readlink -f -- "$link")"; then
               target=""
