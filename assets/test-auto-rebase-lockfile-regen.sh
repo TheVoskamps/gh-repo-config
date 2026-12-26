@@ -468,8 +468,8 @@ FAKE
 LAST_OUT=""
 
 # run_case <name> <expected exit> <repo>: run the regen script in <repo>
-# with the fakes' directory first on PATH, so its `npm` and `pnpm`
-# resolve to the fakes.
+# with the fakes' directory first on PATH, so its `npm`, `pnpm` and
+# `sudo` resolve to the fakes.
 run_case() {
   local name="$1" expected_exit="$2" repo="$3"
   local actual

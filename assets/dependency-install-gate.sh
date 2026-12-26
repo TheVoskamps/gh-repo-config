@@ -355,8 +355,9 @@ install_pinned_pnpm() {
 # pnpm, and otherwise the pinned version, which install_pinned_pnpm
 # installs, so a nested package that pins another version is never
 # checked by a pnpm the project does not use. When a nested field cannot
-# be read, no pnpm can be run and nothing pins one, or the pinned pnpm
-# cannot be installed, print an error naming <manifest> and fail, so the
+# be read or carries a sha512 hash that is not `+sha512.<hex>`, no pnpm
+# can be run and nothing pins one, or the pinned pnpm cannot be
+# installed, print an error naming <manifest> and fail, so the
 # caller runs no install. The installed version is read outside the repo,
 # so no project's `packageManager` can change which pnpm answers, and
 # from stdout alone, so a warning pnpm or Node writes to stderr is never
