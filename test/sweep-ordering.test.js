@@ -185,10 +185,7 @@ for (const withRuleset of [true, false]) {
         pullRequest: { number: 3, url: "u" },
         noop: false,
       }),
-      convergeDefaultSetup: () => ({
-        outcome: "already-converged",
-        staleConfigurationsDeleted: [],
-      }),
+      convergeDefaultSetup: () => ({ outcome: "already-converged" }),
       deleteStaleConfigurations: (repo) => {
         staleCalls.push(repo);
       },
@@ -222,7 +219,8 @@ for (const withRuleset of [true, false]) {
     assert.deepEqual(report.converged, ["healthy"]);
     assert.deepEqual(report.stamped, ["healthy"]);
     assert.deepEqual(client.stamped, [{ names: ["healthy"], version: V }]);
-    assert.deepEqual(staleCalls, ["healthy"]);
+    // The stale-configuration deletion runs whatever the merge pass did.
+    assert.deepEqual(staleCalls, ["list-throws", "evaluate-throws", "current-throws", "healthy"]);
     assert.deepEqual(rulesetCalls, withRuleset ? ["healthy"] : []);
   });
 }

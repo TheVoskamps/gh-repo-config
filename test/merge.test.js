@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { MergeClient, SWEEPER_WORKFLOW_PATH } from "../dist/index.js";
+import { MERGEABILITY_RETRY_DELAYS_MS, MergeClient, SWEEPER_WORKFLOW_PATH } from "../dist/index.js";
 
 // Build a fake fetch that records calls and returns canned responses
 // keyed by URL substring + method, mirroring test/properties.test.js.
@@ -226,7 +226,7 @@ test("mergePullRequest returns false (not throw) on 405/409", async () => {
   }
 });
 
-test("mergePullRequest throws on other non-ok statuses", async () => {
+test("mergePullRequest throws on a 500", async () => {
   const fetch = fakeFetch([{ match: "/pulls/5/merge", method: "PUT", status: 500, body: {} }]);
   const client = new MergeClient({ token: "t", fetch });
   await assert.rejects(() => client.mergePullRequest("Org", "repo", 5, "sha5"), /500/);
@@ -336,36 +336,7 @@ test("evaluateAndMerge: a pending required check waits and never calls merge", a
   assert.ok(!fetch.calls.some((c) => c.method === "PUT"));
 });
 
-test("evaluateAndMerge: dryRun decides but never issues the merge call", async () => {
-  const fetch = fakeFetch([
-    {
-      match: "/rules/branches/main",
-      body: [
-        {
-          type: "required_status_checks",
-          parameters: { required_status_checks: [{ context: "ci" }] },
-        },
-      ],
-    },
-    {
-      match: "/commits/sha1/check-runs",
-      body: { check_runs: [{ name: "ci", status: "completed", conclusion: "success" }] },
-    },
-    { match: "/commits/sha1/status", body: { statuses: [] } },
-  ]);
-  const client = new MergeClient({ token: "t", fetch });
-  const result = await client.evaluateAndMerge(
-    "Org",
-    "repo",
-    { number: 1, headSha: "sha1", headRef: "work", baseRef: "main" },
-    true,
-  );
-  assert.equal(result.outcome, "merged");
-  assert.ok(result.reason.includes("dry-run"));
-  assert.ok(!fetch.calls.some((c) => c.method === "PUT"));
-});
-
-test("evaluateAndMerge: a 405/409 from the merge call itself is reported as awaiting-retry, not a failure", async () => {
+test("evaluateAndMerge: a 409 from the merge call itself is reported as awaiting-retry, not a failure", async () => {
   const fetch = fakeFetch([
     {
       match: "/rules/branches/main",
@@ -416,6 +387,79 @@ const GREEN_ROUTES = [
 ];
 
 const OPEN_PR = { number: 1, headSha: "sha1", headRef: "work", baseRef: "main" };
+
+// Settle the green `OPEN_PR` in a dry run whose reads of it answer with
+// `reads` in turn, the last one repeating.
+async function dryRunOver(reads) {
+  const answers = [...reads];
+  const green = fakeFetch(GREEN_ROUTES);
+  const calls = [];
+  const fetch = async (url, init) => {
+    calls.push({ url, method: init?.method ?? "GET" });
+    if (!url.endsWith("/pulls/1")) return green(url, init);
+    const body = answers.length > 1 ? answers.shift() : answers[0];
+    return { ok: true, status: 200, statusText: "OK", json: async () => body };
+  };
+  const waits = [];
+  const sleep = async (ms) => {
+    waits.push(ms);
+  };
+  const client = new MergeClient({ token: "t", fetch, sleep });
+  const result = await client.evaluateAndMerge("Org", "repo", OPEN_PR, true);
+  assert.ok(!calls.some((c) => c.method === "PUT"));
+  return { result, waits };
+}
+const CLEAN = { mergeable: true, merge_commit_sha: "test-merge" };
+const COMPUTING = { mergeable: null, merge_commit_sha: null };
+
+test("evaluateAndMerge: dryRun decides but never issues the merge call", async () => {
+  const { result, waits } = await dryRunOver([CLEAN]);
+  assert.equal(result.outcome, "merged");
+  assert.equal(result.testMergeSha, "test-merge");
+  assert.ok(result.reason.includes("dry-run"));
+  assert.deepEqual(waits, []);
+});
+
+test("evaluateAndMerge: dryRun settles a green PR that conflicts as the real run's refused merge", async () => {
+  const { result } = await dryRunOver([{ mergeable: false, merge_commit_sha: "stale" }]);
+  const refused = fakeFetch([
+    ...GREEN_ROUTES.filter((r) => r.method !== "PUT"),
+    { match: "/pulls/1/merge", method: "PUT", status: 405, body: {} },
+  ]);
+  const real = await new MergeClient({ token: "t", fetch: refused }).evaluateAndMerge(
+    "Org",
+    "repo",
+    OPEN_PR,
+    false,
+  );
+  assert.equal(result.outcome, "awaiting-retry");
+  assert.equal(result.outcome, real.outcome);
+  assert.deepEqual(result.checks, real.checks);
+  assert.match(result.reason, /^\[dry-run\] .*conflicts with main/);
+});
+
+test("evaluateAndMerge: dryRun re-reads a PR until GitHub has computed whether it merges", async () => {
+  const { result, waits } = await dryRunOver([COMPUTING, COMPUTING, CLEAN]);
+  assert.equal(result.outcome, "merged");
+  assert.deepEqual(waits, MERGEABILITY_RETRY_DELAYS_MS.slice(0, 2));
+});
+
+test("evaluateAndMerge: dryRun settles a PR GitHub never says merges as merge-unknown", async () => {
+  const { result, waits } = await dryRunOver([COMPUTING]);
+  assert.equal(result.outcome, "merge-unknown");
+  assert.match(result.reason, /whether the PR merges is not known yet/);
+  assert.equal(result.testMergeSha, undefined);
+  assert.deepEqual(waits, MERGEABILITY_RETRY_DELAYS_MS);
+});
+
+test("evaluateAndMerge: dryRun throws where the read of whether the PR merges fails", async () => {
+  const fetch = fakeFetch([
+    ...GREEN_ROUTES,
+    { match: "/pulls/1", status: 502, statusText: "Bad Gateway", body: {} },
+  ]);
+  const client = new MergeClient({ token: "t", fetch });
+  await assert.rejects(client.evaluateAndMerge("Org", "repo", OPEN_PR, true), /repo#1: 502/);
+});
 
 test("evaluateAndMerge: a 409 for a head that moved past the evaluated SHA is awaiting-retry", async () => {
   // GitHub answers 409 when the merge's `sha` is no longer the PR head.
@@ -522,7 +566,7 @@ test("evaluateAndMerge: a PR that is BOTH drafted and reserved reports the reser
   assert.match(result.reason, /reserved for human approval/);
 });
 
-test("evaluateAndMerge: a PR whose branch would move is settled on its next commit, and never merged", async () => {
+test("evaluateAndMerge: a PR whose branch would move is settled on its next commit, and no merge call is issued", async () => {
   // The current head is green and no file listing is routed, so reading
   // either the head's checks or its files would change the outcome.
   const unprotected = [{ match: "/rules/branches/main", body: [] }, ...GREEN_ROUTES];

@@ -8,8 +8,10 @@
 //              precedence table + version, config-hash and
 //              settings-hash skip, converging each due repo's files,
 //              GHAS/merge-button settings and do-not-merge label,
-//              stamping processed repos (slice 2, #13), and merging the
-//              converger's own green open PRs (#24). Reads config from
+//              stamping processed repos, merging the converger's own
+//              green open PRs, and deleting the stale CodeQL
+//              configurations of every managed repo whose settings
+//              file was read. Reads config from
 //              the environment (GH_REPO_CONFIG_ORG, GH_REPO_CONFIG_TOKEN,
 //              GH_REPO_CONFIG_APP_SLUG, optional GH_REPO_CONFIG_DRY_RUN,
 //              optional GH_REPO_CONFIG_FILE — the per-org config file
@@ -46,21 +48,35 @@ switch (command) {
   case "sweep":
     try {
       const report = await runSweepFromEnv();
-      // `awaitingChecks` is one bucket of every PR the merge pass left
-      // open, and a held one waits for a person rather than for a check
-      // (issue #92) — so the summary counts the two apart instead of
-      // calling them all "awaiting checks".
-      const held = report.awaitingChecks.filter((a) => a.outcome === "awaiting-human");
+      // `awaitingChecks` holds every PR the merge pass settled as staying
+      // open. A held one waits for a person rather than for a check, so the
+      // summary counts the two apart instead of calling them all "awaiting
+      // checks". A dry run counts the PRs the real run would open and leave
+      // open among them. The PRs it cannot tell the merge of are in
+      // `mergeUnknown` instead, and are counted apart from both.
+      const opensMerged = report.wouldOpen.filter((a) => a.outcome === "merged");
+      const opensLeft = report.wouldOpen.filter((a) => a.outcome !== "merged");
+      const left = [...report.awaitingChecks, ...opensLeft];
+      const held = left.filter((a) => a.outcome === "awaiting-human");
+      const cleanupWarnings = report.staleConfigurationsResults.filter(
+        ({ result }) => result.warning !== undefined,
+      );
+      // A dry run counts the stamps and merges the real run would make.
+      const stamped = report.dryRun ? report.converged : report.stamped;
+      const mergedCount = report.merged.length + opensMerged.length;
       console.log(
-        `Sweep complete: ${report.stamped.length} stamped, ` +
+        `Sweep complete: ${stamped.length} stamped, ` +
           `${report.skippedCurrent} up-to-date, ` +
           `${report.skippedUnmanaged} unmanaged, ` +
           `${report.failed.length} failed, ` +
-          `${report.merged.length} PR(s) merged, ` +
-          `${report.awaitingChecks.length - held.length} PR(s) awaiting checks, ` +
+          `${mergedCount} PR(s) merged, ` +
+          `${left.length - held.length} PR(s) awaiting checks, ` +
           `${held.length} PR(s) held for a human, ` +
+          (report.dryRun
+            ? `${report.mergeUnknown.length} PR(s) not yet known to merge or not, `
+            : "") +
           `${report.rulesetDeferred.length} ruleset(s) deferred, ` +
-          `${report.staleConfigurationsUnfinished.length} stale CodeQL deletion(s) unfinished` +
+          `${cleanupWarnings.length} stale CodeQL deletion warning(s)` +
           (report.dryRun ? " (dry-run, no stamps or merges written)" : ""),
       );
       for (const { repo, result } of report.convergeResults) {
@@ -82,15 +98,23 @@ switch (command) {
           }
         }
       }
-      // CodeQL default-setup convergence outcome, and the stale
-      // `/language:*` configurations it deleted, or in a dry run would.
+      // CodeQL default-setup convergence outcome.
       for (const { repo, result } of report.defaultSetupResults) {
         if (result.outcome !== "already-converged") {
           console.log(
             `  ${repo}: default-setup ${result.outcome}${result.reason ? ` — ${result.reason}` : ""}`,
           );
         }
-        if (result.outcome !== "skipped" && result.outcome !== "failed") {
+      }
+      // The stale `/language:*` CodeQL configuration deletion, which runs on
+      // every managed repo whose settings file was read, so a repo it found
+      // nothing on gets no line. A warning never affects the exit code.
+      for (const { repo, result } of report.staleConfigurationsResults) {
+        if (
+          result.deleted.length > 0 ||
+          result.skipped !== undefined ||
+          result.warning !== undefined
+        ) {
           console.log(`  ${repo}: ${describeStaleConfigurations(result, report.dryRun)}`);
         }
       }
@@ -122,10 +146,10 @@ switch (command) {
             `or another converger PR merged this tick (retry next tick)`,
         );
       }
-      for (const repo of report.staleConfigurationsUnfinished) {
+      for (const repo of report.rulesetUnknown) {
         console.log(
-          `  ${repo}: stale CodeQL deletion unfinished — an analysis is still deletable ` +
-            `after its deletion (retry next tick)`,
+          `  ${repo}: whether the protect-main ruleset is converged and the repo stamped ` +
+            `is not known yet — it turns on whether a converger PR merges`,
         );
       }
       // The sweep ran its full tick either way — every repo decided and

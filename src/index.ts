@@ -76,13 +76,16 @@ export {
 } from "./github/properties.js";
 
 export {
+  MERGEABILITY_RETRY_DELAYS_MS,
   MergeClient,
   type MergeClientOptions,
+  type TestMergeResult,
   type OpenPullRequest,
   type CheckState,
   type RequiredCheckResult,
   type MergeOutcome,
   type MergeAttemptResult,
+  type NewCommitResult,
   type EvaluateAndMergeOptions,
 } from "./github/merge.js";
 
@@ -99,8 +102,10 @@ export {
   type SweepConvergeResult,
   type SweepGhasResult,
   type SweepDefaultSetupResult,
+  type SweepStaleConfigurationsResult,
   type SweepLabelResult,
   type SweepRulesetResult,
+  type SweepWouldOpenResult,
   type SweepOptions,
 } from "./sweep.js";
 
@@ -206,6 +211,8 @@ export {
   type DefaultSetupOptions,
   type DefaultSetupOutcome,
   type DefaultSetupConvergeResult,
+  type PreviewedMerge,
+  type StaleConfigurationsOptions,
   type StaleConfigurationsResult,
 } from "./converge/default-setup.js";
 

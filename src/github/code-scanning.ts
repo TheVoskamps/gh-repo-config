@@ -24,7 +24,8 @@
  *   analysis; a deletion the client starts always carries `confirm_delete`.
  * - `GET  /repos/{o}/{r}` and `GET /repos/{o}/{r}/contents/{path}` — read
  *   the default branch's name and the CodeQL workflow on it, which gates
- *   the stale-configuration deletion.
+ *   the stale-configuration deletion. A dry run also reads the workflow at
+ *   the commit GitHub test-merged a PR as, to see what that merge would leave.
  */
 
 /** Config for {@link CodeScanningClient}. */
@@ -42,7 +43,8 @@ export interface CodeScanningClientOptions {
  * server-side default scan is active (the state the converger drives
  * *off*); `not-configured` is the target. Any other/unknown string is
  * surfaced verbatim so a future state does not silently read as one of
- * these two.
+ * these two. `unknown` is the client's own value for a response that
+ * carries no state, so a missing state never reads as the target either.
  */
 export type DefaultSetupState = "configured" | "not-configured" | string;
 
@@ -66,9 +68,10 @@ export type DefaultSetupReadResult =
   | { readonly kind: "read"; readonly status: DefaultSetupStatus }
   /**
    * The endpoint returned a 403/404 — code scanning is not available on
-   * this repo/plan. Not thrown; the caller reports-and-skips the whole
-   * default-setup convergence for this repo, except that it fails a 403
-   * on a repo whose Code Security it expects on.
+   * this repo/plan. Not thrown; the default-setup convergence and the
+   * stale-configuration deletion each report-and-skip the repo, except
+   * that the convergence fails a 403 on a repo whose Code Security it
+   * expects on.
    */
   | { readonly kind: "unavailable"; readonly status: number };
 
@@ -153,11 +156,12 @@ export class CodeScanningClient {
 
   /**
    * Read the current default-setup state. A 403/404 (feature/plan
-   * unavailable) is reported as `unavailable` rather than thrown — the
-   * caller report-and-skips this repo's default-setup convergence, or
-   * fails it on a 403 when it expects Code Security on. Any
-   * other non-ok status is a real failure and throws (auth/scope errors
-   * must not be silently swallowed).
+   * unavailable) is reported as `unavailable` rather than thrown, so each
+   * caller decides whether it skips the repo or fails it. Any other non-ok
+   * status is a real failure and throws with GitHub's response body
+   * (auth/scope errors must not be silently swallowed). A response with no
+   * `state` reads as `unknown`, never as `not-configured`, which is what
+   * permits deleting analyses.
    */
   async readDefaultSetup(owner: string, repo: string): Promise<DefaultSetupReadResult> {
     const url = `${this.apiBase}/repos/${owner}/${repo}/code-scanning/default-setup`;
@@ -167,14 +171,14 @@ export class CodeScanningClient {
     }
     if (!res.ok) {
       throw new Error(
-        `Failed to read code-scanning default-setup for ${owner}/${repo}: ${res.status} ${res.statusText}`,
+        `Failed to read code-scanning default-setup for ${owner}/${repo}: ${res.status} ${res.statusText}: ${await res.text()}`,
       );
     }
     const body = (await res.json()) as RawDefaultSetup;
     return {
       kind: "read",
       status: {
-        state: body.state ?? "not-configured",
+        state: body.state ?? "unknown",
         languages: body.languages ?? [],
       },
     };
@@ -198,7 +202,8 @@ export class CodeScanningClient {
   /**
    * Read the repo's default branch and the file at `path` on it. A 404 on
    * the file, or a path that is not a regular file, leaves `content`
-   * absent; any other non-ok status throws.
+   * absent; any other non-ok status throws with GitHub's response body, since
+   * the error's message is all the sweep reports of it.
    */
   async readDefaultBranchFile(
     owner: string,
@@ -210,42 +215,56 @@ export class CodeScanningClient {
     });
     if (!repoRes.ok) {
       throw new Error(
-        `Failed to read repo ${owner}/${repo}: ${repoRes.status} ${repoRes.statusText}`,
+        `Failed to read repo ${owner}/${repo}: ${repoRes.status} ${repoRes.statusText}: ${await repoRes.text()}`,
       );
     }
     const branch = ((await repoRes.json()) as RawRepo).default_branch;
+    const content = await this.readFileAt(owner, repo, path, branch);
+    return content === undefined ? { branch } : { branch, content };
+  }
 
-    const url =
-      `${this.apiBase}/repos/${owner}/${repo}/contents/${path}` +
-      `?ref=${encodeURIComponent(branch)}`;
+  /**
+   * Read the file at `path` on `ref`, a branch or commit SHA. `undefined` on
+   * a 404 or when the path is not a regular file; any other non-ok status
+   * throws with GitHub's response body. The ref is the caller's because a dry
+   * run judges the file a merge would leave, which is on no branch yet, only
+   * on the commit GitHub test-merged the PR as.
+   */
+  async readFileAt(
+    owner: string,
+    repo: string,
+    path: string,
+    ref: string,
+  ): Promise<string | undefined> {
+    const url = `${this.apiBase}/repos/${owner}/${repo}/contents/${path}?ref=${encodeURIComponent(ref)}`;
     const res = await this.doFetch(url, { headers: this.headers() });
     if (res.status === 404) {
-      return { branch };
+      return undefined;
     }
     if (!res.ok) {
       throw new Error(
-        `Failed to read ${path} from ${owner}/${repo}@${branch}: ${res.status} ${res.statusText}`,
+        `Failed to read ${path} from ${owner}/${repo}@${ref}: ${res.status} ${res.statusText}: ${await res.text()}`,
       );
     }
     // A directory at that path returns an array.
     const body = (await res.json()) as RawContentsFile | readonly RawContentsFile[];
     if (Array.isArray(body)) {
-      return { branch };
+      return undefined;
     }
     const file = body as RawContentsFile;
     if (file.type !== "file" || file.content === undefined) {
-      return { branch };
+      return undefined;
     }
-    const content =
-      file.encoding === "base64"
-        ? Buffer.from(file.content, "base64").toString("utf8")
-        : file.content;
-    return { branch, content };
+    return file.encoding === "base64"
+      ? Buffer.from(file.content, "base64").toString("utf8")
+      : file.content;
   }
 
   /**
    * List every CodeQL analysis on `branch`, newest first, reading every
-   * page. A 403/404 is `unavailable`; any other non-ok status throws.
+   * page. A 403/404 is `unavailable`; any other non-ok status throws
+   * with GitHub's response body, since the error's message is all the sweep
+   * reports of it.
    */
   async listCodeqlAnalyses(
     owner: string,
@@ -264,7 +283,7 @@ export class CodeScanningClient {
       }
       if (!res.ok) {
         throw new Error(
-          `Failed to list code-scanning analyses for ${owner}/${repo}: ${res.status} ${res.statusText}`,
+          `Failed to list code-scanning analyses for ${owner}/${repo}: ${res.status} ${res.statusText}: ${await res.text()}`,
         );
       }
       const body = (await res.json()) as readonly RawAnalysis[];

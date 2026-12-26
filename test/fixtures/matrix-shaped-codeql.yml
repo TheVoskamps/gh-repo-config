@@ -1,0 +1,91 @@
+name: codeql
+
+on:
+  push:
+    branches: [__DEFAULT_BRANCH__]
+  pull_request:
+    branches: [__DEFAULT_BRANCH__]
+  schedule:
+    - cron: "27 3 * * 1"
+
+concurrency:
+  group: codeql-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  detect:
+    name: Detect CodeQL languages
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      languages: ${{ steps.detect.outputs.languages }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Detect present CodeQL languages
+        id: detect
+        run: bash .github/scripts/codeql-language-present.sh --matrix
+
+  analyze:
+    name: Analyze (${{ matrix.language }})
+    needs: detect
+    if: ${{ needs.detect.outputs.languages != '[]' }}
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      security-events: write
+      packages: read
+      actions: read
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.detect.outputs.languages) }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@7188fc363630916deb702c7fdcf4e481b751f97a # v4.37.1
+        with:
+          languages: ${{ matrix.language }}
+          config-file: ./.github/codeql/codeql-config.yml
+
+      - name: Perform CodeQL Analysis
+        uses: github/codeql-action/analyze@7188fc363630916deb702c7fdcf4e481b751f97a # v4.37.1
+        with:
+          category: "/language:${{ matrix.language }}"
+
+  codeql-required:
+    name: codeql-required
+    needs: analyze
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Conclude on the analyze matrix result
+        run: |
+          result="${{ needs.analyze.result }}"
+          echo "analyze job result: ${result}"
+          # An empty matrix leaves the analyze job 'skipped' — that is
+          # the fail-OPEN case (no analyzable language present), so it is
+          # a PASS. 'success' is also a pass. Anything else (failure,
+          # cancelled) fails the aggregator and blocks the PR.
+          case "${result}" in
+            success|skipped)
+              echo "CodeQL aggregator: PASS (${result})."
+              ;;
+            *)
+              echo "CodeQL aggregator: FAIL — at least one Analyze leg did not succeed (${result})." >&2
+              exit 1
+              ;;
+          esac

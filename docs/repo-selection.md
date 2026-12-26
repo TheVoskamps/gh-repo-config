@@ -210,10 +210,13 @@ managed repo, except one the repo's line above says would be closed and
 any on a repo whose settings file failed, as
 `<repo>#<N>: <outcome> — <reason>`, settled as the real run would leave
 it: in the draft state that run would set and, where it would move the
-branch, on the commit it would move it to.
+branch, on the commit it would move it to. A PR the real run would open
+has no number yet, and is logged as
+`<repo>: [dry-run] the PR it would open: <outcome> — <reason>`.
 
-- `merged` — the real run would merge it. A PR it would first update
-  reads `merged` only where the default branch requires no checks.
+- `merged` — the real run would merge it. A PR it would first update,
+  or open, reads `merged` only where the default branch requires no
+  checks.
 - `pending` — a required check has yet to pass. On a PR the real run
   would update that is every required check, since none has run on the
   new commit.
@@ -221,14 +224,53 @@ branch, on the commit it would move it to.
 - `awaiting-human` — the PR is a draft, or changes the sweeper repo's
   own sweep workflow under `sweeper-update-policy: manual`. A draft the
   real run would mark ready is read on its checks instead.
-- `awaiting-retry` — the real run would leave the PR open without
-  reading its checks:
+- `awaiting-retry` — the real run would leave the PR open for a later
+  sweep. Either it would not read the PR's checks:
   - the repo's converge failed, so the PR may be one it would have
     closed or replaced;
   - the repo is stamped current, so no converge ran, and the PR is on
     the converger's branch, `gh-repo-config/converge`. It stays open
     until the repo is next converged;
   - the PR is listed at another head than the one the converge read.
+
+  Or every required check is green and GitHub would refuse the merge:
+  - the PR conflicts with its base branch;
+  - the PR changes a file that an earlier merge of the same sweep, into
+    the same base branch, changes too. The dry run compares whole
+    files, so it reads this where the real run would still merge two
+    PRs whose changes to one file do not touch.
+- `merge-unknown` — every required check is green, and the dry run
+  cannot tell whether the real run's merge would go through: GitHub is
+  still computing whether the PR merges cleanly, or an earlier PR that
+  changes the same file is itself `merge-unknown`. Only a dry run
+  reports it, and it fails nothing.
+
+The real run converges a repo's ruleset and stamps the repo only once
+the default branch holds the files that run converged, so on a
+converging repo the dry run settles both on the lines above. The first
+of these that holds decides:
+
+- The dry run fails the repo, on a converge step, the merge pass or the
+  ruleset read: it previews neither.
+- The converger PR carrying the repo's files, open or yet to open, reads
+  anything but `merged` or `merge-unknown`, or another PR the converger
+  App authored on the repo reads `merged`, which can change the files
+  the converge compared: the
+  real run would defer both to the next sweep, and the dry run previews
+  neither. It logs
+  `<repo>: protect-main ruleset deferred — <why> (retry next tick, not stamping)`.
+- The repo's converger PR, or another PR the App authored on the repo,
+  reads `merge-unknown`: the dry run previews neither, and logs
+  `<repo>: [dry-run] whether the protect-main ruleset is converged and the repo stamped is not known yet — it turns on whether a converger PR merges`.
+- Otherwise the default branch would hold the files: the repo's
+  converger PR reads `merged`, or the repo reads `no diff` and has no
+  merge to wait for. The dry run previews the ruleset on the repo's
+  `protect-main ruleset: …` line, and counts the repo in
+  `[dry-run] would stamp <n> repo(s) with <stamp>`.
+
+A private repo that logs
+`not stamping — private repo with no gh-repo-config-private-code-security value and no schema default`
+has its ruleset previewed and is left out of that count.
 
 Let the next scheduled tick run, or dispatch the workflow without
 `dry-run`.

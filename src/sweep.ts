@@ -55,12 +55,9 @@
  * gated on the same skip decision, since both are things this
  * release's convergence is responsible for landing. The CodeQL
  * default-setup convergence step (issue #16) is a third such
- * pure-API concern in that same branch. Its stale `/language:*`
- * configuration deletion runs again after the merge pass for a repo whose
- * converger PR merged this tick, since that merge can be what puts the
- * deletion's required `codeql.yml` on the default branch. The
- * label convergence step, which creates the label the PR-automation
- * workflows read, is another pure-API concern in that branch.
+ * pure-API concern in that same branch. The label convergence step, which
+ * creates the label the PR-automation workflows read, is another pure-API
+ * concern in that branch.
  *
  * The `protect-main` ruleset convergence step (issue #16) is different:
  * it runs in a SEPARATE pass AFTER the merge pass, because it must not
@@ -74,10 +71,17 @@
  * NOT stamped this tick; the next tick retries. This ordering gate
  * applies only when a ruleset step is injected — without one, every repo
  * whose file/GHAS/default-setup/label converge steps succeeded is stamped,
- * less a repo whose merge pass or post-merge stale-configuration deletion
- * threw, a private repo left unstamped because its
- * `gh-repo-config-private-code-security` value did not resolve, and a
- * repo whose stale-configuration deletion is unfinished.
+ * less a repo whose merge pass threw and a private repo left unstamped
+ * because its `gh-repo-config-private-code-security` value did not resolve.
+ *
+ * Last, after stamping, the stale `/language:*` CodeQL configuration
+ * deletion runs over every managed repo whose settings file was read, due or
+ * not. It is cleanup, so it neither fails a repo nor withholds a stamp: an
+ * error is a warning on that repo, and the next sweep tries again. Running
+ * after the merge pass, it sees a `codeql.yml` a converger PR put on the
+ * default branch this tick; a dry run, which merges nothing, tells it which
+ * PRs the real run would have merged. A stamp write that throws outright
+ * still fails the sweep, once the deletion has run.
  */
 import {
   normalizeDefaultMode,
@@ -99,6 +103,7 @@ import {
   MergeClient,
   type MergeAttemptResult,
   type MergeClientOptions,
+  type NewCommitResult,
   type OpenPullRequest,
 } from "./github/merge.js";
 import { ContentsClient, type ContentsClientOptions } from "./github/contents.js";
@@ -126,6 +131,7 @@ import {
   convergeDefaultSetup,
   deleteStaleConfigurations,
   type DefaultSetupConvergeResult,
+  type PreviewedMerge,
   type StaleConfigurationsResult,
 } from "./converge/default-setup.js";
 import {
@@ -178,6 +184,17 @@ export interface SweepDefaultSetupResult {
 }
 
 /**
+ * Pairs a {@link StaleConfigurationsResult} with its repo, which the result
+ * does not name, so {@link SweepReport.staleConfigurationsResults} can list
+ * many repos. A repo whose deletion step threw still has an entry, with the
+ * error as its warning.
+ */
+export interface SweepStaleConfigurationsResult {
+  readonly repo: string;
+  readonly result: StaleConfigurationsResult;
+}
+
+/**
  * Pairs a {@link LabelConvergeResult} with its repo, which the result does
  * not name, so {@link SweepReport.labelResults} can list many repos. A repo
  * whose label step threw has no entry and is in {@link SweepReport.failed}.
@@ -185,6 +202,16 @@ export interface SweepDefaultSetupResult {
 export interface SweepLabelResult {
   readonly repo: string;
   readonly result: LabelConvergeResult;
+}
+
+/**
+ * How the merge pass of a real run would settle the PR its file convergence
+ * would open on a repo, as a dry run previews it. It is no
+ * {@link MergeAttemptResult}, since a PR nobody has opened has no
+ * {@link OpenPullRequest} to carry, so its repo is what identifies it.
+ */
+export interface SweepWouldOpenResult extends NewCommitResult {
+  readonly repo: string;
 }
 
 /** One repo's `protect-main` ruleset convergence outcome, keyed by repo name. */
@@ -235,8 +262,8 @@ export interface SweepReport {
    * stamping (in dry-run, "would have been stamped"; otherwise identical
    * to `stamped` unless a mid-batch stamp write failed partway — see
    * {@link stamped}). Excludes the repos withheld from the stamp:
-   * {@link rulesetDeferred}, {@link codeSecurityUnstamped} and
-   * {@link staleConfigurationsUnfinished}.
+   * {@link rulesetDeferred}, {@link rulesetUnknown} and
+   * {@link codeSecurityUnstamped}.
    */
   readonly converged: readonly string[];
   /**
@@ -300,17 +327,20 @@ export interface SweepReport {
    */
   readonly rulesetDeferred: readonly string[];
   /**
-   * Repos whose final default-setup result carries
-   * {@link DefaultSetupConvergeResult.staleConfigurationsUnfinished}: an
-   * analysis the stale-configuration deletion started from is still
-   * deletable after it. In {@link defaultSetupResults} order, in dry runs
-   * and real runs alike. None of them is stamped, so the next sweep tries
-   * the deletion again. A repo is listed whatever else held it back or
-   * failed it, so it can also be in {@link rulesetDeferred},
-   * {@link codeSecurityUnstamped} or {@link failed}. Not a failure on its
-   * own.
+   * Repos a dry run cannot tell whether the real run would converge the
+   * `protect-main` ruleset of and stamp, or defer as {@link rulesetDeferred}
+   * describes, because that turns on a PR in {@link mergeUnknown}. The
+   * ruleset step does not run on them. Empty unless `dryRun`. Not a failure.
    */
-  readonly staleConfigurationsUnfinished: readonly string[];
+  readonly rulesetUnknown: readonly string[];
+  /**
+   * What the stale `/language:*` CodeQL configuration deletion did on each
+   * managed repo it ran on, due or stamped current: the categories it deleted
+   * (under `dryRun`, would have), and why it skipped or the warning it
+   * stopped on, if either. A warning neither fails the repo nor withholds its
+   * stamp, so this is the only place in the report one appears.
+   */
+  readonly staleConfigurationsResults: readonly SweepStaleConfigurationsResult[];
   /**
    * Repos actually confirmed stamped by the properties API. Equal to
    * `converged` on a fully successful (non-dry-run) sweep. When a batch
@@ -326,9 +356,8 @@ export interface SweepReport {
    * could not be read or is invalid, or the old stamp could not be cleared
    * (and so nothing was converged), a converge step
    * (file, GHAS, default-setup, label or ruleset) threw or returned a `failed`
-   * outcome, the post-merge stale-configuration deletion threw,
-   * convergence succeeded but the subsequent `stampVersion` batch write
-   * for that repo failed, or that repo's merge-pass work (listing or
+   * outcome, convergence succeeded but the subsequent `stampVersion` batch
+   * write for that repo failed, or that repo's merge-pass work (listing or
    * evaluating/merging its open PRs) threw an unexpected error. This
    * sweep stamps none of them, and the next one must retry each. A repo
    * that was not due, whose settings file failed, or whose old stamp could
@@ -338,8 +367,9 @@ export interface SweepReport {
    * `awaitingChecks` (red/pending/405-409/held for a human) — that
    * is expected and not a failure. {@link awaitingChecks} says what each
    * of those waits for. Nor does it include a repo withheld from the stamp
-   * alone — one in {@link rulesetDeferred}, {@link codeSecurityUnstamped} or
-   * {@link staleConfigurationsUnfinished}.
+   * alone — one in {@link rulesetDeferred} or {@link codeSecurityUnstamped} —
+   * or one with a PR in {@link mergeUnknown},
+   * or one whose only problem is a {@link staleConfigurationsResults} warning.
    */
   readonly failed: readonly string[];
   readonly skippedUnmanaged: number;
@@ -349,15 +379,32 @@ export interface SweepReport {
    * mergeable, merge-commit issued — or, under `dryRun`, would have
    * been). The merge pass runs over every managed repo whose settings file
    * did not fail it, whether or not the repo was due for convergence this
-   * tick, and never over an unmanaged one.
+   * tick, and never over an unmanaged one. A PR a dry run found the real run
+   * would open is in {@link wouldOpen} instead.
    */
   readonly merged: readonly MergeAttemptResult[];
+  /**
+   * The file convergence PRs the real run would open this tick, each with the
+   * outcome that run's merge pass would give it. Such a PR has no number yet,
+   * so it has no {@link merged} or {@link awaitingChecks} entry. Empty unless
+   * `dryRun`, since a real run lists the PR it opened.
+   */
+  readonly wouldOpen: readonly SweepWouldOpenResult[];
+  /**
+   * Converger-authored PRs whose required checks are green but which a dry
+   * run cannot tell whether the real run would merge, because GitHub had not
+   * computed that yet, or because an earlier PR that changes the same file is
+   * itself listed here. Empty unless `dryRun`. Not a failure.
+   */
+  readonly mergeUnknown: readonly MergeAttemptResult[];
   /**
    * Converger-authored PRs left open this tick: a required check is red
    * (the escalation-to-human path), a required check is still pending
    * (not yet, retried next tick), the merge call itself was rejected
    * with a 405/409 between the read and the merge attempt (head moved /
-   * no-longer-mergeable — also retried next tick), the PR was listed at a
+   * no-longer-mergeable — also retried next tick), a dry run found that the
+   * call would be rejected because the PR conflicts with its base branch or
+   * changes a file an earlier merge changes too, the PR was listed at a
    * head other than the commit this tick's converge left on its branch
    * (also retried next tick), the PR is on the converge branch of a repo
    * whose file convergence failed or never started (also retried next
@@ -550,6 +597,49 @@ async function settlePullRequest(
 }
 
 /**
+ * Settle a PR a dry run found would merge, or could not tell that of, and that
+ * changes `changed`, against the merges the real run would make before it.
+ * GitHub's test merge knows nothing of those, so a PR changing a path one of
+ * them changes on the same base branch is taken to conflict with it, or where
+ * that merge is itself `unknown`, to be so too. That is by whole file: GitHub
+ * would still merge two PRs whose changes to one file do not touch.
+ */
+function settleAfterMerges(
+  attempt: MergeAttemptResult,
+  changed: readonly string[],
+  earlier: readonly PreviewedMerge[],
+): MergeAttemptResult {
+  const { pr, checks } = attempt;
+  const sharedWith = (merges: readonly PreviewedMerge[]) =>
+    merges
+      .filter((merge) => merge.baseRef === pr.baseRef)
+      .flatMap((merge) => merge.changed.filter((path) => changed.includes(path)));
+  const replaced = sharedWith(earlier.filter((merge) => merge.kind !== "unknown"));
+  if (replaced.length > 0) {
+    return {
+      pr,
+      outcome: "awaiting-retry",
+      checks,
+      reason:
+        `[dry-run] all required checks green, but merge would be rejected (an earlier merge ` +
+        `this sweep changes ${replaced.join(", ")} too) — retrying next tick`,
+    };
+  }
+  const undecided = sharedWith(earlier.filter((merge) => merge.kind === "unknown"));
+  if (undecided.length > 0 && attempt.outcome === "merged") {
+    return {
+      pr,
+      outcome: "merge-unknown",
+      checks,
+      reason:
+        `[dry-run] all required checks green, but whether the PR merges is not known yet ` +
+        `(neither is whether an earlier PR that changes ${undecided.join(", ")} too does)`,
+    };
+  }
+  return attempt;
+}
+
+/**
  * One-line human-readable summary of a repo's {@link GhasConvergeResult},
  * for the sweep's per-repo log line — e.g. "3 changed, 2 already
  * converged, 1 skipped".
@@ -576,12 +666,12 @@ function describeGhasResult(result: GhasConvergeResult): string {
  * One-line human-readable summary of a repo's
  * {@link DefaultSetupConvergeResult}.
  */
-function describeDefaultSetupResult(result: DefaultSetupConvergeResult, dryRun: boolean): string {
+function describeDefaultSetupResult(result: DefaultSetupConvergeResult): string {
   switch (result.outcome) {
     case "changed":
-      return `default setup: ${result.reason ?? "changed"}; ${describeStaleConfigurations(result, dryRun)}`;
+      return `default setup: ${result.reason ?? "changed"}`;
     case "already-converged":
-      return `default setup: already not-configured; ${describeStaleConfigurations(result, dryRun)}`;
+      return "default setup: already not-configured";
     case "skipped":
       return `default setup: skipped (${result.reason ?? "unavailable"})`;
     case "failed":
@@ -590,48 +680,34 @@ function describeDefaultSetupResult(result: DefaultSetupConvergeResult, dryRun: 
 }
 
 /**
- * One-line human-readable summary of the stale `/language:*` CodeQL
- * configurations a repo's default-setup step deleted, or under `dryRun`
- * would delete, including why the deletion did not run or stopped.
+ * One-line human-readable summary of what the stale `/language:*` CodeQL
+ * configuration deletion did on a repo, or under `dryRun` would do,
+ * including why it did not run or stopped, for the sweep's per-repo log line
+ * and the CLI's closing summary, so the two never word one outcome
+ * differently.
  */
 export function describeStaleConfigurations(
-  result: DefaultSetupConvergeResult,
+  result: StaleConfigurationsResult,
   dryRun: boolean,
 ): string {
-  const { staleConfigurationsDeleted: deleted, staleConfigurationsSkipped: skipped } = result;
-  if (deleted.length === 0) {
-    return skipped === undefined
-      ? "no stale CodeQL configurations found"
-      : `stale CodeQL configuration deletion skipped (${skipped})`;
+  const { deleted, skipped, warning } = result;
+  const parts: string[] = [];
+  if (deleted.length > 0) {
+    parts.push(
+      `stale CodeQL configurations ${dryRun ? "would be deleted" : "deleted"}: ${deleted.join(", ")}`,
+    );
   }
-  const listed = `stale CodeQL configurations ${dryRun ? "would be deleted" : "deleted"}: ${deleted.join(", ")}`;
-  return skipped === undefined ? listed : `${listed}; the rest skipped (${skipped})`;
-}
-
-/**
- * A repo's default-setup result with a post-merge deletion's result folded
- * in: the categories both runs deleted, each once and in the order first
- * deleted, and the later run's reason for skipping, if any. The result is
- * `unfinished` when the later run is, or when the earlier one was and the
- * later run skipped: only a later run that skips nothing has finished the
- * deletion, so only that run clears the flag.
- */
-function withRerunStale(
-  result: DefaultSetupConvergeResult,
-  stale: StaleConfigurationsResult,
-): DefaultSetupConvergeResult {
-  const unfinished =
-    stale.unfinished === true ||
-    (stale.skipped !== undefined && result.staleConfigurationsUnfinished === true);
-  return {
-    outcome: result.outcome,
-    ...(result.reason !== undefined ? { reason: result.reason } : {}),
-    staleConfigurationsDeleted: [
-      ...new Set([...result.staleConfigurationsDeleted, ...stale.deleted]),
-    ],
-    ...(stale.skipped !== undefined ? { staleConfigurationsSkipped: stale.skipped } : {}),
-    ...(unfinished ? { staleConfigurationsUnfinished: true } : {}),
-  };
+  if (skipped !== undefined) {
+    parts.push(
+      deleted.length > 0
+        ? `the rest skipped (${skipped})`
+        : `stale CodeQL configuration deletion skipped (${skipped})`,
+    );
+  }
+  if (warning !== undefined) {
+    parts.push(`warning: stale CodeQL configuration deletion did not finish — ${warning}`);
+  }
+  return parts.length > 0 ? parts.join("; ") : "no stale CodeQL configurations found";
 }
 
 /**
@@ -803,8 +879,10 @@ export interface SweepOptions {
    * result's `headSha`, and counts only that PR's merge as these files
    * reaching the default branch. Under `dryRun`, a PR it reports outdated
    * counts the same way, settled as the commit the real run would move it
-   * to. When it throws, or is not called because the repo is not due, the
-   * merge pass leaves the PR on {@link CONVERGE_BRANCH} open. A stub that
+   * to, and so does the PR it reports a real run would open, which goes into
+   * {@link SweepReport.wouldOpen}. When it throws, or is not called because
+   * the repo is not due, the merge pass leaves the PR on
+   * {@link CONVERGE_BRANCH} open. A stub that
    * returns nothing (the common case in tests that don't care about file
    * convergence) simply contributes no `convergeResults` entry, and any
    * merge counts. `repoConfig` is the repo's own settings, as
@@ -843,12 +921,9 @@ export interface SweepOptions {
    * discard the other steps' results. `runSweepFromEnv` wires in the real
    * {@link convergeDefaultSetup}. A stub returning nothing contributes no
    * {@link SweepReport.defaultSetupResults} entry. A `failed` outcome
-   * marks the repo `failed` with its reason and skips stamping. A result
-   * with {@link DefaultSetupConvergeResult.staleConfigurationsUnfinished}
-   * skips stamping without marking the repo `failed`, unless
-   * {@link deleteStaleConfigurations} runs for the repo again and finishes
-   * its deletion. This step runs after {@link convergeGhas}, so it sees Code
-   * Security that step enabled; `codeSecurityEnabled` and
+   * marks the repo `failed` with its reason and skips stamping. This step
+   * runs after {@link convergeGhas}, so it sees Code Security that step
+   * enabled; `codeSecurityEnabled` and
    * `codeSecurityEnabledThisPass` are that step's
    * {@link GhasConvergeResult.codeSecurityEnabled} and
    * {@link GhasConvergeResult.codeSecurityEnabledThisPass}, each `false`
@@ -873,24 +948,27 @@ export interface SweepOptions {
     repo: string,
   ) => Promise<LabelConvergeResult | void> | LabelConvergeResult | void;
   /**
-   * Injectable stale `/language:*` configuration deletion, run after the
-   * merge pass and before the ruleset pass and stamping, for each repo
-   * whose converge steps all succeeded, whose merge pass did not throw,
-   * whose converger PR merged this tick, and whose
-   * {@link convergeDefaultSetup} outcome was `changed` or
-   * `already-converged`. The default-setup step's deletion read the
-   * default branch before that merge, so a `codeql.yml` the merge put
-   * there is seen only by this run. Its deleted categories are added to
-   * those of the repo's {@link SweepReport.defaultSetupResults} entry, and
-   * its skip reason, or its absence, replaces the entry's. The entry is
-   * `unfinished` when this run's result is, or when the entry already was
-   * and this run skipped; a run that skips nothing clears it. A thrown
-   * error marks the repo `failed` and skips stamping; an `unfinished`
-   * entry skips stamping without marking it `failed`.
-   * `runSweepFromEnv` wires in the real {@link deleteStaleConfigurations}.
+   * Injectable stale `/language:*` configuration deletion, run after
+   * stamping over every managed repo whose settings file was read, whether
+   * or not it was due and whatever its converge steps did. Being cleanup, it
+   * never fails a repo or withholds a stamp, and running on stamped repos is
+   * what retries one that failed. `defaultSetupConfirmed` is `true` when the
+   * repo's {@link convergeDefaultSetup} outcome this tick was `changed` or
+   * `already-converged`; when it is `false` the callback must itself confirm
+   * default setup is `not-configured` before deleting anything.
+   * `previewedMerges` holds, only under `dryRun`, the repo's PRs the real run
+   * would have merged, in merge order, so the callback can preview the
+   * deletion against the default branch those merges would leave. An
+   * `unknown` entry is a PR the dry run cannot tell that of.
+   * A thrown error is recorded as the repo's warning. `runSweepFromEnv`
+   * wires in the real {@link deleteStaleConfigurations}. A stub returning
+   * nothing contributes no {@link SweepReport.staleConfigurationsResults}
+   * entry.
    */
   readonly deleteStaleConfigurations?: (
     repo: string,
+    defaultSetupConfirmed: boolean,
+    previewedMerges: readonly PreviewedMerge[],
   ) => Promise<StaleConfigurationsResult | void> | StaleConfigurationsResult | void;
   /**
    * Injectable `protect-main` ruleset convergence step (issue #16). Runs
@@ -903,14 +981,14 @@ export interface SweepOptions {
    * (opened this tick, checks pending), or the merge pass merged another
    * converger-authored PR on the repo, the ruleset is **deferred** and
    * the repo is not stamped (see {@link SweepReport.rulesetDeferred}); the
-   * next tick retries. `runSweepFromEnv` wires in the real
-   * {@link convergeProtectMainRuleset}.
+   * next tick retries. Under `dryRun`, a repo whose gate turns on a PR the
+   * dry run cannot tell the merge of is not deferred, and the step does not
+   * run on it (see {@link SweepReport.rulesetUnknown}). `runSweepFromEnv`
+   * wires in the real {@link convergeProtectMainRuleset}.
    *
    * When this option is **omitted**, there is no ruleset pass and no
    * ordering gate: stamping is gated on the file/GHAS/default-setup/label
-   * converge steps, on neither the merge pass nor the post-merge
-   * stale-configuration deletion throwing, on the repo's
-   * stale-configuration deletion not being unfinished, and on a private
+   * converge steps, on the merge pass not throwing, and on a private
    * repo's `gh-repo-config-private-code-security` value resolving. A
    * thrown error marks the repo `failed` and skips stamping. `repoConfig` is
    * the repo's own settings, from the same read {@link converge} was handed.
@@ -923,7 +1001,7 @@ export interface SweepOptions {
   readonly log?: (message: string) => void;
   /**
    * The merge client used for the merge pass (issue #24). When omitted,
-   * the merge pass is skipped entirely (`merged`/`awaitingChecks` come
+   * the merge pass is skipped entirely (every list of PRs it fills comes
    * back empty) — used by callers/tests that only care about the
    * selection loop. `runSweepFromEnv` always supplies one.
    */
@@ -1012,6 +1090,7 @@ export async function runSweep(
   const labelResults: SweepLabelResult[] = [];
   const rulesetResults: SweepRulesetResult[] = [];
   const rulesetDeferred: string[] = [];
+  const rulesetUnknown: string[] = [];
   const codeSecurityUnstamped: string[] = [];
   // Members of `convergedOk` that are private, carry no Code Security value
   // of their own, and have no schema default to inherit. They are converged
@@ -1019,14 +1098,12 @@ export async function runSweep(
   // tick after the property is provisioned converges them again.
   const codeSecurityUnresolvedRepos = new Set<string>();
   // Repos whose per-repo converge steps (file + GHAS + default-setup +
-  // label) all succeeded this tick — the ones the stale-configuration
-  // rerun and the ruleset pass below run on, and the stamp candidates,
-  // pending the ruleset ordering gate and less a repo the merge pass or the rerun
-  // throws on (which that pass removes from this list),
-  // `codeSecurityUnresolvedRepos` and the repos whose stale-configuration
-  // deletion is unfinished. Kept as an ordered list plus a per-repo record
-  // of whether the file convergence was a no-op (no PR to merge), which the
-  // ordering gate reads.
+  // label) all succeeded this tick — the ones the ruleset pass below runs
+  // on, and the stamp candidates, pending the ruleset ordering gate and less
+  // a repo the merge pass throws on (which that pass removes from this list)
+  // and `codeSecurityUnresolvedRepos`. Kept as an ordered list plus a
+  // per-repo record of whether the file convergence was a no-op (no PR to
+  // merge), which the ordering gate reads.
   const convergedOk: string[] = [];
   const fileConvergeNoop = new Map<string, boolean>();
   // Managed repos whose file convergence did not complete this tick, with the
@@ -1034,10 +1111,10 @@ export async function runSweep(
   // it threw, or never started because the old stamp could not be cleared.
   const fileNotConverged = new Map<string, string>();
   // Managed repos whose settings file was read, whether or not the repo
-  // happened to be due for convergence this tick. The merge pass (below) is
-  // scoped to this list explicitly, rather than resting on the author filter alone,
-  // per issue #24's "per managed repo" step-1 scope: an unmanaged repo
-  // must never be probed, even defensively.
+  // happened to be due for convergence this tick. The merge pass and the
+  // stale-configuration deletion (below) are scoped to this list explicitly,
+  // the merge pass rather than resting on the author filter alone: an
+  // unmanaged repo must never be probed, even defensively.
   const managedRepos: RepoPropertyValues[] = [];
   // Each of those repos' settings read, whose content its converge renders
   // and whose hash its stamp then carries.
@@ -1171,7 +1248,7 @@ export async function runSweep(
         );
         if (dsResult) {
           defaultSetupResults.push({ repo: repo.repo, result: dsResult });
-          log(`  ${repo.repo}: ${describeDefaultSetupResult(dsResult, dryRun)}`);
+          log(`  ${repo.repo}: ${describeDefaultSetupResult(dsResult)}`);
           if (dsResult.outcome === "failed") {
             defaultSetupOk = false;
             const msg = dsResult.reason ?? "default-setup convergence failed";
@@ -1223,13 +1300,23 @@ export async function runSweep(
   // converger PRs merged this tick.
   const merged: MergeAttemptResult[] = [];
   const awaitingChecks: MergeAttemptResult[] = [];
-  // Repos whose file-convergence PR merged this tick — the ordering gate's
-  // "file convergence reached the default branch" signal.
+  const wouldOpen: SweepWouldOpenResult[] = [];
+  const mergeUnknown: MergeAttemptResult[] = [];
+  // Repos whose file-convergence PR merged this tick, or under a dry run
+  // would have — the ordering gate's "file convergence reached the default
+  // branch" signal.
   const mergedThisTick = new Set<string>();
   // Repos where a converger-authored PR other than the one file convergence
-  // wrote merged this tick. It can have changed the files that convergence
-  // compared, so the ordering gate defers these repos to the next tick.
+  // wrote merged this tick, or under a dry run would have. It can have
+  // changed the files that convergence compared, so the ordering gate defers
+  // these repos to the next tick.
   const otherMergedThisTick = new Set<string>();
+  // Repos a dry run cannot tell belong in `mergedThisTick`, and in
+  // `otherMergedThisTick`, because it cannot tell whether such a PR merges.
+  const mayMergeThisTick = new Set<string>();
+  const otherMayMergeThisTick = new Set<string>();
+  // Under a dry run, each repo's PRs the real run would or may merge, in order.
+  const previewedMerges = new Map<string, PreviewedMerge[]>();
   const mergeClient = options.mergeClient;
   if (mergeClient) {
     const appSlug = options.appSlug;
@@ -1253,11 +1340,35 @@ export async function runSweep(
       try {
         const prs = await mergeClient.listOwnOpenPullRequests(org, repo.repo, appSlug);
         const written = convergeResults.find((c) => c.repo === repo.repo)?.result;
+        const previewed: PreviewedMerge[] = [];
+        if (dryRun) previewedMerges.set(repo.repo, previewed);
+        // The real run lists the PR it just opened first, the list being
+        // newest first.
+        const opened = written?.newPullRequest;
+        if (written !== undefined && opened !== undefined) {
+          const { baseRef } = opened;
+          const { changed } = written;
+          const settled = await mergeClient.evaluateNewCommit(
+            org,
+            repo.repo,
+            opened,
+            sweeperHumanApprovalPaths(org, repo.repo, options),
+            changed,
+          );
+          wouldOpen.push({ repo: repo.repo, ...settled });
+          log(
+            `  ${repo.repo}: [dry-run] the PR it would open: ${settled.outcome} — ${settled.reason}`,
+          );
+          if (settled.outcome === "merged") {
+            previewed.push({ kind: "converge", baseRef, changed });
+            mergedThisTick.add(repo.repo);
+          }
+        }
         for (const pr of prs) {
           // Still listed when a dry run left it open, or when the list lags
           // behind the close.
           if (pr.number === written?.closedPullRequest?.number) continue;
-          const attempt = await settlePullRequest(
+          let attempt = await settlePullRequest(
             mergeClient,
             org,
             repo.repo,
@@ -1267,13 +1378,39 @@ export async function runSweep(
             dryRun,
             options,
           );
+          const landsFiles =
+            written === undefined ||
+            pr.number === (written.pullRequest ?? written.outdatedPullRequest)?.number;
+          if (dryRun && (attempt.outcome === "merged" || attempt.outcome === "merge-unknown")) {
+            const { baseRef } = pr;
+            const { testMergeSha } = attempt;
+            const carriesConverge = written !== undefined && landsFiles;
+            const changed = carriesConverge
+              ? written.changed
+              : await mergeClient.listChangedFiles(org, repo.repo, pr.number);
+            attempt = settleAfterMerges(attempt, changed, previewed);
+            if (attempt.outcome === "merged") {
+              if (carriesConverge) previewed.push({ kind: "converge", baseRef, changed });
+              else if (testMergeSha !== undefined) {
+                previewed.push({ kind: "other", baseRef, changed, testMergeSha });
+              }
+            } else if (attempt.outcome === "merge-unknown") {
+              previewed.push({
+                kind: "unknown",
+                baseRef,
+                changed,
+                converge: carriesConverge,
+                reason: `whether ${org}/${repo.repo}#${pr.number} merges is not known yet`,
+              });
+            }
+          }
           log(`  ${repo.repo}#${pr.number}: ${attempt.outcome} — ${attempt.reason}`);
           if (attempt.outcome === "merged") {
             merged.push(attempt);
-            const landsFiles =
-              written === undefined ||
-              pr.number === (written.pullRequest ?? written.outdatedPullRequest)?.number;
             (landsFiles ? mergedThisTick : otherMergedThisTick).add(repo.repo);
+          } else if (attempt.outcome === "merge-unknown") {
+            mergeUnknown.push(attempt);
+            (landsFiles ? mayMergeThisTick : otherMayMergeThisTick).add(repo.repo);
           } else {
             awaitingChecks.push(attempt);
           }
@@ -1297,34 +1434,6 @@ export async function runSweep(
     }
   }
 
-  // The default-setup step's stale-configuration deletion read the default
-  // branch before the merge pass, so a converger PR merged above can have
-  // put the `codeql.yml` its guard requires there since. Run the deletion
-  // again for those repos, before the ruleset pass and stamping, so a
-  // stamped repo has had it run against the workflow it was stamped with.
-  // A repo whose default-setup outcome was `skipped` never had default
-  // setup confirmed `not-configured`, which the deletion requires.
-  if (deleteStaleConfigurationsStep) {
-    for (const repo of convergedOk.filter((name) => mergedThisTick.has(name))) {
-      const entryAt = defaultSetupResults.findIndex((entry) => entry.repo === repo);
-      const entry = defaultSetupResults[entryAt];
-      if (entry === undefined || entry.result.outcome === "skipped") continue;
-      try {
-        const stale = await deleteStaleConfigurationsStep(repo);
-        if (stale) {
-          const result = withRerunStale(entry.result, stale);
-          defaultSetupResults[entryAt] = { repo, result };
-          log(`  ${repo}: after the merge pass, ${describeStaleConfigurations(result, dryRun)}`);
-        }
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        log(`  ${repo}: stale CodeQL configuration deletion failed, not stamping — ${msg}`);
-        markFailed(results, repo, `stale CodeQL configuration deletion failed: ${msg}`);
-        convergedOk.splice(convergedOk.indexOf(repo), 1);
-      }
-    }
-  }
-
   // The `protect-main` ruleset pass (issue #16) runs AFTER the merge pass
   // so the ordering gate can observe which repos' file
   // convergence reached the default branch this tick. For each repo still
@@ -1333,23 +1442,34 @@ export async function runSweep(
   //     merged this tick  -> assert the ruleset now (stamp-eligible),
   //   - file PR not yet merged, or another converger-authored PR merged
   //     this tick  -> DEFER the ruleset AND skip stamping (retried next
-  //     tick).
+  //     tick),
+  //   - a dry run cannot tell which of the two holds, because it cannot tell
+  //     whether a PR merges  -> report that, and preview neither.
   // The gate applies only when a ruleset step is injected. Without one,
   // there is no ruleset pass, so `convergedOk` is the stamp candidates
-  // directly, before the withholdings below.
+  // directly, before the Code Security withholding below.
   const toStamp: string[] = [];
   if (convergeRulesetStep) {
     for (const repo of convergedOk) {
       const fileLandedOnDefault = (fileConvergeNoop.get(repo) ?? true) || mergedThisTick.has(repo);
-      if (!fileLandedOnDefault || otherMergedThisTick.has(repo)) {
+      const fileMayLand = fileLandedOnDefault || mayMergeThisTick.has(repo);
+      if (!fileMayLand || otherMergedThisTick.has(repo)) {
         // Ordering gate: the default branch is not known to hold this
         // tick's files. Defer the ruleset and do not stamp — the next tick
         // converges the repo again.
         rulesetDeferred.push(repo);
-        const why = fileLandedOnDefault
+        const why = fileMayLand
           ? "another converger PR merged after file convergence"
           : "file convergence PR not yet merged";
         log(`  ${repo}: protect-main ruleset deferred — ${why} (retry next tick, not stamping)`);
+        continue;
+      }
+      if (!fileLandedOnDefault || otherMayMergeThisTick.has(repo)) {
+        rulesetUnknown.push(repo);
+        log(
+          `  ${repo}: [dry-run] whether the protect-main ruleset is converged and the repo ` +
+            `stamped is not known yet — it turns on whether a converger PR merges`,
+        );
         continue;
       }
       try {
@@ -1381,18 +1501,11 @@ export async function runSweep(
     );
   }
 
-  // A repo whose stale-configuration deletion stopped on an analysis still
-  // deletable after its deletion, with no later run finishing it, is
-  // withheld from the stamp too, so the next sweep tries the deletion again.
-  const staleConfigurationsUnfinished = defaultSetupResults
-    .filter((entry) => entry.result.staleConfigurationsUnfinished === true)
-    .map((entry) => entry.repo);
-  for (const repo of toStamp.filter((name) => staleConfigurationsUnfinished.includes(name))) {
-    toStamp.splice(toStamp.indexOf(repo), 1);
-    log(`  ${repo}: not stamping — a stale CodeQL configuration is still deletable`);
-  }
-
   let stamped: string[] = [];
+  // An error from the stamp write that does not say which repos it stamped.
+  // It fails the sweep, but only after the stale-configuration deletion,
+  // which does not depend on the stamps, has run.
+  let stampFailure: { readonly error: unknown } | undefined;
   if (toStamp.length > 0 && !dryRun) {
     log(`Stamping ${toStamp.length} repo(s) with ${stamp}...`);
     try {
@@ -1418,17 +1531,44 @@ export async function runSweep(
           markFailed(results, repoName, `converged but stamp write failed: ${err.message}`);
         }
       } else {
-        throw err;
+        stampFailure = { error: err };
       }
     }
   } else if (toStamp.length > 0) {
     log(`[dry-run] would stamp ${toStamp.length} repo(s) with ${stamp}`);
   }
 
-  // Computed after the merge pass loop, stale-configuration rerun, ruleset
-  // pass and stamp write (not before) so a failure any of them recorded
-  // above is reflected in `failed` too — the same `results` array the
-  // convergence loop's failures already flow through.
+  // The stale-configuration deletion runs after stamping, so nothing it does
+  // can hold a stamp back, and after the merge pass, so it reads a default
+  // branch that holds any converger PR merged above.
+  const staleConfigurationsResults: SweepStaleConfigurationsResult[] = [];
+  if (deleteStaleConfigurationsStep) {
+    for (const { repo } of managedRepos) {
+      const outcome = defaultSetupResults.find((entry) => entry.repo === repo)?.result.outcome;
+      const defaultSetupConfirmed = outcome === "changed" || outcome === "already-converged";
+      let result: StaleConfigurationsResult | void;
+      try {
+        result = await deleteStaleConfigurationsStep(
+          repo,
+          defaultSetupConfirmed,
+          previewedMerges.get(repo) ?? [],
+        );
+      } catch (err) {
+        result = { deleted: [], warning: err instanceof Error ? err.message : String(err) };
+      }
+      if (result) {
+        staleConfigurationsResults.push({ repo, result });
+        log(`  ${repo}: ${describeStaleConfigurations(result, dryRun)}`);
+      }
+    }
+  }
+
+  if (stampFailure !== undefined) throw stampFailure.error;
+
+  // Computed after the merge pass loop, ruleset pass and stamp write (not
+  // before) so a failure any of them recorded above is reflected in `failed`
+  // too — the same `results` array the convergence loop's failures already
+  // flow through.
   const failed = results.filter((r) => r.action === "failed").map((r) => r.repo);
 
   return {
@@ -1444,15 +1584,18 @@ export async function runSweep(
     convergeResults,
     ghasResults,
     defaultSetupResults,
+    staleConfigurationsResults,
     labelResults,
     rulesetResults,
     rulesetDeferred,
-    staleConfigurationsUnfinished,
+    rulesetUnknown,
     stamped: dryRun ? [] : stamped,
     failed,
     skippedUnmanaged: results.filter((r) => r.action === "skip-unmanaged").length,
     skippedCurrent: results.filter((r) => r.action === "skip-current").length,
     merged,
+    wouldOpen,
+    mergeUnknown,
     awaitingChecks,
     ...(options.sweeperRepo !== undefined ? { sweeperRepo: options.sweeperRepo } : {}),
     ...(options.sweeperUpdatePolicy !== undefined
@@ -1660,8 +1803,7 @@ export async function runSweepFromEnv(env: NodeJS.ProcessEnv = process.env): Pro
       convergeGhasSettings(settingsClient, org, repo, dryRun, privateCodeSecurity),
     // The real CodeQL default-setup convergence step (issue #16): drive
     // server-side default setup to `not-configured` (mutually exclusive
-    // with the advanced workflow), then delete the stale `/language:*`
-    // configurations. Read-then-write, report-and-skip on a
+    // with the advanced workflow). Read-then-write, report-and-skip on a
     // 403/404 (feature/plan unavailable), except a 403 where Code Security
     // is set to enable, which fails the repo, after a few re-reads when
     // this pass turned Code Security on. Throws only on an unexpected
@@ -1678,10 +1820,17 @@ export async function runSweepFromEnv(env: NodeJS.ProcessEnv = process.env): Pro
     // workflows test, and create it on a 404. Throws on any other read
     // failure and on a failed create.
     convergeLabel: (repo: string) => convergeDoNotMergeLabel(labelsClient, org, repo, dryRun),
-    // The default-setup step's stale-configuration deletion, again after
-    // the merge pass, for a repo whose converger PR merged this tick.
-    deleteStaleConfigurations: (repo: string) =>
-      deleteStaleConfigurations(codeScanningClient, org, repo, dryRun),
+    // The real stale-configuration deletion, run last over every managed
+    // repo whose settings file was read. It returns its errors as warnings
+    // rather than throwing.
+    deleteStaleConfigurations: (
+      repo: string,
+      defaultSetupConfirmed: boolean,
+      previewedMerges: readonly PreviewedMerge[],
+    ) =>
+      deleteStaleConfigurations(codeScanningClient, org, repo, dryRun, defaultSetupConfirmed, {
+        previewedMerges,
+      }),
     // The real `protect-main` ruleset convergence step (issue #16). Runs
     // in the ordering-gated pass after the merge pass: create/converge
     // the ruleset (or delete-and-defer when an org ruleset governs).

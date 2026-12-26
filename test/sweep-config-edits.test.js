@@ -103,18 +103,22 @@ function fakeRepo({ sweeper = false } = {}) {
     return [...tree].filter(([path, blob]) => differs(blob, base.get(path)));
   };
 
+  /** Whether the default branch changed a file `head` changed against its parent. */
+  const conflicts = (head) => {
+    const base = commits.get(commits.get(head).parentShas[0]).tree;
+    const main = commits.get(state.main).tree;
+    return changedBy(head).some(([path]) => differs(main.get(path), base.get(path)));
+  };
+
   /**
    * Merge the open PR at `head` the way git does: the files `head` changed
    * against its parent land on the default branch. Returns `false`, merging
-   * nothing, when the default branch changed one of them too, or the PR is
-   * a draft.
+   * nothing, when `head` conflicts or the PR is a draft.
    */
   const mergePr = (head) => {
-    if (state.draft) return false;
-    const base = commits.get(commits.get(head).parentShas[0]).tree;
+    if (state.draft || conflicts(head)) return false;
     const main = commits.get(state.main).tree;
     const changed = changedBy(head);
-    if (changed.some(([path]) => differs(main.get(path), base.get(path)))) return false;
     const sha = `c${commits.size}`;
     commits.set(sha, { tree: new Map([...main, ...changed]), parentShas: [state.main, head] });
     state.main = sha;
@@ -280,6 +284,10 @@ function fakeRepo({ sweeper = false } = {}) {
         const passed = green === "before" ? headSha === headBefore : green;
         return contexts.map((context) => ({ context, state: passed ? "green" : "pending" }));
       },
+      readTestMerge: async () =>
+        conflicts(state.branch)
+          ? { kind: "conflicting" }
+          : { kind: "clean", sha: `test-merge-${state.branch}` },
       mergePullRequest: async (o, r, number, headSha) => write("merge", () => mergePr(headSha)),
     });
     return runSweep(properties, ORG, V, {

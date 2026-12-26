@@ -1,12 +1,21 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import {
   CodeScanningClient,
   CODE_SECURITY_ENABLE_RETRY_DELAYS_MS,
   convergeDefaultSetup,
+  deleteStaleConfigurations,
 } from "../dist/index.js";
 
-const SHIPPED_WORKFLOW = "jobs:\n  codeql-required:\n    name: codeql-required\n";
+const SHIPPED_WORKFLOW = readFileSync(new URL("../assets/codeql.yml", import.meta.url), "utf8");
+
+// A complete matrix-shaped CodeQL workflow, which uploads under
+// `/language:<lang>` and also has a `codeql-required` job.
+const MATRIX_WORKFLOW = readFileSync(
+  new URL("./fixtures/matrix-shaped-codeql.yml", import.meta.url),
+  "utf8",
+);
 
 // A CodeScanningClient wired to an injected fetch, recording calls. The
 // repo's default branch is `branch`, and `workflow` is the codeql.yml on
@@ -52,23 +61,16 @@ function resp(status, body = {}, ok = status >= 200 && status < 300) {
   };
 }
 
-// No analyses on the default branch: the deletion finds nothing.
-function noAnalyses(url, method) {
-  if (url.includes("/code-scanning/analyses?") && method === "GET") return resp(200, []);
-}
-
 test("default-setup: configured -> PATCHed to not-configured (changed)", async () => {
   const { client: c, calls } = client((url, method) => {
     if (url.includes("/default-setup") && method === "GET")
       return resp(200, { state: "configured", languages: ["actions", "python"] });
     if (url.includes("/default-setup") && method === "PATCH") return resp(200, {});
-    return noAnalyses(url, method);
   });
   const result = await convergeDefaultSetup(c, "O", "r", false);
   assert.equal(result.outcome, "changed");
   assert.match(result.reason, /was configured/);
   assert.match(result.reason, /python/);
-  assert.deepEqual(result.staleConfigurationsDeleted, []);
   // Read-then-write: exactly one default-setup GET then one PATCH.
   assert.equal(
     calls.filter((x) => x.url.includes("/default-setup") && x.method === "GET").length,
@@ -82,7 +84,6 @@ test("default-setup: already not-configured -> no write (already-converged)", as
     if (url.includes("/default-setup") && method === "GET")
       return resp(200, { state: "not-configured", languages: [] });
     if (method === "PATCH") throw new Error("must not write when already converged");
-    return noAnalyses(url, method);
   });
   const result = await convergeDefaultSetup(c, "O", "r", false);
   assert.equal(result.outcome, "already-converged");
@@ -94,7 +95,6 @@ test("default-setup: dryRun computes the diff without writing", async () => {
     if (url.includes("/default-setup") && method === "GET")
       return resp(200, { state: "configured", languages: [] });
     if (method === "PATCH") throw new Error("dryRun must not write");
-    return noAnalyses(url, method);
   });
   const result = await convergeDefaultSetup(c, "O", "r", true);
   assert.equal(result.outcome, "changed");
@@ -130,7 +130,6 @@ test("default-setup: a 403 read with Code Security set to enable is a failed out
   });
   assert.equal(result.outcome, "failed");
   assert.equal(result.reason, "code scanning unavailable (403) with Code Security set to enable");
-  assert.deepEqual(result.staleConfigurationsDeleted, []);
   // Code Security was on before this pass, so the 403 is not re-read.
   assert.deepEqual(sleeps, []);
   assert.equal(
@@ -151,7 +150,6 @@ function laggingClient(lag) {
         : resp(200, { state: "configured", languages: [] });
     }
     if (url.includes("/default-setup") && method === "PATCH") return resp(200, {});
-    return noAnalyses(url, method);
   });
 }
 
@@ -209,6 +207,17 @@ test("default-setup: a 404 read with Code Security set to enable is still report
   });
   const result = await convergeDefaultSetup(c, "O", "r", false, true);
   assert.equal(result.outcome, "skipped");
+});
+
+test("default-setup: a response with no state is not taken as not-configured", async () => {
+  const { client: c } = client((url, method) => {
+    if (url.includes("/default-setup") && method === "GET") return resp(200, {});
+    if (url.includes("/default-setup") && method === "PATCH") return resp(200, {});
+  });
+  const converged = await convergeDefaultSetup(c, "O", "r", false);
+  assert.equal(converged.outcome, "changed");
+  const cleanup = await deleteStaleConfigurations(c, "O", "r", false, false);
+  assert.match(cleanup.skipped, /default setup is unknown/);
 });
 
 test("default-setup: a 401 read (auth/scope) is a real failure and throws", async () => {
@@ -309,14 +318,16 @@ function staleRepo(state, analyses = ANALYSES, options = {}) {
   };
 }
 
+// Default setup is unconfirmed, so the deletion reads its state first.
+const deleteStale = (c, dryRun = false) => deleteStaleConfigurations(c, "O", "r", dryRun, false);
+
 const deletes = (calls) => calls.filter((x) => x.method === "DELETE").map((x) => x.url);
 
-test("stale configurations: already not-configured deletes each /language:* configuration holding a deletable analysis", async () => {
+test("stale configurations: not-configured deletes each /language:* configuration holding a deletable analysis", async () => {
   const { client: c, calls } = client(staleRepo("not-configured"));
-  const result = await convergeDefaultSetup(c, "O", "r", false);
-  assert.equal(result.outcome, "already-converged");
-  assert.deepEqual(result.staleConfigurationsDeleted, ["/language:python", "/language:actions"]);
-  assert.equal(result.staleConfigurationsSkipped, undefined);
+  const result = await deleteStale(c);
+  assert.deepEqual(result.deleted, ["/language:python", "/language:actions"]);
+  assert.equal(result.skipped, undefined);
   // python lists two analyses, and its deletion still starts confirmed.
   assert.deepEqual(deletes(calls), [
     `${ANALYSIS_URL}31?confirm_delete`,
@@ -340,9 +351,9 @@ test("stale configurations: an analysis GitHub counts as last of its type in a m
   assert.deepEqual(probe, LAST_OF_TYPE);
 
   const { client: c, calls } = client(staleRepo("not-configured", analyses));
-  const result = await convergeDefaultSetup(c, "O", "r", false);
-  assert.deepEqual(result.staleConfigurationsDeleted, ["/language:javascript-typescript"]);
-  assert.equal(result.staleConfigurationsSkipped, undefined);
+  const result = await deleteStale(c);
+  assert.deepEqual(result.deleted, ["/language:javascript-typescript"]);
+  assert.equal(result.skipped, undefined);
   assert.deepEqual(deletes(calls), [
     `${ANALYSIS_URL}8?confirm_delete`,
     `${ANALYSIS_URL}7?confirm_delete`,
@@ -358,9 +369,9 @@ test("stale configurations: a category spanning several analysis sets is cleared
     { id: 40, category: "/language:javascript-typescript", environment: "" },
   ];
   const { client: c, calls } = client(staleRepo("not-configured", analyses));
-  const result = await convergeDefaultSetup(c, "O", "r", false);
-  assert.deepEqual(result.staleConfigurationsDeleted, ["/language:javascript-typescript"]);
-  assert.equal(result.staleConfigurationsSkipped, undefined);
+  const result = await deleteStale(c);
+  assert.deepEqual(result.deleted, ["/language:javascript-typescript"]);
+  assert.equal(result.skipped, undefined);
   // The first chain clears the runner set; the re-list still shows 43
   // deletable, so a second chain clears the other set; a third list ends it.
   assert.deepEqual(deletes(calls), [
@@ -379,31 +390,29 @@ test("stale configurations: an analysis still deletable after its deletion stops
     { id: 5, category: "/language:ruby" },
   ];
   const { client: c, calls } = client(staleRepo("not-configured", analyses, { sticky: [9] }));
-  const result = await convergeDefaultSetup(c, "O", "r", false);
-  assert.equal(result.outcome, "already-converged");
-  assert.deepEqual(result.staleConfigurationsDeleted, ["/language:ruby"]);
-  assert.match(result.staleConfigurationsSkipped, /\/language:go/);
-  assert.equal(result.staleConfigurationsUnfinished, true);
+  const result = await deleteStale(c);
+  assert.deepEqual(result.deleted, ["/language:ruby"]);
+  assert.equal(result.skipped, undefined);
+  assert.equal(result.warning, "analysis 9 in /language:go is still deletable after its deletion");
   assert.deepEqual(deletes(calls), [
     `${ANALYSIS_URL}9?confirm_delete`,
     `${ANALYSIS_URL}5?confirm_delete`,
   ]);
 });
 
-test("stale configurations: a PATCH to not-configured deletes them in the same sweep", async () => {
+test("stale configurations: a default setup the caller confirmed is not read again", async () => {
+  // The state a dry run leaves behind it, having PATCHed nothing.
   const { client: c, calls } = client(staleRepo("configured"));
-  const result = await convergeDefaultSetup(c, "O", "r", false);
-  assert.equal(result.outcome, "changed");
-  assert.deepEqual(result.staleConfigurationsDeleted, ["/language:python", "/language:actions"]);
-  const patchAt = calls.findIndex((x) => x.method === "PATCH");
-  const firstDelete = calls.findIndex((x) => x.method === "DELETE");
-  assert.ok(patchAt >= 0 && patchAt < firstDelete);
+  const result = await deleteStaleConfigurations(c, "O", "r", true, true);
+  assert.deepEqual(result.deleted, ["/language:python", "/language:actions"]);
+  assert.equal(defaultSetupReads(calls), 0);
+  assert.deepEqual(deletes(calls), []);
 });
 
 test("stale configurations: a category outside /language: survives", async () => {
   const { client: c, calls } = client(staleRepo("not-configured"));
-  const result = await convergeDefaultSetup(c, "O", "r", false);
-  assert.ok(!result.staleConfigurationsDeleted.includes("other-tool/scan"));
+  const result = await deleteStale(c);
+  assert.ok(!result.deleted.includes("other-tool/scan"));
   assert.ok(!deletes(calls).some((url) => /\/analyses\/30\b/.test(url)));
 });
 
@@ -442,8 +451,8 @@ test("stale configurations: the loop follows confirm_delete_url, else next_analy
       return resp(200, { next_analysis_url: null, confirm_delete_url: null });
     }
   });
-  const result = await convergeDefaultSetup(c, "O", "r", false);
-  assert.deepEqual(result.staleConfigurationsDeleted, ["/language:go"]);
+  const result = await deleteStale(c);
+  assert.deepEqual(result.deleted, ["/language:go"]);
   assert.deepEqual(deletes(calls), [
     `${ANALYSIS_URL}4?confirm_delete`,
     "https://api/next/3?confirm_delete",
@@ -459,9 +468,9 @@ test("stale configurations: a category with no deletable analysis is left alone"
     if (url.includes("/code-scanning/analyses?") && method === "GET")
       return resp(200, [{ id: 6, category: "/language:go", deletable: false }]);
   });
-  const result = await convergeDefaultSetup(c, "O", "r", false);
-  assert.deepEqual(result.staleConfigurationsDeleted, []);
-  assert.equal(result.staleConfigurationsSkipped, undefined);
+  const result = await deleteStale(c);
+  assert.deepEqual(result.deleted, []);
+  assert.equal(result.skipped, undefined);
   assert.deepEqual(deletes(calls), []);
 });
 
@@ -484,88 +493,155 @@ test("stale configurations: the analyses list is read page by page until a short
       return resp(200, { next_analysis_url: null, confirm_delete_url: null });
     }
   });
-  const result = await convergeDefaultSetup(c, "O", "r", false);
-  assert.deepEqual(result.staleConfigurationsDeleted, ["/language:ruby"]);
+  const result = await deleteStale(c);
+  assert.deepEqual(result.deleted, ["/language:ruby"]);
   // Two pages, then the re-list's two pages.
   assert.equal(calls.filter((x) => x.url.includes("/code-scanning/analyses?")).length, 4);
 });
 
-test("stale configurations: a skipped default-setup read keeps them", async () => {
-  const { client: c, calls } = client((url, method) => {
-    if (url.includes("/default-setup") && method === "GET") return resp(404, {}, false);
+for (const [name, read, skipped] of [
+  ["a 403 on the default-setup read", resp(403), "code scanning unavailable (403)"],
+  ["a 404 on the default-setup read", resp(404), "code scanning unavailable (404)"],
+  [
+    "a configured default setup",
+    resp(200, { state: "configured" }),
+    "default setup is configured, and the deletion requires not-configured",
+  ],
+]) {
+  test(`stale configurations: ${name} keeps them, with a reason and no warning`, async () => {
+    const { client: c, calls } = client((url, method) => {
+      if (url.includes("/default-setup") && method === "GET") return read;
+    });
+    assert.deepEqual(await deleteStale(c), { deleted: [], skipped });
+    assert.equal(calls.length, 1);
   });
-  const result = await convergeDefaultSetup(c, "O", "r", false);
-  assert.equal(result.outcome, "skipped");
-  assert.deepEqual(result.staleConfigurationsDeleted, []);
-  assert.ok(!calls.some((x) => x.url.includes("/code-scanning/analyses")));
-});
-
-test("stale configurations: a skipped default-setup write keeps them", async () => {
-  const { client: c, calls } = client((url, method) => {
-    if (url.includes("/default-setup") && method === "GET")
-      return resp(200, { state: "configured" });
-    if (url.includes("/default-setup") && method === "PATCH") return resp(403, {}, false);
-  });
-  const result = await convergeDefaultSetup(c, "O", "r", false);
-  assert.equal(result.outcome, "skipped");
-  assert.deepEqual(result.staleConfigurationsDeleted, []);
-  assert.ok(!calls.some((x) => x.url.includes("/code-scanning/analyses")));
-});
+}
 
 test("stale configurations: a default branch without codeql.yml keeps them", async () => {
   const { client: c, calls } = client(staleRepo("not-configured"), { workflow: null });
-  const result = await convergeDefaultSetup(c, "O", "r", false);
-  assert.deepEqual(result.staleConfigurationsDeleted, []);
-  assert.match(result.staleConfigurationsSkipped, /codeql-required/);
+  const result = await deleteStale(c);
+  assert.deepEqual(result.deleted, []);
+  assert.match(result.skipped, /codeql-required/);
   assert.ok(!calls.some((x) => x.url.includes("/code-scanning/analyses")));
 });
 
 test("stale configurations: a codeql.yml path holding a directory keeps them", async () => {
   const { client: c, calls } = client(staleRepo("not-configured"), { contents: resp(200, []) });
-  const result = await convergeDefaultSetup(c, "O", "r", false);
-  assert.deepEqual(result.staleConfigurationsDeleted, []);
-  assert.match(result.staleConfigurationsSkipped, /codeql-required/);
+  const result = await deleteStale(c);
+  assert.deepEqual(result.deleted, []);
+  assert.match(result.skipped, /codeql-required/);
   assert.ok(!calls.some((x) => x.url.includes("/code-scanning/analyses")));
 });
 
 test("stale configurations: the workflow and the analyses are read on the default branch", async () => {
   const { client: c, calls } = client(staleRepo("not-configured"), { branch: "trunk" });
-  const result = await convergeDefaultSetup(c, "O", "r", false);
-  assert.deepEqual(result.staleConfigurationsDeleted, ["/language:python", "/language:actions"]);
+  const result = await deleteStale(c);
+  assert.deepEqual(result.deleted, ["/language:python", "/language:actions"]);
   assert.ok(calls.some((x) => x.url.endsWith("/contents/.github/workflows/codeql.yml?ref=trunk")));
   const list = calls.find((x) => x.url.includes("/code-scanning/analyses?"));
   assert.match(list.url, /ref=refs%2Fheads%2Ftrunk/);
 });
 
-test("stale configurations: a 500 on the workflow read is a real failure and throws", async () => {
-  const { client: c } = client(staleRepo("not-configured"), { contents: resp(500, {}, false) });
-  await assert.rejects(() => convergeDefaultSetup(c, "O", "r", false), /500/);
+test("stale configurations: a codeql.yml without the codeql-required job keeps them", async () => {
+  const workflow =
+    "jobs:\n  analyze-swift:\n    needs: codeql-required\n    name: codeql-required\n";
+  const { client: c, calls } = client(staleRepo("not-configured"), { workflow });
+  const result = await deleteStale(c);
+  assert.deepEqual(result.deleted, []);
+  assert.match(result.skipped, /codeql-required/);
+  assert.ok(!calls.some((x) => x.url.includes("/code-scanning/analyses")));
 });
 
-test("stale configurations: a codeql.yml without the codeql-required job keeps them", async () => {
-  const matrixShape = "jobs:\n  analyze:\n    needs: codeql-required\n    name: codeql-required\n";
-  const { client: c, calls } = client(staleRepo("not-configured"), { workflow: matrixShape });
-  const result = await convergeDefaultSetup(c, "O", "r", false);
-  assert.deepEqual(result.staleConfigurationsDeleted, []);
-  assert.match(result.staleConfigurationsSkipped, /codeql-required/);
+test("stale configurations: the matrix-shaped codeql.yml, which still writes them, keeps them", async () => {
+  assert.match(MATRIX_WORKFLOW, /^ {2}codeql-required:$/m);
+  const { client: c, calls } = client(staleRepo("not-configured"), { workflow: MATRIX_WORKFLOW });
+  const result = await deleteStale(c);
+  assert.deepEqual(result.deleted, []);
+  assert.match(result.skipped, /analyze-swift/);
+  assert.deepEqual(deletes(calls), []);
   assert.ok(!calls.some((x) => x.url.includes("/code-scanning/analyses")));
 });
 
 test("stale configurations: a dry run deletes nothing and names each configuration it would delete", async () => {
-  for (const state of ["configured", "not-configured"]) {
-    const { client: c, calls } = client(staleRepo(state));
-    const result = await convergeDefaultSetup(c, "O", "r", true);
-    assert.deepEqual(result.staleConfigurationsDeleted, ["/language:python", "/language:actions"]);
-    assert.deepEqual(deletes(calls), []);
-    assert.equal(calls.filter((x) => x.method === "PATCH").length, 0);
-  }
+  const { client: c, calls } = client(staleRepo("not-configured"));
+  const result = await deleteStale(c, true);
+  assert.deepEqual(result.deleted, ["/language:python", "/language:actions"]);
+  assert.deepEqual(deletes(calls), []);
 });
 
 test("stale configurations: a dry run applies the codeql.yml guard", async () => {
   const { client: c } = client(staleRepo("not-configured"), { workflow: null });
-  const result = await convergeDefaultSetup(c, "O", "r", true);
-  assert.deepEqual(result.staleConfigurationsDeleted, []);
-  assert.match(result.staleConfigurationsSkipped, /codeql-required/);
+  const result = await deleteStale(c, true);
+  assert.deepEqual(result.deleted, []);
+  assert.match(result.skipped, /codeql-required/);
+});
+
+test("stale configurations: a workflow that would merge passes the guard in a dry run alone", async () => {
+  for (const workflow of [null, MATRIX_WORKFLOW]) {
+    const { client: c, calls } = client(staleRepo("not-configured"), { workflow });
+    const options = {
+      previewedMerges: [
+        { kind: "converge", baseRef: "main", changed: [".github/workflows/codeql.yml"] },
+      ],
+    };
+    const dry = await deleteStaleConfigurations(c, "O", "r", true, false, options);
+    assert.deepEqual(dry, { deleted: ["/language:python", "/language:actions"] });
+    const real = await deleteStaleConfigurations(c, "O", "r", false, false, options);
+    assert.deepEqual(real.deleted, []);
+    assert.match(real.skipped, /codeql-required/);
+    assert.deepEqual(deletes(calls), []);
+  }
+});
+
+test("stale configurations: a dry run reads the workflow another PR's merge would leave", async () => {
+  const workflowPath = ".github/workflows/codeql.yml";
+  const other = { kind: "other", baseRef: "main", changed: [workflowPath], testMergeSha: "merged" };
+  const lands = { deleted: ["/language:python", "/language:actions"] };
+  for (const [label, merge, expected] of [
+    ["changes the workflow", other, lands],
+    ["changes another file", { ...other, changed: ["README.md"] }, undefined],
+    ["merges into another branch", { ...other, baseRef: "release" }, undefined],
+  ]) {
+    const repo = staleRepo("not-configured");
+    const { client: c } = client(
+      (url, method) =>
+        url.endsWith(`/contents/${workflowPath}?ref=merged`)
+          ? resp(200, { type: "file", content: SHIPPED_WORKFLOW })
+          : repo(url, method),
+      { workflow: null },
+    );
+    const result = await deleteStaleConfigurations(c, "O", "r", true, false, {
+      previewedMerges: [merge],
+    });
+    if (expected !== undefined) assert.deepEqual(result, expected, label);
+    else assert.match(result.skipped, /codeql-required/, label);
+  }
+});
+
+test("stale configurations: a dry run warns only where the workflow turns on a merge it cannot tell of", async () => {
+  const workflowPath = ".github/workflows/codeql.yml";
+  const unknown = {
+    kind: "unknown",
+    baseRef: "main",
+    changed: [workflowPath],
+    converge: false,
+    reason: "cannot tell",
+  };
+  const warned = { deleted: [], warning: `cannot tell, and it changes ${workflowPath}` };
+  const named = { deleted: ["/language:python", "/language:actions"] };
+  for (const [label, merge, workflow, expected] of [
+    ["another PR changes the workflow", unknown, SHIPPED_WORKFLOW, warned],
+    ["the converge's PR would land it", { ...unknown, converge: true }, null, warned],
+    ["the converge's PR keeps it", { ...unknown, converge: true }, SHIPPED_WORKFLOW, named],
+    ["it changes another file", { ...unknown, changed: ["README.md"] }, SHIPPED_WORKFLOW, named],
+    ["it is on another branch", { ...unknown, baseRef: "release" }, SHIPPED_WORKFLOW, named],
+  ]) {
+    const { client: c } = client(staleRepo("not-configured"), { workflow });
+    const result = await deleteStaleConfigurations(c, "O", "r", true, false, {
+      previewedMerges: [merge],
+    });
+    assert.deepEqual(result, expected, label);
+  }
 });
 
 for (const status of [403, 404]) {
@@ -575,10 +651,9 @@ for (const status of [403, 404]) {
         return resp(200, { state: "not-configured" });
       if (url.includes("/code-scanning/analyses?")) return resp(status, {}, false);
     });
-    const result = await convergeDefaultSetup(c, "O", "r", false);
-    assert.equal(result.outcome, "already-converged");
-    assert.deepEqual(result.staleConfigurationsDeleted, []);
-    assert.match(result.staleConfigurationsSkipped, new RegExp(`unavailable \\(${status}\\)`));
+    const result = await deleteStale(c);
+    assert.deepEqual(result.deleted, []);
+    assert.match(result.skipped, new RegExp(`unavailable \\(${status}\\)`));
     assert.deepEqual(deletes(calls), []);
   });
 
@@ -588,15 +663,14 @@ for (const status of [403, 404]) {
       if (url.endsWith("/analyses/21?confirm_delete")) return resp(status, {}, false);
       return repoRoute(url, method);
     });
-    const result = await convergeDefaultSetup(c, "O", "r", false);
-    assert.equal(result.outcome, "already-converged");
+    const result = await deleteStale(c);
     // python's chain ran, but no list has shown it cleared since.
-    assert.deepEqual(result.staleConfigurationsDeleted, []);
-    assert.match(result.staleConfigurationsSkipped, new RegExp(`unavailable \\(${status}\\)`));
-    assert.equal(result.staleConfigurationsUnfinished, undefined);
+    assert.deepEqual(result.deleted, []);
+    assert.match(result.skipped, new RegExp(`unavailable \\(${status}\\)`));
+    assert.equal(result.warning, undefined);
   });
 
-  test(`stale configurations: a ${status} on a later pass's deletion keeps only the categories its list shows cleared`, async () => {
+  test(`stale configurations: a ${status} on a later pass's deletion reports as deleted only the categories its list shows cleared`, async () => {
     const analyses = [
       { id: 44, category: "/language:javascript-typescript", environment: "runner" },
       { id: 43, category: "/language:javascript-typescript", environment: "" },
@@ -607,11 +681,11 @@ for (const status of [403, 404]) {
       if (url.endsWith("/analyses/43?confirm_delete")) return resp(status, {}, false);
       return repoRoute(url, method);
     });
-    const result = await convergeDefaultSetup(c, "O", "r", false);
+    const result = await deleteStale(c);
     // The second list still shows 43 deletable, so javascript-typescript is
     // left out although its first chain ran.
-    assert.deepEqual(result.staleConfigurationsDeleted, ["/language:ruby"]);
-    assert.match(result.staleConfigurationsSkipped, new RegExp(`unavailable \\(${status}\\) at`));
+    assert.deepEqual(result.deleted, ["/language:ruby"]);
+    assert.match(result.skipped, new RegExp(`unavailable \\(${status}\\) at`));
     assert.deepEqual(deletes(calls), [
       `${ANALYSIS_URL}44?confirm_delete`,
       `${ANALYSIS_URL}5?confirm_delete`,
@@ -619,7 +693,7 @@ for (const status of [403, 404]) {
     ]);
   });
 
-  test(`stale configurations: a ${status} on a later pass's list keeps the categories whose chain ran`, async () => {
+  test(`stale configurations: a ${status} on a later pass's list reports as deleted the categories whose chain ran`, async () => {
     const repoRoute = staleRepo("not-configured");
     let lists = 0;
     const { client: c } = client((url, method) => {
@@ -627,30 +701,61 @@ for (const status of [403, 404]) {
         return resp(status, {}, false);
       return repoRoute(url, method);
     });
-    const result = await convergeDefaultSetup(c, "O", "r", false);
-    assert.deepEqual(result.staleConfigurationsDeleted, ["/language:python", "/language:actions"]);
-    assert.match(result.staleConfigurationsSkipped, new RegExp(`unavailable \\(${status}\\)`));
+    const result = await deleteStale(c);
+    assert.deepEqual(result.deleted, ["/language:python", "/language:actions"]);
+    assert.match(result.skipped, new RegExp(`unavailable \\(${status}\\)`));
   });
 }
 
-test("stale configurations: a 500 on the analyses list is a real failure and throws", async () => {
-  const { client: c } = client((url, method) => {
-    if (url.includes("/default-setup") && method === "GET")
-      return resp(200, { state: "not-configured" });
-    if (url.includes("/code-scanning/analyses?")) return resp(500, {}, false);
-  });
-  await assert.rejects(() => convergeDefaultSetup(c, "O", "r", false), /500/);
-});
+// Each request the cleanup makes, by the URL it is recognized on.
+const CLEANUP_REQUESTS = {
+  "default-setup read": /\/default-setup$/,
+  "default branch read": /\/repos\/O\/r$/,
+  "workflow read": /\/contents\/\.github\/workflows\/codeql\.yml/,
+  "analyses list": /\/code-scanning\/analyses\?/,
+  deletion: /\/analyses\/31\?confirm_delete$/,
+};
 
-test("stale configurations: a 400 on a deletion is a real failure and throws with GitHub's response body", async () => {
+for (const [name, pattern] of Object.entries(CLEANUP_REQUESTS)) {
+  // The repo's routes with the matching request answered by `answer`.
+  const failing = (answer) => {
+    const repoRoute = staleRepo("not-configured");
+    const doFetch = async (url, init = {}) => {
+      const method = init.method ?? "GET";
+      if (pattern.test(url)) return answer();
+      return (
+        defaultBranchRoute(url, method, { workflow: SHIPPED_WORKFLOW, branch: "main" }) ??
+        repoRoute(url, method)
+      );
+    };
+    return new CodeScanningClient({ token: "t", apiBase: "https://api", fetch: doFetch });
+  };
+
+  test(`stale configurations: a non-ok status on the ${name} is a warning with the status and response body`, async () => {
+    const result = await deleteStale(failing(() => resp(500, { message: "Server trouble." })));
+    assert.deepEqual(result.deleted, []);
+    assert.equal(result.skipped, undefined);
+    assert.match(result.warning, /: 500 500: \{"message":"Server trouble\."\}$/);
+  });
+
+  test(`stale configurations: a failed request on the ${name} is a warning`, async () => {
+    const result = await deleteStale(
+      failing(() => {
+        throw new TypeError("fetch failed");
+      }),
+    );
+    assert.deepEqual(result, { deleted: [], warning: "fetch failed" });
+  });
+}
+
+test("stale configurations: an error on a later pass's list reports as deleted the categories whose chain ran", async () => {
   const repoRoute = staleRepo("not-configured");
+  let lists = 0;
   const { client: c } = client((url, method) => {
-    if (url.endsWith("/analyses/31?confirm_delete"))
-      return resp(400, { message: "Analysis cannot be deleted.", status: "400" }, false);
+    if (url.includes("/code-scanning/analyses?") && ++lists > 1) return resp(502);
     return repoRoute(url, method);
   });
-  await assert.rejects(
-    () => convergeDefaultSetup(c, "O", "r", false),
-    /400 400: \{"message":"Analysis cannot be deleted\.","status":"400"\}/,
-  );
+  const result = await deleteStale(c);
+  assert.deepEqual(result.deleted, ["/language:python", "/language:actions"]);
+  assert.match(result.warning, /502/);
 });

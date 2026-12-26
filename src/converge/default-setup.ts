@@ -9,15 +9,6 @@
  * PATCH only when it differs from `not-configured` (the read exists to
  * converge to the fixed target, never to decide *whether* to act).
  *
- * Once default setup is `not-configured`, the step deletes the stale
- * per-language CodeQL configurations on the default branch.
- * Default setup and the old matrix-shaped `codeql.yml` both uploaded
- * under `/language:<lang>` categories, which the shipped workflow never
- * writes, so those configurations stop updating and would otherwise stay
- * listed with their last alerts. Deletion is irreversible, so it also
- * requires the shipped workflow, identified by its `codeql-required` job,
- * to be on the default branch.
- *
  * Entitlement / availability responses (403/404 meaning "code scanning
  * not available on this repo/plan") are report-and-skip, scoped to these
  * calls only. The exception is a 403 on the read when the caller reports
@@ -27,9 +18,19 @@
  * to apply the enable. Auth/scope errors are real failures that propagate
  * (the client throws), so the sweep's per-repo try/catch records that
  * repo as `failed`.
+ *
+ * {@link deleteStaleConfigurations} is separate cleanup, not convergence:
+ * it deletes the stale per-language CodeQL configurations on the default
+ * branch, and reports an error as a warning instead of throwing it.
+ * Default setup and the old matrix-shaped `codeql.yml` both uploaded
+ * under `/language:<lang>` categories, which the shipped workflow never
+ * writes, so those configurations stop updating and would otherwise stay
+ * listed with their last alerts. Deletion is irreversible, so it requires
+ * default setup at `not-configured` and the shipped workflow, identified by
+ * its `codeql-required` and `analyze-swift` jobs, on the default branch.
  */
 import { setTimeout as wait } from "node:timers/promises";
-import type { CodeScanningClient } from "../github/code-scanning.js";
+import type { CodeScanningClient, DefaultBranchFile } from "../github/code-scanning.js";
 
 /**
  * The category prefix of every configuration the converger deletes. Both
@@ -41,8 +42,16 @@ export const STALE_CATEGORY_PREFIX = "/language:";
 /** The shipped CodeQL workflow's path on a managed repo. */
 const CODEQL_WORKFLOW_PATH = ".github/workflows/codeql.yml";
 
-/** The shipped workflow's `codeql-required` job key, under `jobs:`. */
-const CODEQL_REQUIRED_JOB = /^[ \t]+codeql-required:[ \t]*(#.*)?$/m;
+/**
+ * The shipped workflow's job keys, under `jobs:`. The old matrix-shaped
+ * workflow, which still writes `/language:<lang>` categories, has a
+ * `codeql-required` job too, so only both keys together identify the
+ * shipped one.
+ */
+const SHIPPED_WORKFLOW_JOBS: readonly RegExp[] = [
+  /^[ \t]+codeql-required:[ \t]*(#.*)?$/m,
+  /^[ \t]+analyze-swift:[ \t]*(#.*)?$/m,
+];
 
 /**
  * The waits, in milliseconds, before each re-read of a 403 default-setup
@@ -84,20 +93,48 @@ export interface DefaultSetupConvergeResult {
   readonly outcome: DefaultSetupOutcome;
   /** Why it was skipped (unavailability) or failed, or the prior state on change. */
   readonly reason?: string;
+}
+
+/**
+ * A PR a dry run found the real run would merge into `baseRef`, with the
+ * paths it changes: the one carrying the converge's files, or any other of
+ * the converger's own, with the commit GitHub test-merged it as. `unknown`
+ * is a PR the dry run could not tell that of, and says why; `converge` is
+ * then whether it carries the converge's files. A dry run records these
+ * because it merges nothing, while what the real run does next, to a later PR
+ * and to the stale configurations, depends on what those merges change.
+ */
+export type PreviewedMerge =
+  | { readonly kind: "converge"; readonly baseRef: string; readonly changed: readonly string[] }
+  | {
+      readonly kind: "other";
+      readonly baseRef: string;
+      readonly changed: readonly string[];
+      readonly testMergeSha: string;
+    }
+  | {
+      readonly kind: "unknown";
+      readonly baseRef: string;
+      readonly changed: readonly string[];
+      readonly converge: boolean;
+      readonly reason: string;
+    };
+
+/**
+ * What a dry run tells {@link deleteStaleConfigurations} about the merges it
+ * did not make. The real run merges before it deletes, so a dry run that
+ * judged the default branch as it stands would misreport the deletion where
+ * one of those merges lands or removes the shipped CodeQL workflow.
+ */
+export interface StaleConfigurationsOptions {
   /**
-   * The stale-configuration deletion's
-   * {@link StaleConfigurationsResult.deleted}. Empty when the outcome is
-   * `skipped` or `failed`, since the deletion does not run then.
+   * The PRs the real run would have merged before this call, in merge order,
+   * and in their place among them those the dry run cannot tell that of.
+   * Under `dryRun` the workflow is judged as those merges would leave it.
+   * Ignored otherwise, since a real deletion requires the workflow to be on
+   * the default branch.
    */
-  readonly staleConfigurationsDeleted: readonly string[];
-  /** Why the stale-configuration deletion did not run, or stopped. */
-  readonly staleConfigurationsSkipped?: string;
-  /**
-   * Set when a stale-configuration deletion stopped
-   * {@link StaleConfigurationsResult.unfinished} and no later run of it
-   * this sweep finished the deletion.
-   */
-  readonly staleConfigurationsUnfinished?: true;
+  readonly previewedMerges?: readonly PreviewedMerge[];
 }
 
 /** What {@link deleteStaleConfigurations} did. */
@@ -105,25 +142,32 @@ export interface StaleConfigurationsResult {
   /**
    * The `/language:*` categories a deletion chain ran to its end in, in
    * that order, less every category the current pass's list shows a
-   * deletable analysis in. A 403/404 on a list leaves the pass with no
+   * deletable analysis in. A list that fails leaves the pass with no
    * list, so `deleted` then keeps the categories whose chain ran in the
    * pass before, which no list has since shown cleared. Under `dryRun`, the
    * categories the first list shows a deletable analysis in.
    */
   readonly deleted: readonly string[];
-  /** Why the deletion did not run, or stopped. */
+  /**
+   * Why the deletion did not run, or stopped, where that is no error: a
+   * precondition does not hold, or GitHub answered 403/404 to the
+   * default-setup read, the analyses list or a deletion. Kept apart from
+   * {@link warning} so a repo the deletion does not apply to raises none.
+   */
   readonly skipped?: string;
   /**
-   * Set when the deletion stopped on an analysis still deletable after its
-   * deletion. The sweep then leaves the repo unstamped, so the next sweep
-   * tries again.
+   * The error that stopped the deletion, or the analysis still deletable
+   * after its deletion, or under `dryRun` the PR whose merge the preview
+   * turns on and the dry run cannot tell of. The sweep reports it without
+   * failing the repo or withholding its stamp, since nothing the converger
+   * delivers depends on the deletion, and the next sweep tries again.
    */
-  readonly unfinished?: true;
+  readonly warning?: string;
 }
 
 /**
- * Converge one repo's CodeQL default-setup to `not-configured`, then
- * delete its stale `/language:*` configurations.
+ * Converge one repo's CodeQL default-setup to `not-configured`, since a
+ * default setup left on suppresses the shipped advanced workflow's results.
  *
  * @param client the code-scanning client (already authenticated).
  * @param owner the target repo's owner (org/user).
@@ -156,22 +200,17 @@ export async function convergeDefaultSetup(
     return {
       outcome: "failed",
       reason: "code scanning unavailable (403) with Code Security set to enable",
-      staleConfigurationsDeleted: [],
     };
   }
   if (read.kind === "unavailable") {
     return {
       outcome: "skipped",
       reason: `code scanning unavailable (${read.status}) — default-setup convergence skipped`,
-      staleConfigurationsDeleted: [],
     };
   }
 
   if (read.status.state === "not-configured") {
-    return withStale(
-      { outcome: "already-converged" },
-      await deleteStaleConfigurations(client, owner, repo, dryRun),
-    );
+    return { outcome: "already-converged" };
   }
 
   const priorReason = `was ${read.status.state}${
@@ -184,7 +223,6 @@ export async function convergeDefaultSetup(
       return {
         outcome: "skipped",
         reason: `default-setup write unavailable (${res.status}) — skipped`,
-        staleConfigurationsDeleted: [],
       };
     }
     if (!res.ok) {
@@ -194,27 +232,41 @@ export async function convergeDefaultSetup(
     }
   }
 
-  return withStale(
-    { outcome: "changed", reason: priorReason },
-    await deleteStaleConfigurations(client, owner, repo, dryRun),
-  );
+  return { outcome: "changed", reason: priorReason };
+}
+
+/** Whether `content` is the shipped CodeQL workflow, as its job keys tell. */
+function isShippedWorkflow(content = ""): boolean {
+  return SHIPPED_WORKFLOW_JOBS.every((job) => job.test(content));
 }
 
 /**
- * A default-setup outcome with its stale-configuration deletion's result,
- * carrying `staleConfigurationsSkipped` and `staleConfigurationsUnfinished`
- * only when the deletion set them.
+ * Whether the default branch, whose workflow is now `current`, would hold the
+ * shipped one after `merges`. At most one of them is known to merge and
+ * changes the workflow, and none before it is `unknown` and does, since the
+ * merge pass previews a later PR changing the same file as refused or
+ * `unknown`. The converge's PR always leaves the shipped workflow where it
+ * changes that file. Throws where the answer turns on an `unknown` merge.
  */
-function withStale(
-  head: Pick<DefaultSetupConvergeResult, "outcome" | "reason">,
-  stale: StaleConfigurationsResult,
-): DefaultSetupConvergeResult {
-  return {
-    ...head,
-    staleConfigurationsDeleted: stale.deleted,
-    ...(stale.skipped !== undefined ? { staleConfigurationsSkipped: stale.skipped } : {}),
-    ...(stale.unfinished === true ? { staleConfigurationsUnfinished: true } : {}),
-  };
+async function shippedAfterMerges(
+  client: CodeScanningClient,
+  owner: string,
+  repo: string,
+  current: DefaultBranchFile,
+  merges: readonly PreviewedMerge[],
+): Promise<boolean> {
+  for (const merge of merges) {
+    if (merge.baseRef !== current.branch || !merge.changed.includes(CODEQL_WORKFLOW_PATH)) continue;
+    if (merge.kind === "unknown") {
+      if (merge.converge && isShippedWorkflow(current.content)) continue;
+      throw new Error(`${merge.reason}, and it changes ${CODEQL_WORKFLOW_PATH}`);
+    }
+    if (merge.kind === "converge") return true;
+    return isShippedWorkflow(
+      await client.readFileAt(owner, repo, CODEQL_WORKFLOW_PATH, merge.testMergeSha),
+    );
+  }
+  return isShippedWorkflow(current.content);
 }
 
 /**
@@ -230,81 +282,114 @@ function withStale(
  * deletable analysis. Under `dryRun` nothing is deleted and the categories
  * the first pass would start from are returned.
  *
- * A missing workflow returns `skipped` before anything is listed. A
- * 403/404 on a list, or on any deletion, returns `skipped`; any other
- * non-ok status throws. A list that still shows as deletable an analysis
- * this call already started a deletion from returns `skipped` naming its
- * category, and sets `unfinished`. On that return and on a 403/404 on a
- * deletion, `deleted` leaves out every category the pass's list shows a
- * deletable analysis in, even one whose chain ran to its end; on a 403/404
- * on a list it can name a category whose chain ran in the pass before and
- * that still holds a deletable analysis.
+ * A default-setup read that finds any other state than `not-configured`, or
+ * a default branch without the shipped workflow, returns `skipped` before
+ * anything is listed, since a deletion is irreversible, and so does a 403/404
+ * on that read. Under `dryRun` the workflow is judged as
+ * `options.previewedMerges` would leave it, so one that only a previewed
+ * merge lands does not skip, and one that turns on an `unknown` merge returns
+ * `warning` with that entry's reason. A 403/404 on a list, or on any deletion,
+ * returns `skipped` too. It never throws, since cleanup must not fail the repo: any
+ * other error returns `warning` with the error's message, and so does a list
+ * that still shows as deletable an analysis this call already started a
+ * deletion from, naming the analysis and its category.
  *
- * It does not read default setup itself, so the caller must already have
- * it at `not-configured`: a `changed` or `already-converged` outcome of
- * {@link convergeDefaultSetup} in the same sweep.
+ * @param defaultSetupConfirmed `true` when a `changed` or
+ *   `already-converged` outcome of {@link convergeDefaultSetup} in the same
+ *   sweep put default setup at `not-configured`, or under `dryRun` would
+ *   have. Otherwise this call reads the state itself.
+ * @param options the merges a dry run previews.
  */
 export async function deleteStaleConfigurations(
   client: CodeScanningClient,
   owner: string,
   repo: string,
   dryRun: boolean,
+  defaultSetupConfirmed: boolean,
+  options: StaleConfigurationsOptions = {},
 ): Promise<StaleConfigurationsResult> {
-  const workflow = await client.readDefaultBranchFile(owner, repo, CODEQL_WORKFLOW_PATH);
-  if (workflow.content === undefined || !CODEQL_REQUIRED_JOB.test(workflow.content)) {
-    return {
-      deleted: [],
-      skipped: `the default branch has no ${CODEQL_WORKFLOW_PATH} with a codeql-required job`,
-    };
-  }
-
   // Categories whose deletion chain ran to its end, in that order, and the
   // analyses a chain started from.
   const finished: string[] = [];
   const started = new Set<number>();
-  for (;;) {
-    const list = await client.listCodeqlAnalyses(owner, repo, workflow.branch);
-    if (list.kind === "unavailable") {
-      return { deleted: finished, skipped: `code scanning analyses unavailable (${list.status})` };
-    }
+  // The current pass's newest deletable analysis per category, empty until
+  // its list is read.
+  let starts = new Map<string, number>();
+  const cleared = () => finished.filter((c) => !starts.has(c));
 
-    // The list is newest first, so the first deletable analysis seen for a
-    // category is the one this pass starts from.
-    const starts = new Map<string, number>();
-    for (const analysis of list.analyses) {
-      if (!analysis.category.startsWith(STALE_CATEGORY_PREFIX) || !analysis.deletable) continue;
-      if (!starts.has(analysis.category)) starts.set(analysis.category, analysis.id);
-    }
-
-    if (dryRun) {
-      return { deleted: [...starts.keys()] };
-    }
-    if (starts.size === 0) {
-      return { deleted: finished };
-    }
-    for (const [category, id] of starts) {
-      if (started.has(id)) {
+  try {
+    if (!defaultSetupConfirmed) {
+      const read = await client.readDefaultSetup(owner, repo);
+      if (read.kind === "unavailable") {
+        return { deleted: [], skipped: `code scanning unavailable (${read.status})` };
+      }
+      if (read.status.state !== "not-configured") {
         return {
-          deleted: finished.filter((c) => !starts.has(c)),
-          skipped: `analysis ${id} in ${category} is still deletable after its deletion`,
-          unfinished: true,
+          deleted: [],
+          skipped: `default setup is ${read.status.state}, and the deletion requires not-configured`,
         };
       }
     }
 
-    for (const [category, id] of starts) {
-      started.add(id);
-      let res = await client.deleteAnalysis(owner, repo, id);
-      while (res.kind === "deleted" && res.next !== undefined) {
-        res = await client.deleteAnalysisAt(res.next);
-      }
-      if (res.kind === "unavailable") {
+    const workflow = await client.readDefaultBranchFile(owner, repo, CODEQL_WORKFLOW_PATH);
+    const shipped = dryRun
+      ? await shippedAfterMerges(client, owner, repo, workflow, options.previewedMerges ?? [])
+      : isShippedWorkflow(workflow.content);
+    if (!shipped) {
+      return {
+        deleted: [],
+        skipped: `the default branch has no ${CODEQL_WORKFLOW_PATH} with codeql-required and analyze-swift jobs`,
+      };
+    }
+
+    for (;;) {
+      starts = new Map();
+      const list = await client.listCodeqlAnalyses(owner, repo, workflow.branch);
+      if (list.kind === "unavailable") {
         return {
-          deleted: finished.filter((c) => !starts.has(c)),
-          skipped: `code scanning analysis deletion unavailable (${res.status}) at ${category}`,
+          deleted: cleared(),
+          skipped: `code scanning analyses unavailable (${list.status})`,
         };
       }
-      if (!finished.includes(category)) finished.push(category);
+
+      // The list is newest first, so the first deletable analysis seen for a
+      // category is the one this pass starts from.
+      for (const analysis of list.analyses) {
+        if (!analysis.category.startsWith(STALE_CATEGORY_PREFIX) || !analysis.deletable) continue;
+        if (!starts.has(analysis.category)) starts.set(analysis.category, analysis.id);
+      }
+
+      if (dryRun) {
+        return { deleted: [...starts.keys()] };
+      }
+      if (starts.size === 0) {
+        return { deleted: cleared() };
+      }
+      for (const [category, id] of starts) {
+        if (started.has(id)) {
+          return {
+            deleted: cleared(),
+            warning: `analysis ${id} in ${category} is still deletable after its deletion`,
+          };
+        }
+      }
+
+      for (const [category, id] of starts) {
+        started.add(id);
+        let res = await client.deleteAnalysis(owner, repo, id);
+        while (res.kind === "deleted" && res.next !== undefined) {
+          res = await client.deleteAnalysisAt(res.next);
+        }
+        if (res.kind === "unavailable") {
+          return {
+            deleted: cleared(),
+            skipped: `code scanning analysis deletion unavailable (${res.status}) at ${category}`,
+          };
+        }
+        if (!finished.includes(category)) finished.push(category);
+      }
     }
+  } catch (err) {
+    return { deleted: cleared(), warning: err instanceof Error ? err.message : String(err) };
   }
 }
