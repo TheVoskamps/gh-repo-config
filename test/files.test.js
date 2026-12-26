@@ -1972,27 +1972,23 @@ test("the rebase job persists no App token, hands it only to gh and to git's fet
   }
 });
 
-test("the rebase pass deletes the branch of a PR its rebase leaves empty, unless the branch moved, and force-pushes any other", () => {
+// Runs the pass in the step `name` over four PRs behind main, and asserts
+// that it deletes the branch of one its rebase leaves empty, unless the
+// branch moved, and force-pushes any other. `author` is the PRs' author and
+// `commitAuthor` their head commits', as GraphQL spells each login, and
+// `pushed` matches the line the pass logs for the force-pushed PR #4.
+const assertEmptyRebaseHandling = ({ name, author, commitAuthor, pushed }) => {
   const files = buildDesiredFiles(CTX);
   const rebase = files.find((f) => f.path === ".github/workflows/auto-rebase-prs.yml").content;
   const heads = ["landed", "moved", "locked", "live"];
-  const graphql = JSON.stringify({
-    data: {
-      repository: {
-        pullRequests: {
-          nodes: heads.map((headRefName, i) => ({
-            number: i + 1,
-            isDraft: false,
-            mergeStateStatus: "BEHIND",
-            headRefName,
-            headRepositoryOwner: { login: "owner" },
-            author: { login: "someone" },
-            commits: { nodes: [{ commit: { author: { user: { login: "someone" } } } }] },
-            labels: { nodes: [] },
-          })),
-        },
+  const ruleset = JSON.stringify({
+    enforcement: "active",
+    rules: [
+      {
+        type: "required_status_checks",
+        parameters: { required_status_checks: [{ context: "check", integration_id: 1 }] },
       },
-    },
+    ],
   });
   const hasMapfile = spawnSync("bash", ["-c", "type mapfile"]).status === 0;
   const mapfileShim = hasMapfile
@@ -2012,14 +2008,15 @@ test("the rebase pass deletes the branch of a PR its rebase leaves empty, unless
   // `locked`, whose one change main also carries, and `live`, whose change
   // it does not. A fake `git` pushes a commit to `moved` just before the
   // step's own push to it reaches origin, origin refuses to delete
-  // `locked`, and a fake `gh` lists the four PRs and prints every other
-  // call it is given.
+  // `locked`, and a fake `gh` lists the four PRs, each with its one
+  // required check green, answers the ruleset reads, and prints every
+  // other call it is given.
   const shas = {};
   const run = runStep(
     absoluteBin +
       "( " +
       mapfileShim +
-      stepScript(rebase, "Rebase eligible PRs") +
+      stepScript(rebase, name) +
       "\n)\nrc=$?\ngit --git-dir=origin.git for-each-ref --format='ref %(refname) %(objectname)' refs/heads\n" +
       "git --git-dir=origin.git log -1 --format='live parent %P' live\nexit \"$rc\"\n",
     {},
@@ -2070,10 +2067,54 @@ test("the rebase pass deletes the branch of a PR its rebase leaves empty, unless
             `esac\nexec "${realGit}" "$@"\n`,
           { mode: 0o755 },
         );
+        const graphql = JSON.stringify({
+          data: {
+            repository: {
+              pullRequests: {
+                nodes: heads.map((headRefName, i) => ({
+                  number: i + 1,
+                  isDraft: false,
+                  mergeStateStatus: "BEHIND",
+                  headRefName,
+                  headRefOid: shas[headRefName],
+                  headRepositoryOwner: { login: "owner" },
+                  author: { login: author },
+                  commits: {
+                    nodes: [
+                      {
+                        commit: {
+                          author: { user: { login: commitAuthor } },
+                          statusCheckRollup: {
+                            state: "SUCCESS",
+                            contexts: {
+                              nodes: [
+                                {
+                                  __typename: "CheckRun",
+                                  name: "check",
+                                  conclusion: "SUCCESS",
+                                  status: "COMPLETED",
+                                  checkSuite: { app: { databaseId: 1 } },
+                                },
+                              ],
+                            },
+                          },
+                        },
+                      },
+                    ],
+                  },
+                  labels: { nodes: [] },
+                })),
+              },
+            },
+          },
+        });
         writeFileSync(
           join(bin, "gh"),
-          '#!/bin/bash\n[ "$GH_TOKEN" = token ] || exit 1\n' +
-            `if [ "$1" = api ]; then printf '%s\\n' '${graphql}'; else echo "gh $*"; fi\n`,
+          '#!/bin/bash\n[ "$GH_TOKEN" = token ] || exit 1\ncase "$1 $2" in\n' +
+            `  "api graphql") printf '%s\\n' '${graphql}' ;;\n` +
+            `  "api repos/owner/name/rulesets?includes_parents=false") echo '[{"id":1}]' ;;\n` +
+            `  "api repos/owner/name/rulesets/1") printf '%s\\n' '${ruleset}' ;;\n` +
+            '  *) echo "gh $*" ;;\nesac\n',
           { mode: 0o755 },
         );
       },
@@ -2125,7 +2166,25 @@ test("the rebase pass deletes the branch of a PR its rebase leaves empty, unless
   // `live` is force-pushed with its commit on top of main.
   assert.equal(refs.main, shas.main);
   assert.match(run.stdout, new RegExp(`^live parent ${shas.main}$`, "m"));
-  assert.match(run.stdout, /^PR #4: rebased and force-pushed$/m);
+  assert.match(run.stdout, pushed);
+};
+
+test("the rebase pass deletes the branch of a PR its rebase leaves empty, unless the branch moved, and force-pushes any other", () => {
+  assertEmptyRebaseHandling({
+    name: "Rebase eligible PRs",
+    author: "someone",
+    commitAuthor: "someone",
+    pushed: /^PR #4: rebased and force-pushed$/m,
+  });
+});
+
+test("the REST-merge pass deletes the branch of a PR its rebase leaves empty, unless the branch moved, and force-pushes any other", () => {
+  assertEmptyRebaseHandling({
+    name: "REST-merge green Dependabot PRs",
+    author: "dependabot",
+    commitAuthor: "dependabot[bot]",
+    pushed: /^PR #4: rebased onto main and force-pushed \([0-9a-f]{40}\); not merging -- /m,
+  });
 });
 
 test("the lockfile-regen pass runs the regen as a user it creates and checks, and stops on a regen it could not contain", () => {
