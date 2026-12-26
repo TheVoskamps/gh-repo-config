@@ -33,7 +33,9 @@ import { setTimeout as wait } from "node:timers/promises";
 
 /**
  * The waits, in milliseconds, before each re-read of a PR whose mergeability
- * GitHub is still computing, which the first read of the PR starts.
+ * GitHub is still computing. The first read of the PR starts that computation,
+ * so it often has no answer yet, and the list is finite so that a PR GitHub
+ * never settles does not hold up the sweep.
  */
 export const MERGEABILITY_RETRY_DELAYS_MS: readonly number[] = [1000, 2000, 4000];
 
@@ -107,14 +109,16 @@ export interface MergeClientOptions {
   readonly apiBase?: string;
   /** Injectable fetch (for tests). Defaults to global `fetch`. */
   readonly fetch?: typeof fetch;
-  /** Waits `ms` milliseconds between mergeability re-reads; a timer by default. */
+  /** Injectable wait before each mergeability re-read (for tests). Defaults to a timer. */
   readonly sleep?: (ms: number) => Promise<void>;
 }
 
 /**
  * GitHub's own test merge of an open PR into its base branch: the commit it
  * produced, that the PR conflicts, so a merge call would be refused, or that
- * GitHub had computed neither by the last read.
+ * GitHub had computed neither by the last read. A dry run reads it because it
+ * issues no merge call to learn that from, and because the commit holds the
+ * files the merge would leave on the base branch.
  */
 export type TestMergeResult =
   | { readonly kind: "clean"; readonly sha: string }
@@ -210,14 +214,17 @@ export interface MergeAttemptResult {
   readonly reason: string;
   /**
    * The commit GitHub test-merged the PR as. Present only on a PR a dry run
-   * found the real run would merge at its current head.
+   * found the real run would merge at its current head. The dry run makes no
+   * merge commit, so the files that merge would leave are read from this one.
    */
   readonly testMergeSha?: string;
 }
 
 /**
  * How the merge pass settles a PR at a commit the real run has yet to push,
- * for a dry run. The PR may be one the real run has yet to open.
+ * for a dry run. It carries no `pr`, since the PR may be one the real run has
+ * yet to open, and no `testMergeSha`, since GitHub has test-merged no such
+ * commit.
  */
 export type NewCommitResult = Omit<MergeAttemptResult, "pr" | "testMergeSha">;
 
@@ -550,7 +557,8 @@ export class MergeClient {
    * Read whether an open PR merges cleanly into its base branch, re-reading
    * it after each of {@link MERGEABILITY_RETRY_DELAYS_MS} while GitHub is
    * still computing that. Returns `unknown` when GitHub has not said by the
-   * last read, and throws when a read fails.
+   * last read, so the caller never takes silence for a clean merge, and throws
+   * when a read fails.
    */
   async readTestMerge(owner: string, repo: string, number: number): Promise<TestMergeResult> {
     const url = `${this.apiBase}/repos/${owner}/${repo}/pulls/${number}`;
@@ -636,8 +644,9 @@ export class MergeClient {
    * branch's required checks, roll up the PR head's check state against
    * them, and merge when green. Mirrors the `dryRun` symmetry with
    * {@link OrgPropertiesClient.stampVersion} — decide and report, never
-   * issue the merge, when `dryRun` is set. A dry run settles a green PR that
-   * conflicts with its base branch as the refused merge call would, and one
+   * issue the merge, when `dryRun` is set. With no merge call for GitHub to
+   * refuse, a dry run reads the PR's test merge instead: it settles a green PR
+   * that conflicts with its base branch as the refused call would, and one
    * GitHub has not computed that of as `merge-unknown`.
    *
    * A PR held for a person ({@link evaluateHold}) settles before any

@@ -206,7 +206,9 @@ export interface SweepLabelResult {
 
 /**
  * How the merge pass of a real run would settle the PR its file convergence
- * would open on a repo, as a dry run previews it.
+ * would open on a repo, as a dry run previews it. It is no
+ * {@link MergeAttemptResult}, since a PR nobody has opened has no
+ * {@link OpenPullRequest} to carry, so its repo is what identifies it.
  */
 export interface SweepWouldOpenResult extends NewCommitResult {
   readonly repo: string;

@@ -44,7 +44,7 @@ export interface CodeScanningClientOptions {
  * *off*); `not-configured` is the target. Any other/unknown string is
  * surfaced verbatim so a future state does not silently read as one of
  * these two. `unknown` is the client's own value for a response that
- * carries no state.
+ * carries no state, so a missing state never reads as the target either.
  */
 export type DefaultSetupState = "configured" | "not-configured" | string;
 
@@ -202,7 +202,8 @@ export class CodeScanningClient {
   /**
    * Read the repo's default branch and the file at `path` on it. A 404 on
    * the file, or a path that is not a regular file, leaves `content`
-   * absent; any other non-ok status throws with GitHub's response body.
+   * absent; any other non-ok status throws with GitHub's response body, since
+   * the error's message is all the sweep reports of it.
    */
   async readDefaultBranchFile(
     owner: string,
@@ -262,7 +263,8 @@ export class CodeScanningClient {
   /**
    * List every CodeQL analysis on `branch`, newest first, reading every
    * page. A 403/404 is `unavailable`; any other non-ok status throws
-   * with GitHub's response body.
+   * with GitHub's response body, since the error's message is all the sweep
+   * reports of it.
    */
   async listCodeqlAnalyses(
     owner: string,

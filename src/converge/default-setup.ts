@@ -100,7 +100,9 @@ export interface DefaultSetupConvergeResult {
  * paths it changes: the one carrying the converge's files, or any other of
  * the converger's own, with the commit GitHub test-merged it as. `unknown`
  * is a PR the dry run could not tell that of, and says why; `converge` is
- * then whether it carries the converge's files.
+ * then whether it carries the converge's files. A dry run records these
+ * because it merges nothing, while what the real run does next, to a later PR
+ * and to the stale configurations, depends on what those merges change.
  */
 export type PreviewedMerge =
   | { readonly kind: "converge"; readonly baseRef: string; readonly changed: readonly string[] }
@@ -149,7 +151,8 @@ export interface StaleConfigurationsResult {
   /**
    * Why the deletion did not run, or stopped, where that is no error: a
    * precondition does not hold, or GitHub answered 403/404 to the
-   * default-setup read, the analyses list or a deletion.
+   * default-setup read, the analyses list or a deletion. Kept apart from
+   * {@link warning} so a repo the deletion does not apply to raises none.
    */
   readonly skipped?: string;
   /**
@@ -162,7 +165,8 @@ export interface StaleConfigurationsResult {
 }
 
 /**
- * Converge one repo's CodeQL default-setup to `not-configured`.
+ * Converge one repo's CodeQL default-setup to `not-configured`, since a
+ * default setup left on suppresses the shipped advanced workflow's results.
  *
  * @param client the code-scanning client (already authenticated).
  * @param owner the target repo's owner (org/user).
@@ -279,13 +283,14 @@ async function shippedAfterMerges(
  *
  * A default-setup read that finds any other state than `not-configured`, or
  * a default branch without the shipped workflow, returns `skipped` before
- * anything is listed, and so does a 403/404 on that read. Under `dryRun` the
- * workflow is judged as `options.previewedMerges` would leave it, so one
- * that only a previewed merge lands does not skip. A 403/404 on a list, or
- * on any deletion, returns `skipped` too. It never throws: any other error
- * returns `warning` with the error's message, and so does a list that still
- * shows as deletable an analysis this call already started a deletion from,
- * naming the analysis and its category.
+ * anything is listed, since a deletion is irreversible, and so does a 403/404
+ * on that read. Under `dryRun` the workflow is judged as
+ * `options.previewedMerges` would leave it, so one that only a previewed
+ * merge lands does not skip. A 403/404 on a list, or on any deletion, returns
+ * `skipped` too. It never throws, since cleanup must not fail the repo: any
+ * other error returns `warning` with the error's message, and so does a list
+ * that still shows as deletable an analysis this call already started a
+ * deletion from, naming the analysis and its category.
  *
  * @param defaultSetupConfirmed `true` when a `changed` or
  *   `already-converged` outcome of {@link convergeDefaultSetup} in the same

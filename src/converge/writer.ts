@@ -116,7 +116,8 @@ export interface ConvergeResult {
   /**
    * Under `dryRun`, the PR a real run would open, present exactly when
    * something differed and no PR was open: the branch it would merge into,
-   * and whether it would be opened as a draft.
+   * and whether it would be opened as a draft. A dry run opens no PR for the
+   * merge pass to list, so that pass previews this one from here.
    */
   readonly newPullRequest?: { readonly baseRef: string; readonly draft: boolean };
   /** `true` when nothing differed, so there is no PR to wait on. */
