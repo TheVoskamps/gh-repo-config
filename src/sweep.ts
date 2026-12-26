@@ -954,10 +954,10 @@ export interface SweepOptions {
    * {@link converge}, {@link convergeGhas} and {@link convergeDefaultSetup}
    * in the same `converge`-decision branch, in its own try/catch so a
    * thrown error does not discard the other steps' results. That error
-   * marks the repo `failed` and skips the ruleset step and stamping, so the
-   * next sweep retries the repo. `runSweepFromEnv` wires in the real
-   * {@link convergeDoNotMergeLabel}. A stub returning nothing contributes
-   * no {@link SweepReport.labelResults} entry.
+   * marks the repo `failed` and skips the {@link convergeRuleset} step and
+   * stamping, so the next sweep retries the repo. `runSweepFromEnv` wires
+   * in the real {@link convergeDoNotMergeLabel}. A stub returning nothing
+   * contributes no {@link SweepReport.labelResults} entry.
    */
   readonly convergeLabel?: (
     repo: string,
