@@ -84,8 +84,8 @@ applies, in this order:
   running. `stamp (unset)` is a repo with no stamp: one never converged,
   or one whose earlier converge did not complete.
 - `does not carry the current config hash <hash>` — the stamp was
-  written under other contents of the org config file, or with no config
-  file.
+  written under other contents of the org config file, or carries no
+  config hash.
 - `settings file hash <hash> differs from the stamped <hash>` — the
   repo's own `.github/gh-repo-config.json` on its default branch is not
   the one its `gh-repo-config-repo-file-hash` stamp names: the file was
@@ -93,8 +93,7 @@ applies, in this order:
   first hash reads `(no file)` where the repo has none, and the second
   `(unset)` where the repo carries no such stamp.
 - `is current (<stamp>)` — the parenthesis is the version stamp this
-  sweep writes, which is the bare version when it runs with no config
-  file. The repo's settings-file stamp matches its file as well.
+  sweep writes. The repo's settings-file stamp matches its file as well.
 
 A managed repo whose settings file cannot be read, or is invalid, gets
 no decision. Its line reads `failed, not converging`, and `<error>`
@@ -245,13 +244,27 @@ has no number yet, and is logged as
   changes the same file is itself `merge-unknown`. Only a dry run
   reports it, and it fails nothing.
 
-The real run converges a repo's ruleset and stamps the repo only once
-the default branch holds the files that run converged, so on a
-converging repo the dry run settles both on the lines above. The first
-of these that holds decides:
+The sweep converges two rulesets on a repo, and only one of them waits
+for the repo's converger PR.
 
-- The dry run fails the repo, on a converge step, the merge pass or the
-  ruleset read: it previews neither.
+`protect-automerge-branches` does not wait. The real run converges it in
+the same pass as the repo's files, whether or not the converger PR has
+merged, so on every converging repo the dry run previews it, whatever
+the lines above say of that PR, on the line
+`<repo>: protect-automerge-branches ruleset: <outcome>`. The outcome is
+`created`, `updated (changed: <fields>)` or `unchanged`. Where the step
+fails, the line reads
+`<repo>: protect-automerge-branches ruleset convergence failed, not stamping — <error>`,
+and the repo is failed.
+
+`protect-main` waits for the repo's converger PR to merge. The real run
+converges it and stamps the repo only once the default branch holds the
+files that run converged, so on a converging repo the dry run settles
+both on the lines above. The first of these that holds decides:
+
+- The dry run fails the repo, on a converge step, the
+  `protect-automerge-branches` step among them, the merge pass or the
+  `protect-main` ruleset read: it previews neither.
 - The converger PR carrying the repo's files, open or yet to open, reads
   anything but `merged` or `merge-unknown`, or another PR the converger
   App authored on the repo reads `merged`, which can change the files
@@ -264,13 +277,13 @@ of these that holds decides:
   `<repo>: [dry-run] whether the protect-main ruleset is converged and the repo stamped is not known yet — it turns on whether a converger PR merges`.
 - Otherwise the default branch would hold the files: the repo's
   converger PR reads `merged`, or the repo reads `no diff` and has no
-  merge to wait for. The dry run previews the ruleset on the repo's
+  merge to wait for. The dry run previews `protect-main` on the repo's
   `protect-main ruleset: …` line, and counts the repo in
   `[dry-run] would stamp <n> repo(s) with <stamp>`.
 
 A private repo that logs
 `not stamping — private repo with no gh-repo-config-private-code-security value and no schema default`
-has its ruleset previewed and is left out of that count.
+has its `protect-main` ruleset previewed and is left out of that count.
 
 Let the next scheduled tick run, or dispatch the workflow without
 `dry-run`.

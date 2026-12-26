@@ -168,11 +168,20 @@ The PR-automation App, with **Custom** permissions `Contents: write`,
 /github-setup:gh-create-app --scope=org --owner=acme --app-name=acme-pr-automations --permissions=custom --secret-scope=organization --app-id-secret=AUTOMERGE_APP_CLIENT_ID --app-key-secret=AUTOMERGE_APP_PRIVATE_KEY --metadata-path=docs/github-app-pr-automation.md
 ```
 
-Name the App in `gh-repo-config.json`, which then reads:
+`consumer-init.sh` wrote `gh-repo-config.json` with a placeholder, in
+angle brackets, wherever one of the org's App slugs goes. Replace each
+placeholder with the slug of the App it stands for, as that App's record
+gives it. The file then reads:
 
 ```json
 {
   "sweeper-update-policy": "manual",
+  "converger-identity": {
+    "app-name": "acme-repo-config-converger"
+  },
+  "dependabot-identity": {
+    "app-name": "dependabot"
+  },
   "pr-automation-identity": {
     "app-name": "acme-pr-automations",
     "app-client-id-secret": "AUTOMERGE_APP_CLIENT_ID",
@@ -182,11 +191,25 @@ Name the App in `gh-repo-config.json`, which then reads:
 }
 ```
 
-Commit it with the two App records the skill wrote:
+`converger-identity` and `dependabot-identity` are both required, and a
+sweep fails on a config that lacks either:
+
+- In `converger-identity`, `app-name` is the slug of the converger App,
+  the App the sweep runs as.
+- In `dependabot-identity`, `app-name` is the slug of the App that opens
+  Dependabot's pull requests. On github.com that is `dependabot`, which
+  the file already holds.
+
+The sweep lets only the Apps these keys name create and push to the
+branches whose pull requests merge unattended, so it checks the names
+before it reads any repo. A placeholder left in the file fails that
+check.
+
+Commit the file with the two App records the skill wrote:
 
 ```bash
 git add gh-repo-config.json docs/github-app-converger.md docs/github-app-pr-automation.md
-git commit -m "Name the org's PR-automation App and record both Apps"
+git commit -m "Name the org's Apps and record both"
 git push origin HEAD
 ```
 
@@ -204,22 +227,23 @@ both of these hold:
   otherwise set them with the PR-automation `gh secret set` commands
   below, under the names the config gives.
 
-Name the App in `gh-repo-config.json`: add the `pr-automation-identity`
-block "Registering a PR-automation App" shows, with the existing App's
-values in place of that example's. `app-name` is its slug,
+Replace the placeholders in `gh-repo-config.json` as "Registering a
+PR-automation App" describes, with the existing App's values under
+`pr-automation-identity` in place of that example's. `app-name` is its
+slug, and `bot-slug` is the git identity its rebase commits carry.
 `app-client-id-secret` and `app-private-key-secret` are the names of the
-org secrets holding its Client ID and private key, and `bot-slug` is the
-git identity its rebase commits carry. `consumer-init.sh` wrote the file
-without that block, and without it the sweep assumes TheVoskamps' own
-PR-automation App: in any other org it stops before reading a repo,
-reporting that App as not installed.
+org secrets holding its Client ID and private key: `consumer-init.sh`
+wrote `AUTOMERGE_APP_CLIENT_ID` and `AUTOMERGE_APP_PRIVATE_KEY` there,
+so change them where the existing App's secrets go by other names. With
+the PR-automation placeholder left in place, the sweep stops before
+reading a repo, reporting an App of that name as not installed.
 
 Commit the edited config with the converger App's record, the only one
 the skill wrote:
 
 ```bash
 git add gh-repo-config.json docs/github-app-converger.md
-git commit -m "Name the org's PR-automation App and record the converger App"
+git commit -m "Name the org's Apps and record the converger App"
 git push origin HEAD
 ```
 
@@ -391,3 +415,22 @@ grant and the settings page to grant them on. Grant them, accept the
 updated permissions on the App's installation as an org owner, and
 re-run; until that acceptance the installation keeps its old grant and
 the run fails the same way.
+
+The dry run checks the App names in `gh-repo-config.json` too, before
+it reads any repo. A failed step 2 shows as one of these:
+
+- `Sweep failed: org config "converger-identity.app-name" is "<name>", but the sweep runs as the App "<slug>".`
+  The name is not the converger App's slug, as when its placeholder was
+  never replaced.
+- `Sweep failed: The PR-automation App <name> is not installed on acme.`
+  The name under `pr-automation-identity` is not the slug of an App
+  installed on the org, as when its placeholder was never replaced.
+- `Sweep failed: org config "<key>.app-name": "<name>" does not resolve to an App ID, …`
+  The name under that key is not an App's slug.
+
+Correct the name in `gh-repo-config.json` and push the change to the
+default branch. With the workflow enabled, that push starts a sweep run
+of its own, and one that writes. To dry-run the correction before any
+run writes, push it to another branch and dispatch the dry run there
+with `--ref <branch>`: a dry run reads the config at the commit it was
+dispatched on.

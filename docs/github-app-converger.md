@@ -117,3 +117,37 @@ The check reads the org's installation of the App and not the
 repositories that installation covers, so an App installed on a selected
 set that omits a managed repo passes it. Keep the App installed on all
 repositories.
+
+### The App names in the org config
+
+The "Run sweep" step fails with `Sweep failed: …` before any repo is
+read, under a dry run too. The Apps the sweeper repo's
+`gh-repo-config.json` names are the only bypass actors of each managed
+repo's `protect-automerge-branches` ruleset, so an App named wrongly
+would be locked out of its own branches, and the sweep stops instead of
+writing the ruleset.
+
+- **`org config "converger-identity.app-name" is "<name>", but the sweep
+  runs as the App "<slug>". Set it to that App's slug.`** — `<slug>` is
+  the App the workflow minted its token from. Set
+  `converger-identity.app-name` to it in `gh-repo-config.json`. Where
+  `<slug>` is not the converger App either, `CONVERGER_APP_CLIENT_ID`
+  and `CONVERGER_APP_PRIVATE_KEY` hold another App's credentials:
+  correct the secrets instead.
+- **`org config "<key>.app-name": "<name>" does not resolve to an App
+  ID, because it is not the slug of an App …`** — `<key>` says which
+  name to correct, and the end of the message where it was looked up:
+  - `installed on <org>`, under `converger-identity`: the App the sweep
+    runs as is not among the org's installations. Install it on the org
+    with access to all repositories, then re-run.
+  - `GitHub knows`, under `dependabot-identity`: the name is not an
+    App's slug. Set `dependabot-identity.app-name` to the slug of the
+    App that opens Dependabot's pull requests, which is `dependabot` on
+    github.com.
+
+A `pr-automation-identity.app-name` that names no installed App fails
+the PR-automation check above, as not installed, before this one reads
+it.
+
+A correction to `gh-repo-config.json` takes effect once it is on the
+sweeper repo's default branch.
