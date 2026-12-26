@@ -23,13 +23,13 @@
 #
 # Every npm and pnpm command against the PR head runs as REGEN_USER, an
 # unprivileged user the caller creates, through `sudo -u`, with
-# REGEN_TOOLCHAIN as its whole PATH, in a copy of the checkout's tracked
-# files with no .git, under a directory the user owns, made in
-# REGEN_WORK_DIR, that also holds the HOME and TMPDIR they run with and a
-# copy of the NPM_CONFIG_USERCONFIG file the user can read. As the caller
-# creates and checks it, that user has no sudo rights and cannot write the
-# checkout, REGEN_TOOLCHAIN, REGEN_WORK_DIR or any directory above it, a
-# directory on PATH or $RUNNER_TEMP, so code a PR head's pnpmfile runs
+# REGEN_TOOLCHAIN then /usr/bin and /bin as its PATH, in a copy of the
+# checkout's tracked files with no .git, under a directory the user owns,
+# made in REGEN_WORK_DIR, that also holds the HOME and TMPDIR they run with
+# and a copy of the NPM_CONFIG_USERCONFIG file the user can read. As the
+# caller creates and checks it, that user has no sudo rights and cannot
+# write the checkout, REGEN_TOOLCHAIN, REGEN_WORK_DIR or any directory above
+# it, /usr/bin, /bin, a directory on PATH or $RUNNER_TEMP, so code a PR head's pnpmfile runs
 # here cannot change what a later command runs. The node, npm and pnpm
 # this script runs as its own user are REGEN_TOOLCHAIN's too. Each
 # regenerated lockfile is read as
@@ -130,7 +130,7 @@
 # dasel: where none is on PATH, this script runs INSTALL_DASEL first.
 # Where the tree tracks no pnpm lockfile, neither runs. The script never
 # reads the root package.json itself.
-# `npm`, `pnpm`, and `node` run by name with REGEN_TOOLCHAIN as PATH, but
+# `npm`, `pnpm`, and `node` run by name with REGEN_TOOLCHAIN first on PATH, but
 # for a pnpm this script installs, which runs by its own path; no
 # environment variable substitutes another binary for any of them.
 #
@@ -191,8 +191,8 @@ if [ -z "${REGEN_WORK_DIR:-}" ]; then
   exit 2
 fi
 
-# The cat REGEN_USER reads each regenerated lockfile back with, by path,
-# since REGEN_TOOLCHAIN, its PATH, holds none.
+# The cat REGEN_USER reads each regenerated lockfile back with, by the
+# path this script's own PATH finds it at.
 CAT="$(command -v cat)"
 
 export GITHUB_ENV=/dev/null GITHUB_PATH=/dev/null GITHUB_OUTPUT=/dev/null
@@ -274,18 +274,25 @@ REGEN_NPMRC=""
 GIT_CONFIG_FILE=""
 SAVED_GIT_CONFIG=""
 
+# The system directories that follow REGEN_TOOLCHAIN on the PATH npm and
+# pnpm run with as REGEN_USER, so the git and sh a git dependency needs are
+# found. Root owns them, and the caller checks that REGEN_USER cannot write
+# either.
+REGEN_SYSTEM_PATH=/usr/bin:/bin
+
 # as_regen_user <command…>: run <command> as REGEN_USER, in the current
 # directory, with this script's environment but for PATH, which is
-# REGEN_TOOLCHAIN alone, the XDG base directories, which name this user's,
-# and HOME, TMPDIR and NPM_CONFIG_USERCONFIG, which name WORK's. sudo keeps
-# the environment through `--preserve-env=<names>`, naming every exported
-# variable, since sudo-rs, the sudo of newer Ubuntu images, ignores `-E`.
+# REGEN_TOOLCHAIN then REGEN_SYSTEM_PATH, the XDG base directories, which
+# name this user's, and HOME, TMPDIR and NPM_CONFIG_USERCONFIG, which name
+# WORK's. sudo keeps the environment through `--preserve-env=<names>`,
+# naming every exported variable, since sudo-rs, the sudo of newer Ubuntu
+# images, ignores `-E`.
 as_regen_user() {
   local names
   names="$(compgen -e)"
   sudo -n --preserve-env="${names//$'\n'/,}" -u "$REGEN_USER" -- env \
     -u XDG_CONFIG_HOME -u XDG_CACHE_HOME -u XDG_DATA_HOME -u XDG_STATE_HOME \
-    "PATH=$REGEN_TOOLCHAIN" "HOME=$WORK/home" "TMPDIR=$WORK/tmp" \
+    "PATH=$REGEN_TOOLCHAIN:$REGEN_SYSTEM_PATH" "HOME=$WORK/home" "TMPDIR=$WORK/tmp" \
     ${REGEN_NPMRC:+"NPM_CONFIG_USERCONFIG=$REGEN_NPMRC"} \
     "$@"
 }

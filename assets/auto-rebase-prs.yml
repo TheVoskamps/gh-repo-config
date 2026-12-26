@@ -311,15 +311,17 @@ on:
 #     PATH directory, or a background process. The regen step creates
 #     `lockfile-regen`, an unprivileged system user denied cron and at,
 #     and the regen script runs every npm and pnpm command as that user,
-#     with a PATH holding only a directory root owns, which holds root's
-#     copies of the node, npm and pnpm the job set up, in a copy of the
-#     tree with no .git that the user owns, and copies only the
-#     regenerated lockfiles back into the checkout. Before any PR's regen,
-#     the step removes group and other write from /opt and the runner's
-#     tool cache, then checks as that user that it cannot run sudo and
-#     cannot write RUNNER_TEMP, the runner's file-command files, the
-#     checkout's .git, a directory on PATH or the copied toolchain, and
-#     skips the pass where it can. After each PR's regen,
+#     with a PATH holding a directory root owns, which holds root's
+#     copies of the node, npm and pnpm the job set up, followed by
+#     /usr/bin and /bin, in a copy of the tree with no .git that the user
+#     owns, and copies only the regenerated lockfiles back into the
+#     checkout. Before any PR's regen, the step removes group and other
+#     write from /opt, the runner's tool cache, every directory on PATH
+#     that user can write and every directory above one that it can
+#     write, then checks as that user that it cannot run sudo and cannot
+#     write RUNNER_TEMP, the runner's file-command files, the checkout's
+#     .git, /usr/bin, /bin, a directory on PATH or the copied toolchain,
+#     and skips the pass where it can. After each PR's regen,
 #     the script, and then the step whatever the script's exit, kill every
 #     process that user owns before the next git command runs, and where
 #     one may survive the step deletes the checkout's .git and fails, so
@@ -1027,13 +1029,14 @@ jobs:
           # The regen script runs every npm and pnpm command against a PR
           # head as REGEN_USER, which this step creates: a system user in
           # no group but its own, with no sudo rights, home or login shell,
-          # whose whole PATH is REGEN_TOOLCHAIN, the copies of node, npm and
-          # pnpm this step makes. Before any PR's regen, the step checks as
-          # that user that it cannot run sudo, cannot write REGEN_TOOLCHAIN
-          # or anything in it, and cannot write RUNNER_TEMP, the runner's
-          # file-command files, the checkout's .git/config or .git/hooks,
-          # REGEN_WORK_DIR, a directory on PATH, or any directory above one
-          # of them or REGEN_TOOLCHAIN. Where it can, or the user or the
+          # whose PATH is REGEN_TOOLCHAIN, the copies of node, npm and pnpm
+          # this step makes, followed by /usr/bin and /bin. Before any PR's
+          # regen, the step checks as that user that it cannot run sudo,
+          # cannot write REGEN_TOOLCHAIN or anything in it, and cannot write
+          # RUNNER_TEMP, the runner's file-command files, the checkout's
+          # .git/config or .git/hooks, REGEN_WORK_DIR, /usr/bin, /bin, a
+          # directory on PATH, or any directory above one of them or
+          # REGEN_TOOLCHAIN. Where it can, or the user or the
           # copies cannot be made, the pass is skipped before any PR's
           # regen. After each PR's regen, the step kills every process the
           # user owns before its next git command.
@@ -1146,10 +1149,16 @@ jobs:
           export REGEN_TOOLCHAIN REGEN_WORK_DIR
           # A hosted runner image leaves /opt and the tool cache under it,
           # where `Set up Node` and `Set up pnpm` install node, npm and
-          # pnpm and put them on PATH, writable by every user, so the check
+          # pnpm and put them on PATH, writable by every user, and puts
+          # other directories on PATH, such as /usr/local/bin and
+          # /usr/local/.ghcup/bin, writable by every user too, so the check
           # below would skip the pass on every hosted run. Group and other
-          # write are removed from both trees first; a tool cache under /opt
-          # is covered by /opt's.
+          # write are removed first from both trees and from every directory
+          # on PATH REGEN_USER can write, each with everything under it, and
+          # from every directory above one on PATH that REGEN_USER can
+          # write; a tool cache under /opt is covered by /opt's. A sticky
+          # directory, such as /tmp, is shared scratch other steps write,
+          # so it keeps its write bits and the check below skips the pass.
           toolchain_trees=()
           for tree in /opt "${RUNNER_TOOL_CACHE:-}"; do
             case "$tree" in
@@ -1159,14 +1168,35 @@ jobs:
               toolchain_trees+=("$tree")
             fi
           done
-          if [ "${#toolchain_trees[@]}" -gt 0 ] && ! sudo -n chmod -R go-w -- "${toolchain_trees[@]}"; then
-            echo "::error::Could not remove group and other write from ${toolchain_trees[*]}; skipping the lockfile-regen pass."
+          above_path=()
+          IFS=: read -r -a path_dirs <<< "$PATH"
+          for dir in "${path_dirs[@]}"; do
+            case "$dir" in
+              /*) ;;
+              *) continue ;;
+            esac
+            if [ -d "$dir" ] && [ ! -k "$dir" ] && sudo -n -u "$REGEN_USER" -- test -w "$dir"; then
+              toolchain_trees+=("$dir")
+            fi
+            while [ "$dir" != / ]; do
+              dir="$(dirname "$dir")"
+              if [ ! -k "$dir" ] && sudo -n -u "$REGEN_USER" -- test -w "$dir"; then
+                above_path+=("$dir")
+              fi
+            done
+          done
+          if { [ "${#toolchain_trees[@]}" -gt 0 ] && ! sudo -n chmod -R go-w -- "${toolchain_trees[@]}"; } ||
+            { [ "${#above_path[@]}" -gt 0 ] && ! sudo -n chmod go-w -- "${above_path[@]}"; }; then
+            stripped=(${toolchain_trees[@]+"${toolchain_trees[@]}"} ${above_path[@]+"${above_path[@]}"})
+            echo "::error::Could not remove group and other write from ${stripped[*]}; skipping the lockfile-regen pass."
             exit 0
           fi
+          # The PATH the regen script runs npm and pnpm with as REGEN_USER
+          # puts /usr/bin and /bin after REGEN_TOOLCHAIN, so the check
+          # covers them whether or not this job's PATH names them.
           guarded=("${RUNNER_TEMP:-}" "${GITHUB_ENV:-}" "${GITHUB_PATH:-}" "${GITHUB_OUTPUT:-}" \
             "${GITHUB_STATE:-}" "${GITHUB_STEP_SUMMARY:-}" "$PWD/.git/config" "$PWD/.git/hooks" \
-            "$REGEN_TOOLCHAIN" "$REGEN_WORK_DIR")
-          IFS=: read -r -a path_dirs <<< "$PATH"
+            "$REGEN_TOOLCHAIN" "$REGEN_WORK_DIR" /usr/bin /bin)
           guarded+=("${path_dirs[@]}")
           writable=()
           # find fails where REGEN_USER cannot enter the directory it starts

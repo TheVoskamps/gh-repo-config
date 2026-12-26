@@ -50,7 +50,9 @@
 # link to the real `node`, being prepended to PATH and being the
 # REGEN_TOOLCHAIN every case but (ay) runs with; REGEN_WORK_DIR is a
 # directory of the test's own. The fake npm and pnpm append the system
-# directories to their PATH, since REGEN_TOOLCHAIN holds no shell tools.
+# directories to their PATH, since the regen script runs some npm and pnpm
+# commands with REGEN_TOOLCHAIN, which holds no shell tools, as their whole
+# PATH.
 # Its TOOLCHAIN_VERSIONS
 # is the real toolchain-versions.sh beside this script, unless a case
 # names another, which runs the dasel on PATH. Its INSTALL_DASEL is a fake
@@ -176,7 +178,8 @@
 #       REGEN_WORK_DIR is unset
 #   (av) every npm and pnpm command runs   -> exit 0, the tree is handed
 #       through sudo as REGEN_USER, with       to REGEN_USER, and its
-#       REGEN_TOOLCHAIN as its PATH            processes are killed
+#       REGEN_TOOLCHAIN, /usr/bin and          processes are killed
+#       /bin as its PATH
 #   (aw) a process REGEN_USER owns         -> exit 4
 #       survives being killed
 #   (ax) the checkout's git config cannot  -> exit 4
@@ -1428,11 +1431,11 @@ git_init_repo "$REPO_AV"
 make_manifest "$REPO_AV" "apps/frontend" "desync"
 make_pnpm_manifest "$REPO_AV" "apps/web" "desync"
 run_case "av: npm and pnpm run as REGEN_USER" 0 "$REPO_AV"
-# Each command run as REGEN_USER has REGEN_TOOLCHAIN as its whole PATH,
-# and its HOME, TMPDIR and copied npmrc under the work directory, which is
-# in REGEN_WORK_DIR.
+# Each command run as REGEN_USER has REGEN_TOOLCHAIN, then /usr/bin and
+# /bin, as its PATH, and its HOME, TMPDIR and copied npmrc under the work
+# directory, which is in REGEN_WORK_DIR.
 WORK_ERE="$REGEN_WORK_DIR/lockfile-regen\\.[^/ ]+"
-AS_USER="^sudo -n --preserve-env=[^ ]+ -u fake-regen-user -- env -u XDG_CONFIG_HOME -u XDG_CACHE_HOME -u XDG_DATA_HOME -u XDG_STATE_HOME PATH=$REGEN_TOOLCHAIN HOME=$WORK_ERE/home TMPDIR=$WORK_ERE/tmp (NPM_CONFIG_USERCONFIG=$WORK_ERE/npmrc )?"
+AS_USER="^sudo -n --preserve-env=[^ ]+ -u fake-regen-user -- env -u XDG_CONFIG_HOME -u XDG_CACHE_HOME -u XDG_DATA_HOME -u XDG_STATE_HOME PATH=$REGEN_TOOLCHAIN:/usr/bin:/bin HOME=$WORK_ERE/home TMPDIR=$WORK_ERE/tmp (NPM_CONFIG_USERCONFIG=$WORK_ERE/npmrc )?"
 for command in 'npm ci --ignore-scripts' 'npm install --package-lock-only --ignore-scripts' \
   'pnpm install --frozen-lockfile --ignore-scripts' 'pnpm install --lockfile-only --ignore-scripts'; do
   check "av: '$command' ran as REGEN_USER" grep -qE "${AS_USER}${command}$" "$FAKE_SUDO_LOG"

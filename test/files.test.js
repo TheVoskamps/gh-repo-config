@@ -1580,8 +1580,8 @@ test("the lockfile-regen pass authenticates against CodeArtifact and starts the 
 });
 
 // A `sudo` for running the regen step: it creates the regen user, denies
-// it cron and at, and removes group and other write from the toolchain
-// trees; it makes the directory the toolchain is copied into as
+// it cron and at, and removes group and other write from the trees it is
+// asked to, recursively; it makes the directory the toolchain is copied into as
 // ./regen-root, and runs the step's chmod 755, mkdir, chown, cp, ln, find
 // and rm as the current user; it runs the toolchain's copies as the regen
 // user as the current user, finds that the user can write nothing it
@@ -2085,10 +2085,13 @@ test("the lockfile-regen pass runs the regen as a user it creates and checks, an
   );
   assert.match(before, /^sudo -n tee -a \/etc\/cron\.deny \/etc\/at\.deny$/m);
   // Group and other write come off /opt, where the machine has one, and
-  // the tool cache before the first write check.
+  // the tool cache before the write check.
   const chmod = before.search(/^sudo -n chmod -R go-w -- (\/opt )?toolcache$/m);
   assert.notEqual(chmod, -1, before);
-  assert.ok(chmod < before.search(/^sudo -n -u lockfile-regen -- test -w /m), before);
+  assert.ok(
+    chmod < before.search(/^sudo -n -u lockfile-regen -- test -w (\S+\/)?runner-temp$/m),
+    before,
+  );
   for (const target of [
     "runner-temp",
     "bin",
@@ -2097,6 +2100,8 @@ test("the lockfile-regen pass runs the regen as a user it creates and checks, an
     "regen-root/toolchain",
     "regen-root/work",
     "regen-root",
+    "/usr/bin",
+    "/bin",
     "/",
   ]) {
     assert.ok(
@@ -2205,6 +2210,37 @@ test("the lockfile-regen pass runs the regen as a user it creates and checks, an
     pathWritable.stdout,
     /^::error::lockfile-regen can write \/\S+\/gh-repo-config-test-[^/\s]+\/bin; skipping the lockfile-regen pass\.$/m,
   );
+
+  // Before the write check, group and other write come off each directory
+  // on PATH the user can write, with everything under it, and off each
+  // directory above one that it can write, and not off one it cannot.
+  // The fake prints each chmod, and each write check of runner-temp, which
+  // comes first in the write check.
+  const pathTreeWritable = runRegen(
+    'echo "regen ran"\nexit 3\n',
+    fakeRegenSudo.replace(
+      'case " $* " in\n',
+      'case " $* " in\n' +
+        '  *" chmod "*"go-w "*) echo "sudo $*"; exit 0 ;;\n' +
+        '  *" test -w runner-temp ") echo "sudo $*"; exit 1 ;;\n' +
+        '  *" test -w /"*"/gh-repo-config-test-"*) exit 0 ;;\n',
+    ),
+  );
+  assert.equal(pathTreeWritable.status, 0, pathTreeWritable.stdout + pathTreeWritable.stderr);
+  assert.equal(regenRan(pathTreeWritable.stdout), 0, pathTreeWritable.stdout);
+  const pathChmod = /^sudo -n chmod -R go-w -- (?:\/opt )?toolcache (\S+)$/m.exec(
+    pathTreeWritable.stdout,
+  );
+  assert.ok(pathChmod, pathTreeWritable.stdout);
+  assert.match(pathChmod[1], /^\/\S+\/gh-repo-config-test-[^/\s]+\/bin$/);
+  const aboveChmod = /^sudo -n chmod go-w -- (\S+)$/m.exec(pathTreeWritable.stdout);
+  assert.ok(aboveChmod, pathTreeWritable.stdout);
+  assert.equal(aboveChmod[1], pathChmod[1].replace(/\/bin$/, ""));
+  assert.ok(
+    aboveChmod.index <
+      pathTreeWritable.stdout.indexOf("sudo -n -u lockfile-regen -- test -w runner-temp"),
+    pathTreeWritable.stdout,
+  );
   const sudoAllowed = runRegen(
     'echo "regen ran"\nexit 3\n',
     fakeRegenSudo.replace('case " $* " in\n', 'case " $* " in\n  *" sudo -n true ") exit 0 ;;\n'),
@@ -2260,8 +2296,8 @@ test("the lockfile-regen pass runs the regen as a user it creates and checks, an
 });
 
 // Creates a user, copies node, npm and pnpm into a directory it makes under
-// /, and removes group and other write from /opt and the tool cache, on the
-// machine it runs on, so it runs only where CI sets
+// /, and removes group and other write from /opt, the tool cache and the
+// directories on PATH the user can write, on the machine it runs on, so it runs only where CI sets
 // LOCKFILE_REGEN_LIVE, on a hosted runner with Node and pnpm set up in the
 // tool cache as the rebase job sets them up.
 test(
