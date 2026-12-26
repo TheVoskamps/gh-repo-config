@@ -48,12 +48,12 @@ switch (command) {
   case "sweep":
     try {
       const report = await runSweepFromEnv();
-      // `awaitingChecks` is one bucket of every PR the merge pass left
-      // open, and a held one waits for a person rather than for a check
-      // (issue #92) — so the summary counts the two apart instead of
-      // calling them all "awaiting checks".
-      // A dry run counts the PRs the real run would open among them, and the
-      // ones it cannot tell the merge of apart from both.
+      // `awaitingChecks` holds every PR the merge pass settled as staying
+      // open. A held one waits for a person rather than for a check, so the
+      // summary counts the two apart instead of calling them all "awaiting
+      // checks". A dry run counts the PRs the real run would open and leave
+      // open among them. The PRs it cannot tell the merge of are in
+      // `mergeUnknown` instead, and are counted apart from both.
       const opensMerged = report.wouldOpen.filter((a) => a.outcome === "merged");
       const opensLeft = report.wouldOpen.filter((a) => a.outcome !== "merged");
       const left = [...report.awaitingChecks, ...opensLeft];
