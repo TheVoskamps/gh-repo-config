@@ -1021,8 +1021,7 @@ test("`Set up pnpm` installs the pnpm toolchain-versions.sh reports for a root w
 test("the install gate installs each pnpm manifest with the pnpm its nearest packageManager pins, installing that pnpm with npm where it differs or none can be run", () => {
   // A fake pnpm that logs each call with its version and fails every call,
   // as a missing pnpm would, when FAKE_PNPM_VERSION is empty, and a fake
-  // npm whose `pack pnpm@<version> --pack-destination <dir>` writes
-  // <dir>/pnpm-<version>.tgz holding `fake pnpm <version> tarball`, and
+  // npm whose `pack pnpm@<version>` writes ./pnpm-<version>.tgz holding `fake pnpm <version> tarball`, and
   // whose `install --global --prefix <dir> <spec>`, for `pnpm@<version>`
   // or `./pnpm-<version>.tgz`, writes a pnpm into <dir>/bin that runs the
   // fake as <version>; both fail when FAKE_NPM_INSTALL_FAILS is set.
@@ -1036,7 +1035,7 @@ test("the install gate installs each pnpm manifest with the pnpm its nearest pac
     'echo "$PWD npm $*" >> "$FAKE_CALL_LOG"\n' +
     '[ -z "${FAKE_NPM_INSTALL_FAILS:-}" ] || exit 1\n' +
     'if [ "$1" = pack ]; then\n' +
-    '  printf "fake pnpm %s tarball" "${2#pnpm@}" > "$4/pnpm-${2#pnpm@}.tgz"\n' +
+    '  printf "fake pnpm %s tarball" "${2#pnpm@}" > "pnpm-${2#pnpm@}.tgz"\n' +
     "  exit 0\n" +
     "fi\n" +
     'version="${5#pnpm@}"; version="${version#./pnpm-}"; version="${version%.tgz}"\n' +
@@ -1113,7 +1112,7 @@ test("the install gate installs each pnpm manifest with the pnpm its nearest pac
   const tarballSha512 = createHash("sha512").update("fake pnpm 9.15.0 tarball").digest("hex");
   const hashed = gatePnpm(nested(`pnpm@9.15.0+sha512.${tarballSha512}`));
   assert.equal(hashed.status, 0, hashed.stdout);
-  assert.match(hashed.calls, /^\/ npm pack pnpm@9\.15\.0 --pack-destination \S+$/m);
+  assert.match(hashed.calls, /^\S+\/pack\.[^/\s]+ npm pack pnpm@9\.15\.0$/m);
   assert.match(
     hashed.calls,
     /^\S+ npm install --global --prefix \S+ \.\/pnpm-9\.15\.0\.tgz --ignore-scripts$/m,
@@ -1237,7 +1236,7 @@ test("the install gate installs each pnpm manifest with the pnpm its nearest pac
   // tarball is installed, never `pnpm@<version>` from the registry.
   const rootHashed = gatePnpm(passedOver, { rootPnpm: "9.15.0", rootSha512: tarballSha512 });
   assert.equal(rootHashed.status, 0, rootHashed.stdout);
-  assert.match(rootHashed.calls, /^\/ npm pack pnpm@9\.15\.0 --pack-destination \S+$/m);
+  assert.match(rootHashed.calls, /^\S+\/pack\.[^/\s]+ npm pack pnpm@9\.15\.0$/m);
   assert.doesNotMatch(rootHashed.calls, / pnpm@9\.15\.0 --ignore-scripts$/m);
   assert.match(rootHashed.calls, ranPinned);
 
@@ -1558,14 +1557,17 @@ test("the lockfile-regen pass authenticates against CodeArtifact and starts the 
   assert.equal((rebase.match(/\bbash\b[^\n]*REGEN/g) ?? []).length, 1);
 });
 
-// A `sudo` for running the regen step: it creates the regen user and
-// denies it cron and at, and finds that the user can write nothing it
-// checks and cannot run sudo.
+// A `sudo` for running the regen step: it creates the regen user, denies
+// it cron and at, and removes group and other write from the toolchain
+// trees, finds that the user can write nothing it checks and cannot run
+// sudo, and counts no process of the user's left.
 const fakeRegenSudo =
   "#!/bin/bash\n" +
   'case " $* " in\n' +
   '  *" useradd "*) exit 0 ;;\n' +
   '  *" tee "*) cat > /dev/null; exit 0 ;;\n' +
+  '  *" chmod -R go-w "*) exit 0 ;;\n' +
+  '  *" pgrep -c "*) echo 0; exit 1 ;;\n' +
   "esac\n" +
   "exit 1\n";
 
@@ -1939,14 +1941,20 @@ test("the lockfile-regen pass runs the regen as a user it creates and checks, an
     : 'mapfile() { local name="$2" line; eval "$name=()"; while IFS= read -r line; do eval "$name+=(\\"\\$line\\")"; done; }\n';
   // Runs the regen step over two gate-red PRs with `regen` as the regen
   // script and a fake `sudo` that logs each call to ./sudo.log and answers
-  // as `sudo` says; git calls are logged to stdout.
+  // as `sudo` says; git calls are logged to stdout, and once the step
+  // ends, whether the checkout's .git is still there.
   const runRegen = (regen, sudo) =>
     runStep(
-      mapfileShim + stepScript(rebase, "Regenerate desynced lockfiles on gate-red PRs"),
+      "( " +
+        mapfileShim +
+        stepScript(rebase, "Regenerate desynced lockfiles on gate-red PRs") +
+        '\n)\nrc=$?\nif [ -e .git ]; then echo "checkout .git: present"; else echo "checkout .git: gone"; fi\nexit "$rc"\n',
       {
         "runner-temp/auto-rebase-lockfile-regen.sh": regen,
         "runner-temp/toolchain-versions.sh": "",
         "runner-temp/install-dasel.sh": "",
+        ".git/config": "[core]\n",
+        "toolcache/node/x": "",
       },
       {
         setup: (dir) => {
@@ -1974,6 +1982,7 @@ test("the lockfile-regen pass runs the regen as a user it creates and checks, an
           TOOLCHAIN: "runner-temp/toolchain-versions.sh",
           DASEL_INSTALLER: "runner-temp/install-dasel.sh",
           RUNNER_TEMP: "runner-temp",
+          RUNNER_TOOL_CACHE: "toolcache",
         },
       },
     );
@@ -1994,6 +2003,11 @@ test("the lockfile-regen pass runs the regen as a user it creates and checks, an
     /^sudo -n useradd --system --user-group --no-create-home --home-dir \/nonexistent --shell \/usr\/sbin\/nologin lockfile-regen$/m,
   );
   assert.match(before, /^sudo -n tee -a \/etc\/cron\.deny \/etc\/at\.deny$/m);
+  // Group and other write come off /opt, where the machine has one, and
+  // the tool cache before the first write check.
+  const chmod = before.search(/^sudo -n chmod -R go-w -- (\/opt )?toolcache$/m);
+  assert.notEqual(chmod, -1, before);
+  assert.ok(chmod < before.search(/^sudo -n -u lockfile-regen -- test -w /m), before);
   for (const target of ["runner-temp", "bin", ".git/hooks", ".git/config", "/"]) {
     assert.ok(
       before.split("\n").some((line) => {
@@ -2005,6 +2019,19 @@ test("the lockfile-regen pass runs the regen as a user it creates and checks, an
   }
   assert.match(before, /^sudo -n -u lockfile-regen -- sudo -n true$/m);
   assert.doesNotMatch(contained.stdout, /::error::/);
+  assert.match(contained.stdout, /^checkout \.git: present$/m);
+
+  // A tool-cache tree whose write cannot be removed skips the pass.
+  const chmodFails = runRegen(
+    'echo "regen ran"\nexit 3\n',
+    fakeRegenSudo.replace('  *" chmod -R go-w "*) exit 0 ;;\n', ""),
+  );
+  assert.equal(chmodFails.status, 0, chmodFails.stdout + chmodFails.stderr);
+  assert.equal(regenRan(chmodFails.stdout), 0, chmodFails.stdout);
+  assert.match(
+    chmodFails.stdout,
+    /^::error::Could not remove group and other write from (\/opt )?toolcache; skipping the lockfile-regen pass\.$/m,
+  );
 
   // A user that can write a directory on PATH, or run sudo, skips the
   // pass before any PR's regen, naming why.
@@ -2029,17 +2056,136 @@ test("the lockfile-regen pass runs the regen as a user it creates and checks, an
     /^::error::lockfile-regen can run sudo; skipping the lockfile-regen pass\.$/m,
   );
 
-  // A regen that could not be contained fails the step at once: no git
-  // command runs after it, and the second PR's regen never runs.
+  // A regen that could not be contained fails the step at once: the
+  // checkout's .git is deleted, no git command runs after it, and the
+  // second PR's regen never runs.
+  const uncontainedMessage =
+    /^::error::PR #1: the regen could not be contained \(the output above says why\); deleting the checkout's \.git, running no further git command and failing the job\.$/m;
   const uncontained = runRegen('echo "regen ran"\nexit 4\n', fakeRegenSudo);
   assert.notEqual(uncontained.status, 0, uncontained.stdout + uncontained.stderr);
   assert.equal(regenRan(uncontained.stdout), 1, uncontained.stdout);
-  assert.match(
-    uncontained.stdout,
-    /^::error::PR #1: the lockfile-regen script could not contain the regen \(its output above says why\); running no further git command and failing the job\.$/m,
-  );
+  assert.match(uncontained.stdout, uncontainedMessage);
   assert.doesNotMatch(uncontained.stdout.slice(uncontained.stdout.indexOf("regen ran")), /^git /m);
+  assert.match(uncontained.stdout, /^checkout \.git: gone$/m);
+
+  // Whatever the regen's exit, a signal's included, the step itself kills
+  // the user's processes before its next git command, and fails as for
+  // exit 4 where one is still counted, or none can be counted.
+  for (const [name, pgrep] of [
+    ["survivor", '  *" pgrep -c "*) echo 1; exit 0 ;;\n'],
+    ["failed count", '  *" pgrep -c "*) exit 1 ;;\n'],
+  ]) {
+    const killed = runRegen(
+      'echo "regen ran"\nkill -s KILL $$\n',
+      fakeRegenSudo.replace('  *" pgrep -c "*) echo 0; exit 1 ;;\n', pgrep),
+    );
+    assert.notEqual(killed.status, 0, `${name}\n${killed.stdout}${killed.stderr}`);
+    assert.equal(regenRan(killed.stdout), 1, killed.stdout);
+    assert.match(
+      killed.stdout,
+      /^::error::PR #1: a process lockfile-regen owns may still be running after the regen\.$/m,
+    );
+    assert.match(killed.stdout, uncontainedMessage);
+    const after = killed.stdout.slice(killed.stdout.indexOf("regen ran"));
+    assert.doesNotMatch(after, /^git /m, name);
+    assert.match(killed.stdout, /^checkout \.git: gone$/m);
+  }
+  const killedContained = runRegen('echo "regen ran"\nkill -s KILL $$\n', fakeRegenSudo);
+  assert.equal(killedContained.status, 0, killedContained.stdout + killedContained.stderr);
+  assert.equal(regenRan(killedContained.stdout), 2, killedContained.stdout);
+  assert.match(
+    killedContained.stdout,
+    /: the lockfile-regen script failed with exit 137; leaving for a human$/m,
+  );
 });
+
+// Creates a user, and removes group and other write from /opt and the tool
+// cache, on the machine it runs on, so it runs only where CI sets
+// LOCKFILE_REGEN_LIVE, on a hosted runner with Node and pnpm set up in the
+// tool cache as the rebase job sets them up.
+test(
+  "the lockfile-regen pass is not skipped on a hosted runner",
+  { skip: process.env.LOCKFILE_REGEN_LIVE !== "1" && "LOCKFILE_REGEN_LIVE is not 1" },
+  () => {
+    const files = buildDesiredFiles(CTX);
+    const rebase = files.find((f) => f.path === ".github/workflows/auto-rebase-prs.yml").content;
+    const graphql = JSON.stringify({
+      data: {
+        repository: {
+          pullRequests: {
+            nodes: [
+              {
+                number: 1,
+                isDraft: false,
+                headRefName: "head-1",
+                headRepositoryOwner: { login: "owner" },
+                labels: { nodes: [] },
+                commits: {
+                  nodes: [
+                    {
+                      commit: {
+                        statusCheckRollup: {
+                          contexts: {
+                            nodes: [
+                              {
+                                __typename: "CheckRun",
+                                name: "check",
+                                conclusion: "FAILURE",
+                                checkSuite: { workflowRun: { workflow: { name: "gate" } } },
+                              },
+                            ],
+                          },
+                        },
+                      },
+                    },
+                  ],
+                },
+              },
+            ],
+          },
+        },
+      },
+    });
+    try {
+      const run = runStep(
+        stepScript(rebase, "Regenerate desynced lockfiles on gate-red PRs"),
+        {
+          "runner-temp/auto-rebase-lockfile-regen.sh": 'echo "regen ran"\nexit 3\n',
+          "runner-temp/toolchain-versions.sh": "",
+          "runner-temp/install-dasel.sh": "",
+        },
+        {
+          setup: (dir) => {
+            const bin = join(dir, "bin");
+            mkdirSync(bin);
+            writeFileSync(join(bin, "gh"), `#!/bin/bash\nprintf '%s\\n' '${graphql}'\n`, {
+              mode: 0o755,
+            });
+            writeFileSync(join(bin, "git"), '#!/bin/bash\necho "git $*"\n', { mode: 0o755 });
+          },
+          env: {
+            PATH: `bin:${process.env.PATH}`,
+            GH_TOKEN: "token",
+            REPO: "owner/name",
+            EVENT_NAME: "schedule",
+            BASE_BRANCH: "main",
+            INSTALL_GATE_WORKFLOW: "gate",
+            INSTALL_GATE_CHECK: "check",
+            REGEN: "runner-temp/auto-rebase-lockfile-regen.sh",
+            TOOLCHAIN: "runner-temp/toolchain-versions.sh",
+            DASEL_INSTALLER: "runner-temp/install-dasel.sh",
+          },
+        },
+      );
+      assert.equal(run.status, 0, run.stdout + run.stderr);
+      assert.doesNotMatch(run.stdout, /skipping the lockfile-regen pass/, run.stdout);
+      assert.doesNotMatch(run.stdout, /::error::/, run.stdout);
+      assert.match(run.stdout, /^regen ran$/m, run.stdout);
+    } finally {
+      spawnSync("sudo", ["-n", "userdel", "lockfile-regen"]);
+    }
+  },
+);
 
 test("the install gate starts its script without the AWS session or the OIDC request variables", () => {
   const files = buildDesiredFiles(CTX);

@@ -313,17 +313,21 @@ on:
 #     and the regen script runs every npm and pnpm command as that user,
 #     in a copy of the tree with no .git that the user owns, and copies
 #     only the regenerated lockfiles back into the checkout. Before any
-#     PR's regen, the step checks as that user that it cannot run sudo
-#     and cannot write RUNNER_TEMP, the runner's file-command files, the
-#     checkout's .git, a directory on PATH or the Node and pnpm
+#     PR's regen, the step removes group and other write from /opt and
+#     the runner's tool cache, then checks as that user that it cannot run
+#     sudo and cannot write RUNNER_TEMP, the runner's file-command files,
+#     the checkout's .git, a directory on PATH or the Node and pnpm
 #     toolchain, and skips the pass where it can. After each PR's regen,
-#     the script kills every process that user owns before the next git
-#     command runs, and where one survives the step fails. Behind that,
-#     every git command in the regen step and the steps after it passes
-#     `-c core.hooksPath=/dev/null` and runs with
+#     the script, and then the step whatever the script's exit, kill every
+#     process that user owns before the next git command runs, and where
+#     one may survive the step deletes the checkout's .git and fails, so
+#     not even actions/checkout's post-job cleanup runs git in it. Behind
+#     that, every git command in the regen step and the steps after it
+#     passes `-c core.hooksPath=/dev/null` and runs with
 #     GIT_CONFIG_GLOBAL=/dev/null and GIT_CONFIG_NOSYSTEM=1, the regen
 #     script writes the checkout's .git/config back byte for byte after
-#     each PR's regen, failing the step where it cannot, and the regen
+#     each PR's regen, the step deleting .git and failing where it cannot,
+#     and the regen
 #     process runs with GITHUB_ENV, GITHUB_PATH and GITHUB_OUTPUT pointed
 #     at /dev/null. `Set up pnpm` installs pnpm under the runner's tool
 #     cache, beside the Node `Set up Node` installs, rather than in the
@@ -1027,6 +1031,8 @@ jobs:
           # directory on PATH, the directory holding node, npm or pnpm, or
           # any directory above one of them. Where it can, or the user
           # cannot be created, the pass is skipped before any PR's regen.
+          # After each PR's regen, the step kills every process the user
+          # owns before its next git command.
           REGEN_USER=lockfile-regen
           if id -u "$REGEN_USER" >/dev/null 2>&1; then
             echo "::error::A user named $REGEN_USER already exists, so the regen cannot run as a user this step created; skipping the lockfile-regen pass."
@@ -1041,6 +1047,24 @@ jobs:
           # the regen's processes are killed.
           if ! printf '%s\n' "$REGEN_USER" | sudo -n tee -a /etc/cron.deny /etc/at.deny >/dev/null; then
             echo "::error::Could not deny $REGEN_USER cron and at; skipping the lockfile-regen pass."
+            exit 0
+          fi
+          # A hosted runner image leaves /opt and the tool cache under it,
+          # where `Set up Node` and `Set up pnpm` install node, npm and
+          # pnpm, writable by every user, so the check below would skip the
+          # pass on every hosted run. Group and other write are removed from
+          # both trees first; a tool cache under /opt is covered by /opt's.
+          toolchain_trees=()
+          for tree in /opt "${RUNNER_TOOL_CACHE:-}"; do
+            case "$tree" in
+              "" | /opt/*) continue ;;
+            esac
+            if [ -d "$tree" ]; then
+              toolchain_trees+=("$tree")
+            fi
+          done
+          if [ "${#toolchain_trees[@]}" -gt 0 ] && ! sudo -n chmod -R go-w -- "${toolchain_trees[@]}"; then
+            echo "::error::Could not remove group and other write from ${toolchain_trees[*]}; skipping the lockfile-regen pass."
             exit 0
           fi
           guarded=("${RUNNER_TEMP:-}" "${GITHUB_ENV:-}" "${GITHUB_PATH:-}" "${GITHUB_OUTPUT:-}" \
@@ -1074,6 +1098,24 @@ jobs:
             exit 0
           fi
           export REGEN_USER
+
+          # Kills every process REGEN_USER owns, in up to ten rounds, and
+          # succeeds once `pgrep -c` counts none. It runs after every
+          # regen, whatever its exit, since a regen script killed by a
+          # signal never runs its own kill. A failed sudo or pgrep prints no
+          # count, so it fails rather than reads as none left.
+          contain_regen_user() {
+            local count
+            for _ in 1 2 3 4 5 6 7 8 9 10; do
+              sudo -n -u "$REGEN_USER" -- kill -s KILL -- -1 >/dev/null 2>&1 || true
+              count="$(sudo -n -- pgrep -c -u "$REGEN_USER" 2>/dev/null)" || true
+              if [ "$count" = 0 ]; then
+                return 0
+              fi
+              sleep 0.5
+            done
+            return 1
+          }
 
           # Removes the current PR's toolchain-versions.sh and
           # install-dasel.sh copies, whichever exist. Each iteration that
@@ -1155,9 +1197,11 @@ jobs:
             #        tree could not be copied; leave for a human.
             #   3 -- nothing to do (no desync); leave alone.
             #   4 -- a process REGEN_USER owns survived, or the checkout's
-            #        git config could not be written back; the step runs
-            #        no further git command and fails, which skips the
-            #        REST-merge pass.
+            #        git config could not be written back; the step deletes
+            #        the checkout's .git, runs no further git command and
+            #        fails, which skips the REST-merge pass. So does any
+            #        exit after which the step's own kill leaves a process
+            #        REGEN_USER owns, or cannot count them.
             #
             # The script takes the PR's root pnpm from TOOLCHAIN_VERSIONS,
             # run against the PR head checkout, first running INSTALL_DASEL
@@ -1184,6 +1228,11 @@ jobs:
               bash <(printf '%s\n' "$REGEN_SCRIPT")
             REGEN_RC=$?
             set -e
+
+            if ! contain_regen_user; then
+              echo "::error::PR #$PR_NUMBER: a process $REGEN_USER owns may still be running after the regen."
+              REGEN_RC=4
+            fi
 
             if [ "$REGEN_RC" -eq 0 ]; then
               # The regen only rewrites tracked lockfiles, but stage any
@@ -1240,7 +1289,13 @@ jobs:
             elif [ "$REGEN_RC" -eq 1 ]; then
               echo "PR #$PR_NUMBER: a lockfile is unfixable by regeneration (the regen output above names each one and why); leaving for a human"
             elif [ "$REGEN_RC" -eq 4 ]; then
-              echo "::error::PR #$PR_NUMBER: the lockfile-regen script could not contain the regen (its output above says why); running no further git command and failing the job."
+              # actions/checkout's post-job cleanup runs git only where the
+              # checkout's .git/config exists, so with .git deleted no git
+              # command runs in the checkout for the rest of the job.
+              echo "::error::PR #$PR_NUMBER: the regen could not be contained (the output above says why); deleting the checkout's .git, running no further git command and failing the job."
+              if ! rm -rf -- "$PWD/.git"; then
+                echo "::error::Could not delete $PWD/.git."
+              fi
               exit 1
             else
               echo "PR #$PR_NUMBER: the lockfile-regen script failed with exit $REGEN_RC; leaving for a human"

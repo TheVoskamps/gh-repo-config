@@ -255,9 +255,13 @@ SAVED_GIT_CONFIG=""
 # as_regen_user <command…>: run <command> as REGEN_USER, in the current
 # directory, with this script's environment but for PATH, which sudo would
 # otherwise reset, the XDG base directories, which name this user's, and
-# HOME, TMPDIR and NPM_CONFIG_USERCONFIG, which name WORK's.
+# HOME, TMPDIR and NPM_CONFIG_USERCONFIG, which name WORK's. sudo keeps
+# the environment through `--preserve-env=<names>`, naming every exported
+# variable, since sudo-rs, the sudo of newer Ubuntu images, ignores `-E`.
 as_regen_user() {
-  sudo -n -E -u "$REGEN_USER" -- env \
+  local names
+  names="$(compgen -e)"
+  sudo -n --preserve-env="${names//$'\n'/,}" -u "$REGEN_USER" -- env \
     -u XDG_CONFIG_HOME -u XDG_CACHE_HOME -u XDG_DATA_HOME -u XDG_STATE_HOME \
     "PATH=$PATH" "HOME=$WORK/home" "TMPDIR=$WORK/tmp" \
     ${REGEN_NPMRC:+"NPM_CONFIG_USERCONFIG=$REGEN_NPMRC"} \
@@ -271,7 +275,9 @@ UNCONTAINED=false
 
 # On exit, once npm or pnpm may have run as REGEN_USER, first kill every
 # process it owns, in up to ten rounds, so one forking as fast as it is
-# killed still counts as left; then remove WORK and PINNED_PNPM_ROOT, and
+# killed still counts as left, and none counts as left only once
+# `pgrep -c` prints 0, so a failed sudo or pgrep, which prints no count,
+# does not; then remove WORK and PINNED_PNPM_ROOT, and
 # write the git config back. The config file is removed first, so a
 # symlink planted in its place is replaced, not written through. A process
 # left, or a config not written back, exits 4, once every other step has
@@ -280,7 +286,7 @@ trap '
   if [ -n "$WORK" ]; then
     for _ in 1 2 3 4 5 6 7 8 9 10; do
       sudo -n -u "$REGEN_USER" -- kill -s KILL -- -1 >/dev/null 2>&1
-      if ! sudo -n -- pgrep -u "$REGEN_USER" >/dev/null 2>&1; then
+      if [ "$(sudo -n -- pgrep -c -u "$REGEN_USER" 2>/dev/null)" = 0 ]; then
         KILLED=true
         break
       fi
@@ -471,15 +477,16 @@ sha512_hex() {
 # install_pinned_pnpm <lockfile> <version> <source> <sha512>: set PNPM_CMD
 # to a pnpm at <version>, which <source> pins, installed with npm under
 # PINNED_PNPM_ROOT, by this script's own user, so REGEN_USER can run it
-# but not write it. npm runs from /, so no project's .npmrc chooses the
-# registry, and only a release version (MAJOR.MINOR.PATCH, no component
+# but not write it. npm runs from / or from a fresh directory mktemp
+# made, so no project's .npmrc chooses the registry, and only a release
+# version (MAJOR.MINOR.PATCH, no component
 # with a leading zero, with an optional prerelease) is installed, so a pin
 # naming a URL, a path or a dist-tag never fetches anything but a pnpm
 # release, and the tarball `npm pack` writes is named by <version> as
 # given. With no <sha512>,
 # `pnpm@<version>` is installed the first time a lockfile pins it. With
-# one, `npm pack` fetches the tarball into a fresh directory, which runs
-# nothing, and that tarball is installed only when its SHA-512 is
+# one, `npm pack`, run in a fresh directory, fetches the tarball into that
+# directory on every npm version and runs nothing, and that tarball is installed only when its SHA-512 is
 # <sha512>; on a mismatch, print an error naming <lockfile>, <version>
 # and the mismatch, install nothing and fail. On any other failure, or
 # when the installed pnpm reports another version, print an error naming
@@ -501,7 +508,7 @@ install_pinned_pnpm() {
   if [ -n "$sha512" ]; then
     echo "Fetching pnpm $version, which $source pins for $lockfile, to check it against its sha512 hash."
     if ! pack="$(mktemp -d "$PINNED_PNPM_ROOT/pack.XXXXXX")" || ! chmod 755 "$pack" ||
-      ! ( cd / && npm pack "pnpm@$version" --pack-destination "$pack" ) ||
+      ! ( cd "$pack" && npm pack "pnpm@$version" ) ||
       ! actual="$(sha512_hex "$pack/pnpm-$version.tgz")"; then
       echo "$failed"
       return 1

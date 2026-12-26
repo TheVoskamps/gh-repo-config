@@ -35,14 +35,30 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
 
-      # Installs the pnpm version `package.json`'s `packageManager` pins.
+      # Installs the pnpm version `package.json`'s `packageManager` pins,
+      # under the tool cache, as the rendered rebase job's `Set up pnpm`
+      # does, so the lockfile-regen check below sees the toolchain layout
+      # that job runs with.
       - name: Set up pnpm
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          dest: ${{ runner.tool_cache }}/setup-pnpm
 
       - name: Set up Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "22"
+
+      # The unit tests run toolchain-versions.sh, which needs dasel v3 on
+      # PATH; installed as the payload self-tests job installs it.
+      - name: Install dasel
+        env:
+          DASEL_INSTALL_DIR: ${{ runner.temp }}/dasel-bin
+        run: |
+          set -euo pipefail
+          mkdir -p "$DASEL_INSTALL_DIR"
+          bash assets/install-dasel.sh
+          echo "$DASEL_INSTALL_DIR" >> "$GITHUB_PATH"
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
@@ -52,6 +68,15 @@ jobs:
 
       - name: Run unit tests
         run: pnpm test
+
+      # Runs the rendered lockfile-regen step's user creation, toolchain
+      # chmod and write check for real on ubuntu-latest, and fails where
+      # they would skip the lockfile-regen pass.
+      - name: Check the lockfile-regen pass runs on ubuntu-latest
+        env:
+          LOCKFILE_REGEN_LIVE: "1"
+          TMPDIR: ${{ runner.temp }}
+        run: node --test --test-name-pattern="is not skipped on a hosted runner" test/files.test.js
 
   payload-self-tests:
     name: Payload self-tests

@@ -234,8 +234,8 @@ make_manifest() {
 }
 
 # Write a fake `npm` into $1/bin. The fake appends `<cwd> npm <args>` to
-# $FAKE_CALL_LOG. Its `pack pnpm@<version> --pack-destination <dir>`
-# writes <dir>/pnpm-<version>.tgz holding `fake pnpm <version> tarball`,
+# $FAKE_CALL_LOG. Its `pack pnpm@<version>` writes
+# ./pnpm-<version>.tgz holding `fake pnpm <version> tarball`,
 # with no newline. Its `install --global --prefix <dir> <spec>`, where <spec>
 # is `pnpm@<version>` or `./pnpm-<version>.tgz`, writes into <dir>/bin a
 # pnpm that runs the fake pnpm as <version>. Both fail when
@@ -261,14 +261,14 @@ make_fake_npm() {
 set -u
 echo "$PWD npm $*" >> "$FAKE_CALL_LOG"
 
-# `npm pack pnpm@<version> --pack-destination <dir>`
+# `npm pack pnpm@<version>`
 if [ "${1:-}" = "pack" ]; then
   if [ -n "${FAKE_NPM_INSTALL_FAILS:-}" ]; then
     echo "npm error code E404" >&2
     exit 1
   fi
   version="${2#pnpm@}"
-  printf 'fake pnpm %s tarball' "$version" > "$4/pnpm-$version.tgz"
+  printf 'fake pnpm %s tarball' "$version" > "pnpm-$version.tgz"
   exit 0
 fi
 
@@ -441,8 +441,10 @@ FAKE
 # Write a fake `sudo` into $1/bin. The fake appends `sudo <args>` to
 # $FAKE_SUDO_LOG and drops its options up to the first `--`. `chown` then
 # does nothing and succeeds; `kill` does nothing and fails, as a kill of
-# no process does; `pgrep` finds no process, or one when
-# $FAKE_PGREP_FINDS is set. Any other command runs as the current user.
+# no process does; `pgrep -c` counts no process, or one when
+# $FAKE_PGREP_FINDS is set, and fails printing no count, as a failed sudo
+# does, when $FAKE_PGREP_FAILS is set. Any other command runs as the
+# current user.
 make_fake_sudo() {
   local root="$1"
   local bindir="$root/bin"
@@ -457,7 +459,12 @@ shift
 case "${1:-}" in
   chown) exit 0 ;;
   kill) exit 1 ;;
-  pgrep) [ -n "${FAKE_PGREP_FINDS:-}" ] && exit 0; exit 1 ;;
+  pgrep)
+    [ -n "${FAKE_PGREP_FAILS:-}" ] && exit 1
+    [ -n "${FAKE_PGREP_FINDS:-}" ] && { echo 1; exit 0; }
+    echo 0
+    exit 1
+    ;;
 esac
 exec "$@"
 FAKE
@@ -1120,8 +1127,8 @@ REPO_AL="$TMP/case-al"
 git_init_repo "$REPO_AL"
 make_pnpm_manifest "$REPO_AL" "apps/web" "desync" "pnpm@9.15.0+sha512.$TARBALL_SHA512"
 run_case "al: the pinned pnpm's tarball matches its hash" 0 "$REPO_AL"
-check "al: the tarball was packed from /" \
-  grep -qE '^/ npm pack pnpm@9\.15\.0 --pack-destination [^ ]+$' "$FAKE_CALL_LOG"
+check "al: the tarball was packed in a fresh directory" \
+  grep -qE '^[^ ]+/pack\.[^/ ]+ npm pack pnpm@9\.15\.0$' "$FAKE_CALL_LOG"
 check "al: the packed tarball was installed, ignoring scripts" \
   grep -qE '^[^ ]+ npm install --global --prefix [^ ]+ \./pnpm-9\.15\.0\.tgz --ignore-scripts$' "$FAKE_CALL_LOG"
 check_lacks "al: pnpm was not installed from the registry by version" \
@@ -1143,7 +1150,7 @@ git_init_repo "$REPO_AM"
 make_pnpm_manifest "$REPO_AM" "apps/web" "desync" \
   "pnpm@9.15.0+sha512.$(printf '%0128d' 0)"
 run_case "am: the pinned pnpm's tarball does not match its hash" 1 "$REPO_AM"
-check "am: the tarball was packed" grep -qE '^/ npm pack pnpm@9\.15\.0 ' "$FAKE_CALL_LOG"
+check "am: the tarball was packed" grep -qE '^[^ ]+ npm pack pnpm@9\.15\.0$' "$FAKE_CALL_LOG"
 check "am: the error names the lockfile, the version and the mismatch" \
   grep -qF '::error file=apps/web/pnpm-lock.yaml::The pnpm 9.15.0 tarball does not match the sha512 hash packageManager pins for apps/web/pnpm-lock.yaml' \
   <<< "$LAST_OUT"
@@ -1264,8 +1271,8 @@ check "ao: the fsmonitor command runs in a git status configured with it" \
 REPO_AP="$TMP/case-ap"
 make_root_pnpm_repo "$REPO_AP" "pnpm@9.15.0+sha512.$TARBALL_SHA512"
 run_case "ap: the root's pinned pnpm's tarball matches its hash" 0 "$REPO_AP"
-check "ap: the tarball was packed from /" \
-  grep -qE '^/ npm pack pnpm@9\.15\.0 --pack-destination [^ ]+$' "$FAKE_CALL_LOG"
+check "ap: the tarball was packed in a fresh directory" \
+  grep -qE '^[^ ]+/pack\.[^/ ]+ npm pack pnpm@9\.15\.0$' "$FAKE_CALL_LOG"
 check "ap: the packed tarball was installed, ignoring scripts" \
   grep -qE '^[^ ]+ npm install --global --prefix [^ ]+ \./pnpm-9\.15\.0\.tgz --ignore-scripts$' "$FAKE_CALL_LOG"
 check_lacks "ap: pnpm was not installed from the registry by version" \
@@ -1286,7 +1293,7 @@ REPO_AQ="$TMP/case-aq"
 make_root_pnpm_repo "$REPO_AQ" "pnpm@9.15.0+sha512.$(printf '%0128d' 0)"
 make_pnpm_manifest "$REPO_AQ" "apps/web" "desync"
 run_case "aq: the root's pinned pnpm's tarball does not match its hash" 1 "$REPO_AQ"
-check "aq: the tarball was packed" grep -qE '^/ npm pack pnpm@9\.15\.0 ' "$FAKE_CALL_LOG"
+check "aq: the tarball was packed" grep -qE '^[^ ]+ npm pack pnpm@9\.15\.0$' "$FAKE_CALL_LOG"
 check "aq: the error names the root lockfile and the mismatch" \
   grep -qF '::error file=pnpm-lock.yaml::The pnpm 9.15.0 tarball does not match the sha512 hash the root package.json pins for pnpm-lock.yaml' \
   <<< "$LAST_OUT"
@@ -1395,11 +1402,14 @@ git_init_repo "$REPO_AV"
 make_manifest "$REPO_AV" "apps/frontend" "desync"
 make_pnpm_manifest "$REPO_AV" "apps/web" "desync"
 run_case "av: npm and pnpm run as REGEN_USER" 0 "$REPO_AV"
-AS_USER='^sudo -n -E -u fake-regen-user -- env -u XDG_CONFIG_HOME -u XDG_CACHE_HOME -u XDG_DATA_HOME -u XDG_STATE_HOME PATH=.* HOME=[^ ]+/lockfile-regen\.[^/ ]+/home TMPDIR=[^ ]+/lockfile-regen\.[^/ ]+/tmp (NPM_CONFIG_USERCONFIG=[^ ]+/lockfile-regen\.[^/ ]+/npmrc )?'
+AS_USER='^sudo -n --preserve-env=[^ ]+ -u fake-regen-user -- env -u XDG_CONFIG_HOME -u XDG_CACHE_HOME -u XDG_DATA_HOME -u XDG_STATE_HOME PATH=.* HOME=[^ ]+/lockfile-regen\.[^/ ]+/home TMPDIR=[^ ]+/lockfile-regen\.[^/ ]+/tmp (NPM_CONFIG_USERCONFIG=[^ ]+/lockfile-regen\.[^/ ]+/npmrc )?'
 for command in 'npm ci --ignore-scripts' 'npm install --package-lock-only --ignore-scripts' \
   'pnpm install --frozen-lockfile --ignore-scripts' 'pnpm install --lockfile-only --ignore-scripts'; do
   check "av: '$command' ran as REGEN_USER" grep -qE "${AS_USER}${command}$" "$FAKE_SUDO_LOG"
 done
+check "av: sudo keeps the exported variables by name, not by -E" \
+  test -z "$(grep -E '^sudo -n ' "$FAKE_SUDO_LOG" | grep -E -- ' -u fake-regen-user -- env ' \
+    | grep -vE -- '--preserve-env=([^ ]*,)?FAKE_PNPM_VERSION(,[^ ]*)? ')"
 check "av: each lockfile was read back as REGEN_USER" \
   test "$(grep -cE "${AS_USER}cat -- [^ ]+/tree/apps/(frontend/package-lock\.json|web/pnpm-lock\.yaml)$" "$FAKE_SUDO_LOG")" = 2
 check "av: every npm and pnpm call in the tree went through sudo" \
@@ -1411,7 +1421,7 @@ check "av: the tree was handed to REGEN_USER first" \
 check "av: REGEN_USER's processes were killed, then none was found" \
   grep -qE '^sudo -n -u fake-regen-user -- kill -s KILL -- -1$' <(tail -n 3 "$FAKE_SUDO_LOG")
 check "av: no process of REGEN_USER's was left" \
-  grep -qE '^sudo -n -- pgrep -u fake-regen-user$' <(tail -n 2 "$FAKE_SUDO_LOG")
+  grep -qE '^sudo -n -- pgrep -c -u fake-regen-user$' <(tail -n 2 "$FAKE_SUDO_LOG")
 check "av: the work directory was removed" \
   grep -qE '^sudo -n -- rm -rf -- [^ ]+/lockfile-regen\.[^/ ]+$' <(tail -n 1 "$FAKE_SUDO_LOG")
 check "av: npm lockfile regenerated" \
@@ -1428,6 +1438,7 @@ make_pnpm_manifest "$REPO_AW" "apps/web" "desync"
 FAKE_PGREP_FINDS=1 run_case "aw: a process of REGEN_USER's survives" 4 "$REPO_AW"
 check "aw: the error names REGEN_USER" \
   grep -qF '::error::A process fake-regen-user owns is still running after the regen.' <<< "$LAST_OUT"
+FAKE_PGREP_FAILS=1 run_case "aw: a pgrep that counts nothing is no proof none is left" 4 "$REPO_AW"
 
 # ---------------------------------------------------------------
 # Case (ax): the checkout's git config cannot be written back -> exit 4
