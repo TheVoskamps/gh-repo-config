@@ -244,7 +244,7 @@ has no number yet, and is logged as
   changes the same file is itself `merge-unknown`. Only a dry run
   reports it, and it fails nothing.
 
-The sweep converges two rulesets on a repo, and only one of them waits
+Of the rulesets the sweep converges on a repo, only `protect-main` waits
 for the repo's converger PR.
 
 `protect-automerge-branches` does not wait. The real run converges it in

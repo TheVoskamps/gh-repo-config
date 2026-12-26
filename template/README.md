@@ -79,7 +79,7 @@ login.
      tag a version change.
 
    Then replace the placeholders in `gh-repo-config.json`, each value
-   in angle brackets, with the two Apps' slugs: the converger App's
+   in angle brackets, with the Apps' slugs: the converger App's
    under `converger-identity`, and the PR-automation App's under
    `pr-automation-identity`, in `app-name` and in `bot-slug` (see "Org
    config keys" below). Commit and push that change to the default
