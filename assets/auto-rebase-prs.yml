@@ -1133,6 +1133,8 @@ jobs:
             if ! want="$(cd / && "${originals[$i]}" --version 2>/dev/null)" ||
               ! got="$(cd / && sudo -n -u "$REGEN_USER" -- env "PATH=$REGEN_TOOLCHAIN" "${tools[$i]}" --version 2>/dev/null)" ||
               [ "$got" != "$want" ]; then
+              echo "The original ${tools[$i]} printed $want; the copy, run as $REGEN_USER, printed:"
+              (cd / && sudo -n -u "$REGEN_USER" -- env "PATH=$REGEN_TOOLCHAIN" "${tools[$i]}" --version 2>&1) || true
               echo "::error::$REGEN_USER cannot run the copy of ${tools[$i]} in $REGEN_TOOLCHAIN as its original runs; skipping the lockfile-regen pass."
               exit 0
             fi

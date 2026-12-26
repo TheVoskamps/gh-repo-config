@@ -1555,6 +1555,20 @@ else
     FAKE_BIN="$REAL_ROOT/bin" REGEN_USER="$REAL_USER" RUNNER_TEMP="$CONFINE/runner-temp" \
       REGEN_TOOLCHAIN="$REAL_ROOT/bin" REGEN_WORK_DIR="$CONFINE/work" \
       run_case "ay: a pnpmfile run as a real unprivileged user" 0 "$REPO_AY"
+    echo "DIAG ps before"
+    ps -o pid,ppid,uid,ruid,suid,stat,args -u "$REAL_USER" || true
+    echo "DIAG kill -9 -1"
+    sudo -n -u "$REAL_USER" -- kill -9 -1 2>&1 | head -n 3 || true
+    sleep 0.5
+    echo "DIAG ps after kill -9 -1"
+    ps -o pid,ppid,uid,ruid,suid,stat,args -u "$REAL_USER" || true
+    echo "DIAG which kill as user"
+    sudo -n -u "$REAL_USER" -- sh -c 'echo "PATH=$PATH"; command -v kill; ls -la /usr/bin/kill /bin/kill' 2>&1 || true
+    echo "DIAG builtin kill"
+    sudo -n -u "$REAL_USER" -- sh -c 'kill -9 -1; echo "rc=$?"' 2>&1 || true
+    sleep 0.5
+    echo "DIAG ps after builtin"
+    ps -o pid,ppid,uid,ruid,suid,stat,args -u "$REAL_USER" || true
     : > "$CONFINE_DONE"
     check "ay: the pnpmfile ran as the unprivileged user" \
       grep -qxF "pnpmfile user $REAL_USER" "$FAKE_CALL_LOG"
