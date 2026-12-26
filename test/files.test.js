@@ -2227,10 +2227,14 @@ test("the lockfile-regen pass runs the regen as a user it creates and checks, an
   );
   assert.equal(pathWritable.status, 0, pathWritable.stdout + pathWritable.stderr);
   assert.equal(regenRan(pathWritable.stdout), 0, pathWritable.stdout);
-  assert.match(
-    pathWritable.stdout,
-    /^::error::lockfile-regen can write (\/\S+\/gh-repo-config-test-[^/\s]+\/bin ?)+; skipping the lockfile-regen pass\.$/m,
-  );
+  const pathError =
+    /^::error::lockfile-regen can write (.*); skipping the lockfile-regen pass\.$/m.exec(
+      pathWritable.stdout,
+    );
+  assert.ok(pathError, pathWritable.stdout);
+  for (const path of pathError[1].split(" ")) {
+    assert.match(path, /^\/\S+\/gh-repo-config-test-[^/\s]+\/bin$/);
+  }
 
   // Before the write check, group and other write come off the topmost
   // path on PATH the user can write, with everything under it, and off no
