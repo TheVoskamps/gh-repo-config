@@ -286,12 +286,17 @@ sha512_hex() {
 
 # install_pinned_pnpm <manifest> <version> <source> <sha512>: set PNPM_CMD
 # to a pnpm at <version>, which <source> pins, installed with npm under
-# PINNED_PNPM_ROOT. npm runs from / or from a fresh directory mktemp made,
-# so no project's .npmrc chooses the registry, and only a release version
-# (MAJOR.MINOR.PATCH, no component with a leading zero, with an optional
-# prerelease) is installed, so a pin naming a URL, a path or a dist-tag
-# never fetches anything but a pnpm release, and the tarball `npm pack`
-# writes is named by <version> as given. With no <sha512>,
+# PINNED_PNPM_ROOT, which mktemp makes under RUNNER_TEMP, a directory no
+# user but the runner's can write at any level, or under TMPDIR outside a
+# workflow. Every npm call runs from / or from a fresh directory mktemp
+# made under PINNED_PNPM_ROOT, with its config files pinned: the project's
+# to that directory or ignored, the global one to a file that does not
+# exist, and the user one to NPM_CONFIG_USERCONFIG's, or a file that does
+# not exist. So no file another user wrote chooses the registry. Only a
+# release version (MAJOR.MINOR.PATCH, no component with a leading zero,
+# with an optional prerelease) is installed, so a pin naming a URL, a path
+# or a dist-tag never fetches anything but a pnpm release, and the tarball
+# `npm pack` writes is named by <version> as given. With no <sha512>,
 # `pnpm@<version>` is installed the first time a manifest pins it. With
 # one, `npm pack`, run in a fresh directory, fetches the tarball into that
 # directory on every npm version and runs nothing, and that tarball is
@@ -304,19 +309,23 @@ install_pinned_pnpm() {
   local manifest="$1" version="$2" source="$3" sha512="$4" prefix reported pack actual
   local release='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.]+)?$'
   local failed="::error file=$manifest::Could not install pnpm $version, which $source pins for $manifest; running no pnpm install for it."
+  local -a config
   if ! [[ "$version" =~ $release ]]; then
     echo "$failed"
     return 1
   fi
-  if [ -z "$PINNED_PNPM_ROOT" ] && ! PINNED_PNPM_ROOT="$(mktemp -d)"; then
+  if [ -z "$PINNED_PNPM_ROOT" ] &&
+    ! PINNED_PNPM_ROOT="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/pinned-pnpm.XXXXXX")"; then
     PINNED_PNPM_ROOT=""
     echo "$failed"
     return 1
   fi
+  config=(--userconfig "${NPM_CONFIG_USERCONFIG:-$PINNED_PNPM_ROOT/no-user-npmrc}"
+    --globalconfig "$PINNED_PNPM_ROOT/no-global-npmrc")
   if [ -n "$sha512" ]; then
     echo "Fetching pnpm $version, which $source pins for $manifest, to check it against its sha512 hash."
     if ! pack="$(mktemp -d "$PINNED_PNPM_ROOT/pack.XXXXXX")" ||
-      ! ( cd "$pack" && npm pack "pnpm@$version" ) ||
+      ! ( cd "$pack" && npm pack "pnpm@$version" --prefix "$pack" "${config[@]}" ) ||
       ! actual="$(sha512_hex "$pack/pnpm-$version.tgz")"; then
       echo "$failed"
       return 1
@@ -326,7 +335,7 @@ install_pinned_pnpm() {
       return 1
     fi
     prefix="$pack/prefix"
-    if ! ( cd "$pack" && npm install --global --prefix "$prefix" "./pnpm-$version.tgz" --ignore-scripts ); then
+    if ! ( cd "$pack" && npm install --global --prefix "$prefix" "./pnpm-$version.tgz" --ignore-scripts "${config[@]}" ); then
       echo "$failed"
       return 1
     fi
@@ -334,7 +343,7 @@ install_pinned_pnpm() {
     prefix="$PINNED_PNPM_ROOT/$version"
     if [ ! -x "$prefix/bin/pnpm" ]; then
       echo "Installing pnpm $version, which $source pins for $manifest."
-      if ! ( cd / && npm install --global --prefix "$prefix" "pnpm@$version" --ignore-scripts ); then
+      if ! ( cd / && npm install --global --prefix "$prefix" "pnpm@$version" --ignore-scripts "${config[@]}" ); then
         echo "$failed"
         return 1
       fi

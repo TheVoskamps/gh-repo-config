@@ -311,13 +311,15 @@ on:
 #     PATH directory, or a background process. The regen step creates
 #     `lockfile-regen`, an unprivileged system user denied cron and at,
 #     and the regen script runs every npm and pnpm command as that user,
-#     in a copy of the tree with no .git that the user owns, and copies
-#     only the regenerated lockfiles back into the checkout. Before any
-#     PR's regen, the step removes group and other write from /opt and
-#     the runner's tool cache, then checks as that user that it cannot run
-#     sudo and cannot write RUNNER_TEMP, the runner's file-command files,
-#     the checkout's .git, a directory on PATH or the Node and pnpm
-#     toolchain, and skips the pass where it can. After each PR's regen,
+#     with a PATH holding only a directory root owns, which holds root's
+#     copies of the node, npm and pnpm the job set up, in a copy of the
+#     tree with no .git that the user owns, and copies only the
+#     regenerated lockfiles back into the checkout. Before any PR's regen,
+#     the step removes group and other write from /opt and the runner's
+#     tool cache, then checks as that user that it cannot run sudo and
+#     cannot write RUNNER_TEMP, the runner's file-command files, the
+#     checkout's .git, a directory on PATH or the copied toolchain, and
+#     skips the pass where it can. After each PR's regen,
 #     the script, and then the step whatever the script's exit, kill every
 #     process that user owns before the next git command runs, and where
 #     one may survive the step deletes the checkout's .git and fails, so
@@ -330,9 +332,8 @@ on:
 #     and the regen
 #     process runs with GITHUB_ENV, GITHUB_PATH and GITHUB_OUTPUT pointed
 #     at /dev/null. `Set up pnpm` installs pnpm under the runner's tool
-#     cache, beside the Node `Set up Node` installs, rather than in the
-#     runner's home directory, which a runner image can close to other
-#     users, so that user can run the pnpm the job sets up.
+#     cache, at a path the regen step knows, so the step finds the pnpm it
+#     copies for that user.
 #
 # Auth: this workflow MUST run as the GitHub App "__APP_NAME__", not as
 # the default GITHUB_TOKEN. A push made with GITHUB_TOKEN does NOT
@@ -579,11 +580,12 @@ jobs:
 
       # The pnpm on PATH for the lockfile-regen pass, at the version the
       # default branch's root package.json pins; where it pins none, no
-      # pnpm is set up. Its `dest` is under the runner's tool cache, so the
-      # unprivileged user the regen runs pnpm as can reach it (see the
-      # header). The action is given no `version`: it reads the root
-      # package.json's pnpm pin itself, an object `devEngines.packageManager`
-      # first and `packageManager` second, and a `version` input would make
+      # pnpm is set up. Its `dest` is under the runner's tool cache, where
+      # the regen step finds the pnpm it copies for the unprivileged user
+      # the regen runs pnpm as (see the header). The action is given no
+      # `version`: it reads the root package.json's pnpm pin itself, an
+      # object `devEngines.packageManager` first and `packageManager`
+      # second, and a `version` input would make
       # it fail wherever those two fields name different versions. It
       # reads two roots toolchain-versions.sh accepts differently: it skips
       # an array `devEngines.packageManager`, installing the `packageManager`
@@ -1024,15 +1026,17 @@ jobs:
 
           # The regen script runs every npm and pnpm command against a PR
           # head as REGEN_USER, which this step creates: a system user in
-          # no group but its own, with no sudo rights, home or login shell.
-          # Before any PR's regen, the step checks as that user that it
-          # cannot run sudo, and cannot write RUNNER_TEMP, the runner's
-          # file-command files, the checkout's .git/config or .git/hooks, a
-          # directory on PATH, the directory holding node, npm or pnpm, or
-          # any directory above one of them. Where it can, or the user
-          # cannot be created, the pass is skipped before any PR's regen.
-          # After each PR's regen, the step kills every process the user
-          # owns before its next git command.
+          # no group but its own, with no sudo rights, home or login shell,
+          # whose whole PATH is REGEN_TOOLCHAIN, the copies of node, npm and
+          # pnpm this step makes. Before any PR's regen, the step checks as
+          # that user that it cannot run sudo, cannot write REGEN_TOOLCHAIN
+          # or anything in it, and cannot write RUNNER_TEMP, the runner's
+          # file-command files, the checkout's .git/config or .git/hooks,
+          # REGEN_WORK_DIR, a directory on PATH, or any directory above one
+          # of them or REGEN_TOOLCHAIN. Where it can, or the user or the
+          # copies cannot be made, the pass is skipped before any PR's
+          # regen. After each PR's regen, the step kills every process the
+          # user owns before its next git command.
           REGEN_USER=lockfile-regen
           if id -u "$REGEN_USER" >/dev/null 2>&1; then
             echo "::error::A user named $REGEN_USER already exists, so the regen cannot run as a user this step created; skipping the lockfile-regen pass."
@@ -1049,11 +1053,89 @@ jobs:
             echo "::error::Could not deny $REGEN_USER cron and at; skipping the lockfile-regen pass."
             exit 0
           fi
+          # REGEN_ROOT, which root owns and only root can write, holds
+          # REGEN_TOOLCHAIN, root's copies of the node and npm on PATH and of
+          # the pnpm on PATH where `Set up pnpm` installed it, and
+          # REGEN_WORK_DIR, which this step's user owns, where the regen
+          # script makes the tree npm and pnpm run in and installs a pinned
+          # pnpm. npm and pnpm are copied with the package trees they run
+          # from, and the copy is refused where a symlink in it leads out of
+          # REGEN_ROOT or a copy reports another version than its original
+          # does. REGEN_ROOT is removed when the step ends.
+          REGEN_ROOT=""
+          remove_regen_root() {
+            if [ -n "$REGEN_ROOT" ] && ! sudo -n rm -rf -- "$REGEN_ROOT"; then
+              echo "::warning::could not remove $REGEN_ROOT"
+            fi
+          }
+          trap remove_regen_root EXIT
+          if ! regen_root="$(sudo -n mktemp -d /lockfile-regen.XXXXXX)"; then
+            echo "::error::Could not make the directory the regen's toolchain is copied into; skipping the lockfile-regen pass."
+            exit 0
+          fi
+          REGEN_ROOT="$regen_root"
+          REGEN_TOOLCHAIN="$REGEN_ROOT/toolchain"
+          REGEN_WORK_DIR="$REGEN_ROOT/work"
+          if ! node_path="$(command -v node)" || ! node_path="$(readlink -f "$node_path")" ||
+            ! npm_cli="$(command -v npm)" || ! npm_cli="$(readlink -f "$npm_cli")" ||
+            [ "${npm_cli##*/}" != npm-cli.js ] ||
+            ! regen_root_real="$(readlink -f -- "$REGEN_ROOT")"; then
+            echo "::error::Could not find the node and npm on PATH to copy into $REGEN_TOOLCHAIN; skipping the lockfile-regen pass."
+            exit 0
+          fi
+          # Each tool copied, and the original its copy must report the
+          # version of.
+          tools=(node npm)
+          originals=("$node_path" "$npm_cli")
+          pnpm_dest="${RUNNER_TOOL_CACHE:+$RUNNER_TOOL_CACHE/setup-pnpm}"
+          pnpm_path="$(command -v pnpm)" || pnpm_path=""
+          if [ -n "$pnpm_dest" ] && [ -n "$pnpm_path" ]; then
+            case "$pnpm_path" in
+              "$pnpm_dest"/*)
+                tools+=(pnpm)
+                originals+=("$pnpm_path")
+                ;;
+            esac
+          fi
+          if ! sudo -n chmod 755 "$REGEN_ROOT" ||
+            ! sudo -n mkdir -m 755 -- "$REGEN_TOOLCHAIN" "$REGEN_TOOLCHAIN/lib" "$REGEN_WORK_DIR" ||
+            ! sudo -n chown -- "$(id -u):$(id -g)" "$REGEN_WORK_DIR" ||
+            ! sudo -n cp -- "$node_path" "$REGEN_TOOLCHAIN/node" ||
+            ! sudo -n cp -R -- "$(dirname "$(dirname "$npm_cli")")" "$REGEN_TOOLCHAIN/lib/npm" ||
+            ! sudo -n ln -s -- lib/npm/bin/npm-cli.js "$REGEN_TOOLCHAIN/npm" ||
+            { [ "${tools[*]}" = "node npm pnpm" ] &&
+              { ! sudo -n cp -R -- "$pnpm_dest" "$REGEN_TOOLCHAIN/lib/pnpm" ||
+                ! sudo -n ln -s -- "lib/pnpm/${pnpm_path#"$pnpm_dest"/}" "$REGEN_TOOLCHAIN/pnpm"; }; }; then
+            echo "::error::Could not copy node, npm and pnpm into $REGEN_TOOLCHAIN; skipping the lockfile-regen pass."
+            exit 0
+          fi
+          while IFS= read -r -d '' link; do
+            if ! target="$(readlink -f -- "$link")"; then
+              target=""
+            fi
+            case "$target" in
+              "$regen_root_real"/*) ;;
+              *)
+                echo "::error::$link, in the regen's toolchain, leads out of $REGEN_ROOT; skipping the lockfile-regen pass."
+                exit 0
+                ;;
+            esac
+          done < <(find "$REGEN_TOOLCHAIN" -type l -print0)
+          for i in "${!tools[@]}"; do
+            if ! want="$(cd / && "${originals[$i]}" --version 2>/dev/null)" ||
+              ! got="$(cd / && sudo -n -u "$REGEN_USER" -- env "PATH=$REGEN_TOOLCHAIN" "${tools[$i]}" --version 2>/dev/null)" ||
+              [ "$got" != "$want" ]; then
+              echo "::error::$REGEN_USER cannot run the copy of ${tools[$i]} in $REGEN_TOOLCHAIN as its original runs; skipping the lockfile-regen pass."
+              exit 0
+            fi
+          done
+          export REGEN_TOOLCHAIN REGEN_WORK_DIR
           # A hosted runner image leaves /opt and the tool cache under it,
           # where `Set up Node` and `Set up pnpm` install node, npm and
-          # pnpm, writable by every user, so the check below would skip the
-          # pass on every hosted run. Group and other write are removed from
-          # both trees first; a tool cache under /opt is covered by /opt's.
+          # pnpm and put them on PATH, writable by every user, so the check
+          # below would skip the pass on every hosted run. Group and other
+          # write are removed from both trees first; a tool cache under /opt
+          # is covered by /opt's.
           toolchain_trees=()
           for tree in /opt "${RUNNER_TOOL_CACHE:-}"; do
             case "$tree" in
@@ -1068,16 +1150,15 @@ jobs:
             exit 0
           fi
           guarded=("${RUNNER_TEMP:-}" "${GITHUB_ENV:-}" "${GITHUB_PATH:-}" "${GITHUB_OUTPUT:-}" \
-            "${GITHUB_STATE:-}" "${GITHUB_STEP_SUMMARY:-}" "$PWD/.git/config" "$PWD/.git/hooks")
+            "${GITHUB_STATE:-}" "${GITHUB_STEP_SUMMARY:-}" "$PWD/.git/config" "$PWD/.git/hooks" \
+            "$REGEN_TOOLCHAIN" "$REGEN_WORK_DIR")
           IFS=: read -r -a path_dirs <<< "$PATH"
           guarded+=("${path_dirs[@]}")
-          for tool in node npm pnpm; do
-            if tool_path="$(command -v "$tool")"; then
-              resolved="$(readlink -f "$tool_path")" || resolved="$tool_path"
-              guarded+=("$(dirname "$resolved")")
-            fi
-          done
           writable=()
+          if ! found="$(sudo -n -u "$REGEN_USER" -- find "$REGEN_TOOLCHAIN" -writable -print -quit)" ||
+            [ -n "$found" ]; then
+            writable+=("${found:-$REGEN_TOOLCHAIN}")
+          fi
           for target in "${guarded[@]}"; do
             while [ -n "$target" ]; do
               if sudo -n -u "$REGEN_USER" -- test -w "$target"; then
@@ -1134,7 +1215,7 @@ jobs:
           }
           TOOLCHAIN_VERSIONS=""
           INSTALL_DASEL=""
-          trap remove_pr_copies EXIT
+          trap 'remove_pr_copies; remove_regen_root' EXIT
 
           for line in "${CANDIDATES[@]}"; do
             PR_NUMBER=$(echo "$line" | cut -f1)

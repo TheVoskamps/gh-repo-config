@@ -70,8 +70,8 @@ jobs:
         run: pnpm test
 
       # Runs the rendered lockfile-regen step's user creation, toolchain
-      # chmod and write check for real on ubuntu-latest, and fails where
-      # they would skip the lockfile-regen pass.
+      # copy and chmod, and write check for real on ubuntu-latest, and fails
+      # where they would skip the lockfile-regen pass.
       - name: Check the lockfile-regen pass runs on ubuntu-latest
         env:
           LOCKFILE_REGEN_LIVE: "1"

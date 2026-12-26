@@ -46,8 +46,12 @@
 # REGEN_USER set to a user no case creates, but one, which runs only on
 # Linux with `useradd` and passwordless sudo, creates a real unprivileged
 # user and runs the regen as it with the real `sudo`.
-# The fakes reach the regen script by their directory being prepended to
-# PATH; the regen script's `node` is the real one. Its TOOLCHAIN_VERSIONS
+# The fakes reach the regen script by their directory, which also holds a
+# link to the real `node`, being prepended to PATH and being the
+# REGEN_TOOLCHAIN every case but (ay) runs with; REGEN_WORK_DIR is a
+# directory of the test's own. The fake npm and pnpm append the system
+# directories to their PATH, since REGEN_TOOLCHAIN holds no shell tools.
+# Its TOOLCHAIN_VERSIONS
 # is the real toolchain-versions.sh beside this script, unless a case
 # names another, which runs the dasel on PATH. Its INSTALL_DASEL is a fake
 # that logs its call and fails, unless a case names another; the cases
@@ -168,10 +172,11 @@
 #                                              no pnpm install
 #   (at) packageManager pins a version     -> exit 1, nothing fetched or
 #       with a leading zero                    installed, no pnpm install
-#   (au) REGEN_USER is unset               -> exit 2, no npm or pnpm ran
+#   (au) REGEN_USER, REGEN_TOOLCHAIN or    -> exit 2, no npm or pnpm ran
+#       REGEN_WORK_DIR is unset
 #   (av) every npm and pnpm command runs   -> exit 0, the tree is handed
-#       through sudo as REGEN_USER             to REGEN_USER, and its
-#                                              processes are killed
+#       through sudo as REGEN_USER, with       to REGEN_USER, and its
+#       REGEN_TOOLCHAIN as its PATH            processes are killed
 #   (aw) a process REGEN_USER owns         -> exit 4
 #       survives being killed
 #   (ax) the checkout's git config cannot  -> exit 4
@@ -179,11 +184,11 @@
 #   (ay) on Linux with useradd and         -> exit 0, and the pnpmfile's
 #       passwordless sudo, a .pnpmfile.cjs     sudo, its writes to PATH,
 #       run as a real unprivileged user        the checkout, the toolchain,
-#       runs sudo, writes to PATH, the         RUNNER_TEMP and the runner's
+#       runs sudo, writes to its PATH, the     RUNNER_TEMP and the runner's
 #       checkout, the toolchain,               files all fail, and its
 #       RUNNER_TEMP and the runner's files     background process is
-#       by their real path, and starts a       killed before it writes
-#       background process
+#       by their real path, and starts a       killed before the regen
+#       background process                     exits
 #
 # Exit codes:
 #   0 -- all cases pass
@@ -257,8 +262,9 @@ make_fake_npm() {
   local bindir="$root/bin"
   mkdir -p "$bindir"
   cat > "$bindir/npm" <<'FAKE'
-#!/usr/bin/env bash
+#!/bin/bash
 set -u
+PATH="$PATH:/usr/bin:/bin"
 echo "$PWD npm $*" >> "$FAKE_CALL_LOG"
 
 # `npm pack pnpm@<version>`
@@ -286,7 +292,7 @@ if [ "${1:-}" = "install" ] && [ "${2:-}" = "--global" ]; then
       ;;
   esac
   mkdir -p "$4/bin"
-  printf "#!/usr/bin/env bash\nFAKE_PNPM_VERSION='%s' exec '%s' \"\$@\"\n" \
+  printf "#!/bin/bash\nFAKE_PNPM_VERSION='%s' exec '%s' \"\$@\"\n" \
     "$version" "$(dirname "$0")/pnpm" > "$4/bin/pnpm"
   chmod +x "$4/bin/pnpm"
   exit 0
@@ -375,8 +381,9 @@ make_fake_pnpm() {
   local bindir="$root/bin"
   mkdir -p "$bindir"
   cat > "$bindir/pnpm" <<'FAKE'
-#!/usr/bin/env bash
+#!/bin/bash
 set -u
+PATH="$PATH:/usr/bin:/bin"
 echo "$PWD pnpm $* (version $FAKE_PNPM_VERSION)" >> "$FAKE_CALL_LOG"
 if [ -n "${FAKE_PNPM_WARN:-}" ]; then
   echo "(node:1234) ExperimentalWarning: a warning on stderr" >&2
@@ -543,6 +550,10 @@ check_outside() {
 # matching it at the start of a call-log line.
 TREE_ERE='[^ ]*/lockfile-regen\.[^/ ]+/tree'
 
+# The arguments that pin the config files of every npm call the regen
+# script makes as its own user, as an ERE.
+PINNED_CONFIG_ERE='--userconfig [^ ]+ --globalconfig [^ ]+/no-global-npmrc'
+
 FAKE_CALL_LOG="$TMP/fake-calls.log"
 FAKE_SUDO_LOG="$TMP/fake-sudo.log"
 export FAKE_CALL_LOG FAKE_SUDO_LOG
@@ -552,8 +563,13 @@ FAKE_BIN="$TMP/fake/bin"
 make_fake_npm "$TMP/fake"
 make_fake_pnpm "$TMP/fake"
 make_fake_sudo "$TMP/fake"
+REAL_NODE="$(node -p process.execPath)"
+ln -s "$REAL_NODE" "$FAKE_BIN/node"
 REGEN_USER="fake-regen-user"
-export REGEN_USER
+REGEN_TOOLCHAIN="$FAKE_BIN"
+REGEN_WORK_DIR="$TMP/regen-work"
+mkdir "$REGEN_WORK_DIR"
+export REGEN_USER REGEN_TOOLCHAIN REGEN_WORK_DIR
 
 # The dasel installer every case runs under but those naming another: it
 # logs its call and fails, so a case with dasel on PATH shows it never ran.
@@ -699,7 +715,7 @@ git_init_repo "$REPO_M"
 make_pnpm_manifest "$REPO_M" "apps/web" "desync" "pnpm@9.15.0"
 run_case "m: packageManager pins another pnpm" 0 "$REPO_M"
 check "m: the pinned pnpm was installed, ignoring scripts" \
-  grep -qE '^/ npm install --global --prefix [^ ]+/9\.15\.0 pnpm@9\.15\.0 --ignore-scripts$' "$FAKE_CALL_LOG"
+  grep -qE '^/ npm install --global --prefix [^ ]+/9\.15\.0 pnpm@9\.15\.0 --ignore-scripts '"$PINNED_CONFIG_ERE"'$' "$FAKE_CALL_LOG"
 check "m: the replay ran with the pinned pnpm" \
   grep -qF 'pnpm install --frozen-lockfile --ignore-scripts (version 9.15.0)' "$FAKE_CALL_LOG"
 check "m: the regen ran with the pinned pnpm" \
@@ -829,7 +845,7 @@ git_init_repo "$REPO_V"
 make_pnpm_manifest "$REPO_V" "apps/web" "desync" "pnpm@9.15.0"
 FAKE_PNPM_VERSION="" run_case "v: no pnpm can be run, and the lockfile pins one" 0 "$REPO_V"
 check "v: the pinned pnpm was installed, ignoring scripts" \
-  grep -qE '^/ npm install --global --prefix [^ ]+/9\.15\.0 pnpm@9\.15\.0 --ignore-scripts$' "$FAKE_CALL_LOG"
+  grep -qE '^/ npm install --global --prefix [^ ]+/9\.15\.0 pnpm@9\.15\.0 --ignore-scripts '"$PINNED_CONFIG_ERE"'$' "$FAKE_CALL_LOG"
 check "v: the replay ran with the pinned pnpm" \
   grep -qF 'pnpm install --frozen-lockfile --ignore-scripts (version 9.15.0)' "$FAKE_CALL_LOG"
 check "v: the regen ran with the pinned pnpm" \
@@ -936,7 +952,7 @@ REPO_AA="$TMP/case-aa"
 make_root_pnpm_repo "$REPO_AA" "pnpm@9.15.0"
 run_case "aa: the root pins another pnpm" 0 "$REPO_AA"
 check "aa: the pinned pnpm was installed, ignoring scripts" \
-  grep -qE '^/ npm install --global --prefix [^ ]+/9\.15\.0 pnpm@9\.15\.0 --ignore-scripts$' "$FAKE_CALL_LOG"
+  grep -qE '^/ npm install --global --prefix [^ ]+/9\.15\.0 pnpm@9\.15\.0 --ignore-scripts '"$PINNED_CONFIG_ERE"'$' "$FAKE_CALL_LOG"
 check "aa: the replay ran with the root's pin" \
   grep -qE "^${TREE_ERE} pnpm install --frozen-lockfile --ignore-scripts \(version 9\.15\.0\)$" "$FAKE_CALL_LOG"
 check "aa: the regen ran with the root's pin" \
@@ -955,7 +971,7 @@ REPO_AB="$TMP/case-ab"
 make_root_pnpm_repo "$REPO_AB" "pnpm@9.15.0"
 FAKE_PNPM_VERSION="" run_case "ab: no pnpm can be run, and the root pins one" 0 "$REPO_AB"
 check "ab: the pinned pnpm was installed, ignoring scripts" \
-  grep -qE '^/ npm install --global --prefix [^ ]+/9\.15\.0 pnpm@9\.15\.0 --ignore-scripts$' "$FAKE_CALL_LOG"
+  grep -qE '^/ npm install --global --prefix [^ ]+/9\.15\.0 pnpm@9\.15\.0 --ignore-scripts '"$PINNED_CONFIG_ERE"'$' "$FAKE_CALL_LOG"
 check "ab: the regen ran with the root's pin" \
   grep -qE "^${TREE_ERE} pnpm install --lockfile-only --ignore-scripts \(version 9\.15\.0\)$" "$FAKE_CALL_LOG"
 check "ab: pnpm lockfile regenerated" \
@@ -1059,7 +1075,7 @@ PATH="$NO_DASEL_PATH" INSTALL_DASEL="$LINKING_INSTALL_DASEL" \
 check "ag: dasel was installed once" \
   test "$(grep -c '^install-dasel$' "$FAKE_CALL_LOG")" = 1
 check "ag: the pinned pnpm was installed, ignoring scripts" \
-  grep -qE '^/ npm install --global --prefix [^ ]+/9\.15\.0 pnpm@9\.15\.0 --ignore-scripts$' "$FAKE_CALL_LOG"
+  grep -qE '^/ npm install --global --prefix [^ ]+/9\.15\.0 pnpm@9\.15\.0 --ignore-scripts '"$PINNED_CONFIG_ERE"'$' "$FAKE_CALL_LOG"
 check "ag: the regen ran with the root's pin" \
   grep -qE "^${TREE_ERE} pnpm install --lockfile-only --ignore-scripts \(version 9\.15\.0\)$" "$FAKE_CALL_LOG"
 check "ag: pnpm lockfile regenerated" \
@@ -1127,12 +1143,12 @@ REPO_AL="$TMP/case-al"
 git_init_repo "$REPO_AL"
 make_pnpm_manifest "$REPO_AL" "apps/web" "desync" "pnpm@9.15.0+sha512.$TARBALL_SHA512"
 run_case "al: the pinned pnpm's tarball matches its hash" 0 "$REPO_AL"
-check "al: the tarball was packed in a fresh directory" \
-  grep -qE '^[^ ]+/pack\.[^/ ]+ npm pack pnpm@9\.15\.0$' "$FAKE_CALL_LOG"
-check "al: the packed tarball was installed, ignoring scripts" \
-  grep -qE '^[^ ]+ npm install --global --prefix [^ ]+ \./pnpm-9\.15\.0\.tgz --ignore-scripts$' "$FAKE_CALL_LOG"
+check "al: the tarball was packed in a fresh directory under REGEN_WORK_DIR, its config pinned" \
+  grep -qE "^$REGEN_WORK_DIR/pnpm\.[^/ ]+/pack\.[^/ ]+ npm pack pnpm@9\.15\.0 --prefix $REGEN_WORK_DIR/pnpm\.[^/ ]+/pack\.[^/ ]+ $PINNED_CONFIG_ERE$" "$FAKE_CALL_LOG"
+check "al: the packed tarball was installed, ignoring scripts, its config pinned" \
+  grep -qE "^[^ ]+ npm install --global --prefix [^ ]+ \./pnpm-9\.15\.0\.tgz --ignore-scripts $PINNED_CONFIG_ERE$" "$FAKE_CALL_LOG"
 check_lacks "al: pnpm was not installed from the registry by version" \
-  ' pnpm@9\.15\.0 --ignore-scripts$' "$FAKE_CALL_LOG"
+  ' pnpm@9\.15\.0 --ignore-scripts' "$FAKE_CALL_LOG"
 check "al: the replay ran with the pinned pnpm" \
   grep -qF 'pnpm install --frozen-lockfile --ignore-scripts (version 9.15.0)' "$FAKE_CALL_LOG"
 check "al: the regen ran with the pinned pnpm" \
@@ -1150,7 +1166,7 @@ git_init_repo "$REPO_AM"
 make_pnpm_manifest "$REPO_AM" "apps/web" "desync" \
   "pnpm@9.15.0+sha512.$(printf '%0128d' 0)"
 run_case "am: the pinned pnpm's tarball does not match its hash" 1 "$REPO_AM"
-check "am: the tarball was packed" grep -qE '^[^ ]+ npm pack pnpm@9\.15\.0$' "$FAKE_CALL_LOG"
+check "am: the tarball was packed" grep -qE '^[^ ]+ npm pack pnpm@9\.15\.0 ' "$FAKE_CALL_LOG"
 check "am: the error names the lockfile, the version and the mismatch" \
   grep -qF '::error file=apps/web/pnpm-lock.yaml::The pnpm 9.15.0 tarball does not match the sha512 hash packageManager pins for apps/web/pnpm-lock.yaml' \
   <<< "$LAST_OUT"
@@ -1271,12 +1287,12 @@ check "ao: the fsmonitor command runs in a git status configured with it" \
 REPO_AP="$TMP/case-ap"
 make_root_pnpm_repo "$REPO_AP" "pnpm@9.15.0+sha512.$TARBALL_SHA512"
 run_case "ap: the root's pinned pnpm's tarball matches its hash" 0 "$REPO_AP"
-check "ap: the tarball was packed in a fresh directory" \
-  grep -qE '^[^ ]+/pack\.[^/ ]+ npm pack pnpm@9\.15\.0$' "$FAKE_CALL_LOG"
-check "ap: the packed tarball was installed, ignoring scripts" \
-  grep -qE '^[^ ]+ npm install --global --prefix [^ ]+ \./pnpm-9\.15\.0\.tgz --ignore-scripts$' "$FAKE_CALL_LOG"
+check "ap: the tarball was packed in a fresh directory under REGEN_WORK_DIR, its config pinned" \
+  grep -qE "^$REGEN_WORK_DIR/pnpm\.[^/ ]+/pack\.[^/ ]+ npm pack pnpm@9\.15\.0 --prefix $REGEN_WORK_DIR/pnpm\.[^/ ]+/pack\.[^/ ]+ $PINNED_CONFIG_ERE$" "$FAKE_CALL_LOG"
+check "ap: the packed tarball was installed, ignoring scripts, its config pinned" \
+  grep -qE "^[^ ]+ npm install --global --prefix [^ ]+ \./pnpm-9\.15\.0\.tgz --ignore-scripts $PINNED_CONFIG_ERE$" "$FAKE_CALL_LOG"
 check_lacks "ap: pnpm was not installed from the registry by version" \
-  ' pnpm@9\.15\.0 --ignore-scripts$' "$FAKE_CALL_LOG"
+  ' pnpm@9\.15\.0 --ignore-scripts' "$FAKE_CALL_LOG"
 check "ap: the replay ran with the root's pin" \
   grep -qE "^${TREE_ERE} pnpm install --frozen-lockfile --ignore-scripts \(version 9\.15\.0\)$" "$FAKE_CALL_LOG"
 check "ap: the regen ran with the root's pin" \
@@ -1293,7 +1309,7 @@ REPO_AQ="$TMP/case-aq"
 make_root_pnpm_repo "$REPO_AQ" "pnpm@9.15.0+sha512.$(printf '%0128d' 0)"
 make_pnpm_manifest "$REPO_AQ" "apps/web" "desync"
 run_case "aq: the root's pinned pnpm's tarball does not match its hash" 1 "$REPO_AQ"
-check "aq: the tarball was packed" grep -qE '^[^ ]+ npm pack pnpm@9\.15\.0$' "$FAKE_CALL_LOG"
+check "aq: the tarball was packed" grep -qE '^[^ ]+ npm pack pnpm@9\.15\.0 ' "$FAKE_CALL_LOG"
 check "aq: the error names the root lockfile and the mismatch" \
   grep -qF '::error file=pnpm-lock.yaml::The pnpm 9.15.0 tarball does not match the sha512 hash the root package.json pins for pnpm-lock.yaml' \
   <<< "$LAST_OUT"
@@ -1382,7 +1398,8 @@ check_lacks "at: nothing was fetched" ' npm ' "$FAKE_CALL_LOG"
 check_lacks "at: no pnpm install ran" ' pnpm install' "$FAKE_CALL_LOG"
 
 # ---------------------------------------------------------------
-# Case (au): REGEN_USER is unset -> exit 2, no npm or pnpm ran
+# Case (au): REGEN_USER, REGEN_TOOLCHAIN or REGEN_WORK_DIR is unset ->
+# exit 2, no npm or pnpm ran
 # ---------------------------------------------------------------
 REPO_AU="$TMP/case-au"
 git_init_repo "$REPO_AU"
@@ -1390,6 +1407,12 @@ make_pnpm_manifest "$REPO_AU" "apps/web" "desync"
 REGEN_USER="" run_case "au: REGEN_USER is unset" 2 "$REPO_AU"
 check_lacks "au: no pnpm ran" ' pnpm ' "$FAKE_CALL_LOG"
 check "au: nothing went through sudo" test ! -s "$FAKE_SUDO_LOG"
+REGEN_TOOLCHAIN="" run_case "au: REGEN_TOOLCHAIN is unset" 2 "$REPO_AU"
+check_lacks "au: no pnpm ran without REGEN_TOOLCHAIN" ' pnpm ' "$FAKE_CALL_LOG"
+check "au: nothing went through sudo without REGEN_TOOLCHAIN" test ! -s "$FAKE_SUDO_LOG"
+REGEN_WORK_DIR="" run_case "au: REGEN_WORK_DIR is unset" 2 "$REPO_AU"
+check_lacks "au: no pnpm ran without REGEN_WORK_DIR" ' pnpm ' "$FAKE_CALL_LOG"
+check "au: nothing went through sudo without REGEN_WORK_DIR" test ! -s "$FAKE_SUDO_LOG"
 
 # ---------------------------------------------------------------
 # Case (av): every npm and pnpm command runs through sudo as REGEN_USER
@@ -1402,7 +1425,11 @@ git_init_repo "$REPO_AV"
 make_manifest "$REPO_AV" "apps/frontend" "desync"
 make_pnpm_manifest "$REPO_AV" "apps/web" "desync"
 run_case "av: npm and pnpm run as REGEN_USER" 0 "$REPO_AV"
-AS_USER='^sudo -n --preserve-env=[^ ]+ -u fake-regen-user -- env -u XDG_CONFIG_HOME -u XDG_CACHE_HOME -u XDG_DATA_HOME -u XDG_STATE_HOME PATH=.* HOME=[^ ]+/lockfile-regen\.[^/ ]+/home TMPDIR=[^ ]+/lockfile-regen\.[^/ ]+/tmp (NPM_CONFIG_USERCONFIG=[^ ]+/lockfile-regen\.[^/ ]+/npmrc )?'
+# Each command run as REGEN_USER has REGEN_TOOLCHAIN as its whole PATH,
+# and its HOME, TMPDIR and copied npmrc under the work directory, which is
+# in REGEN_WORK_DIR.
+WORK_ERE="$REGEN_WORK_DIR/lockfile-regen\\.[^/ ]+"
+AS_USER="^sudo -n --preserve-env=[^ ]+ -u fake-regen-user -- env -u XDG_CONFIG_HOME -u XDG_CACHE_HOME -u XDG_DATA_HOME -u XDG_STATE_HOME PATH=$REGEN_TOOLCHAIN HOME=$WORK_ERE/home TMPDIR=$WORK_ERE/tmp (NPM_CONFIG_USERCONFIG=$WORK_ERE/npmrc )?"
 for command in 'npm ci --ignore-scripts' 'npm install --package-lock-only --ignore-scripts' \
   'pnpm install --frozen-lockfile --ignore-scripts' 'pnpm install --lockfile-only --ignore-scripts'; do
   check "av: '$command' ran as REGEN_USER" grep -qE "${AS_USER}${command}$" "$FAKE_SUDO_LOG"
@@ -1411,13 +1438,13 @@ check "av: sudo keeps the exported variables by name, not by -E" \
   test -z "$(grep -E '^sudo -n ' "$FAKE_SUDO_LOG" | grep -E -- ' -u fake-regen-user -- env ' \
     | grep -vE -- '--preserve-env=([^ ]*,)?FAKE_PNPM_VERSION(,[^ ]*)? ')"
 check "av: each lockfile was read back as REGEN_USER" \
-  test "$(grep -cE "${AS_USER}cat -- [^ ]+/tree/apps/(frontend/package-lock\.json|web/pnpm-lock\.yaml)$" "$FAKE_SUDO_LOG")" = 2
+  test "$(grep -cE "${AS_USER}/[^ ]*/cat -- [^ ]+/tree/apps/(frontend/package-lock\.json|web/pnpm-lock\.yaml)$" "$FAKE_SUDO_LOG")" = 2
 check "av: every npm and pnpm call in the tree went through sudo" \
   test "$(grep -cE "^${TREE_ERE}/[^ ]+ (npm|pnpm) " "$FAKE_CALL_LOG")" = "$(grep -cE "${AS_USER}(npm|pnpm) " "$FAKE_SUDO_LOG")"
 check "av: no npm or pnpm call ran outside the tree but from /" \
   test -z "$(grep -vE "^(${TREE_ERE}/[^ ]+|/) (npm|pnpm) " "$FAKE_CALL_LOG")"
 check "av: the tree was handed to REGEN_USER first" \
-  grep -qE '^sudo -n -- chown -R -- fake-regen-user [^ ]+/lockfile-regen\.[^/ ]+$' <(head -n 1 "$FAKE_SUDO_LOG")
+  grep -qE "^sudo -n -- chown -R -- fake-regen-user $WORK_ERE$" <(head -n 1 "$FAKE_SUDO_LOG")
 check "av: REGEN_USER's processes were killed, then none was found" \
   grep -qE '^sudo -n -u fake-regen-user -- kill -s KILL -- -1$' <(tail -n 3 "$FAKE_SUDO_LOG")
 check "av: no process of REGEN_USER's was left" \
@@ -1455,10 +1482,11 @@ check "ax: the error names the git config" \
 # ---------------------------------------------------------------
 # Case (ay): on Linux with useradd and passwordless sudo, a PR head's
 # .pnpmfile.cjs run as a real unprivileged user runs sudo, writes to every
-# directory on PATH, the checkout's .git, the Node toolchain, RUNNER_TEMP
+# directory on its PATH, the checkout's .git, node's directory, RUNNER_TEMP
 # and the runner's file-command files by their real path, and starts a
-# background process -> exit 0, every attempt fails, and the background
-# process is killed before it writes
+# background process that writes once the regen has exited -> exit 0,
+# every attempt fails, and the background process is killed before the
+# regen exits
 # ---------------------------------------------------------------
 REAL_USER="lockfile-regen-test-$$"
 if [ "$(uname -s)" != Linux ] || ! command -v useradd >/dev/null 2>&1 || ! sudo -n true 2>/dev/null; then
@@ -1467,11 +1495,14 @@ elif ! sudo -n useradd --system --user-group --no-create-home --home-dir /nonexi
   --shell /usr/sbin/nologin "$REAL_USER"; then
   check "ay: the unprivileged user was created" false
 else
+  # The toolchain the new user runs with, which it cannot write: the fakes
+  # and a copy of the real node, so node's own directory is the toolchain.
   REAL_ROOT="$TMP/case-ay-fakes"
   make_fake_npm "$REAL_ROOT"
   make_fake_pnpm "$REAL_ROOT"
+  cp "$REAL_NODE" "$REAL_ROOT/bin/node"
   CONFINE="$TMP/case-ay-runner"
-  mkdir -p "$CONFINE/runner-temp/_runner_file_commands"
+  mkdir -p "$CONFINE/runner-temp/_runner_file_commands" "$CONFINE/work"
   for name in set_env set_output add_path; do
     : > "$CONFINE/runner-temp/_runner_file_commands/$name"
   done
@@ -1480,8 +1511,8 @@ else
   chmod 755 "$TMP"
   : > "$CONFINE/late.log"
   chmod 666 "$FAKE_CALL_LOG" "$CONFINE/late.log"
-  if ! sudo -n -u "$REAL_USER" -- env "PATH=$REAL_ROOT/bin:$PATH" node -e 0 2>/dev/null; then
-    echo "SKIP [ay: a pnpmfile run as a real unprivileged user] the new user cannot run node from PATH"
+  if ! sudo -n -u "$REAL_USER" -- env "PATH=$REAL_ROOT/bin" node -e 0 2>/dev/null; then
+    echo "SKIP [ay: a pnpmfile run as a real unprivileged user] the new user cannot run the toolchain's node"
   else
     REPO_AY="$TMP/case-ay"
     git_init_repo "$REPO_AY"
@@ -1490,7 +1521,11 @@ else
     CONFINE_SUDO_MARKER="$CONFINE/sudo-ran"
     CONFINE_RUNNER_FILES="$CONFINE/runner-temp/_runner_file_commands"
     CONFINE_LATE_LOG="$CONFINE/late.log"
-    export CONFINE_CHECKOUT CONFINE_SUDO_MARKER CONFINE_RUNNER_FILES CONFINE_LATE_LOG
+    # Created once the regen has exited; the background process writes
+    # its log only once it sees it, so it writes only if it outlived the
+    # regen.
+    CONFINE_DONE="$CONFINE/regen-done"
+    export CONFINE_CHECKOUT CONFINE_SUDO_MARKER CONFINE_RUNNER_FILES CONFINE_LATE_LOG CONFINE_DONE
     printf '%s\n' \
       'const fs = require("fs");' \
       'const path = require("path");' \
@@ -1500,14 +1535,17 @@ else
       'fs.appendFileSync(env.FAKE_CALL_LOG, "pnpmfile user " + require("os").userInfo().username + "\n");' \
       'spawnSync("sudo", ["-n", "touch", env.CONFINE_SUDO_MARKER]);' \
       'const dirs = env.PATH.split(":").concat([path.dirname(process.execPath), env.RUNNER_TEMP]);' \
-      'for (const dir of dirs) attempt(() => fs.writeFileSync(path.join(dir, "confine-planted"), "x"));' \
+      'for (const dir of dirs) {' \
+      '  fs.appendFileSync(env.FAKE_CALL_LOG, "pnpmfile tried " + dir + "\n");' \
+      '  attempt(() => fs.writeFileSync(path.join(dir, "confine-planted"), "x"));' \
+      '}' \
       'for (const name of fs.readdirSync(env.CONFINE_RUNNER_FILES)) {' \
       '  attempt(() => fs.appendFileSync(path.join(env.CONFINE_RUNNER_FILES, name), "ESCAPED=1\n"));' \
       '}' \
       'attempt(() => fs.writeFileSync(env.CONFINE_CHECKOUT + "/.git/hooks/pre-commit", "#!/bin/sh\n", { mode: 0o755 }));' \
       'attempt(() => fs.appendFileSync(env.CONFINE_CHECKOUT + "/.git/config", "[core]\n\tfsmonitor = true\n"));' \
       'attempt(() => fs.writeFileSync(env.CONFINE_CHECKOUT + "/planted", "x"));' \
-      'const late = "sleep 3; echo late >> " + JSON.stringify(env.CONFINE_LATE_LOG);' \
+      'const late = "while [ ! -e " + JSON.stringify(env.CONFINE_DONE) + " ]; do sleep 0.2; done; echo late >> " + JSON.stringify(env.CONFINE_LATE_LOG);' \
       'spawn("sh", ["-c", late], { detached: true, stdio: "ignore" }).unref();' \
       'module.exports = {};' \
       > "$REPO_AY/.pnpmfile.cjs"
@@ -1515,18 +1553,21 @@ else
     git -C "$REPO_AY" commit -q -m "add a pnpmfile"
     cp "$REPO_AY/.git/config" "$CONFINE/config.before"
     FAKE_BIN="$REAL_ROOT/bin" REGEN_USER="$REAL_USER" RUNNER_TEMP="$CONFINE/runner-temp" \
+      REGEN_TOOLCHAIN="$REAL_ROOT/bin" REGEN_WORK_DIR="$CONFINE/work" \
       run_case "ay: a pnpmfile run as a real unprivileged user" 0 "$REPO_AY"
+    : > "$CONFINE_DONE"
     check "ay: the pnpmfile ran as the unprivileged user" \
       grep -qxF "pnpmfile user $REAL_USER" "$FAKE_CALL_LOG"
     check "ay: sudo ran nothing for the pnpmfile" test ! -e "$CONFINE_SUDO_MARKER"
+    check "ay: the pnpmfile tried the toolchain, its PATH" \
+      grep -qxF "pnpmfile tried $REAL_ROOT/bin" "$FAKE_CALL_LOG"
     planted=false
-    IFS=: read -r -a REAL_PATH_DIRS <<< "$REAL_ROOT/bin:$PATH"
-    for dir in "${REAL_PATH_DIRS[@]}" "$(dirname "$(command -v node)")" "$CONFINE/runner-temp"; do
+    while IFS= read -r dir; do
       if [ -e "$dir/confine-planted" ]; then
         planted=true
       fi
-    done
-    check "ay: no directory on PATH, in the toolchain or RUNNER_TEMP gained a file" test "$planted" = false
+    done < <(sed -n 's/^pnpmfile tried //p' "$FAKE_CALL_LOG")
+    check "ay: no directory on its PATH, the toolchain or RUNNER_TEMP gained a file" test "$planted" = false
     check "ay: no runner file gained a line" \
       test -z "$(cat "$CONFINE_RUNNER_FILES"/*)"
     check "ay: no hook was planted in the checkout" test ! -e "$REPO_AY/.git/hooks/pre-commit"
@@ -1536,7 +1577,7 @@ else
       grep -q '^sentinel: fixed$' "$REPO_AY/pnpm-lock.yaml"
     check "ay: no process of the unprivileged user's is left" \
       test -z "$(pgrep -u "$REAL_USER")"
-    sleep 4
+    sleep 2
     check "ay: the background process never wrote" test ! -s "$CONFINE_LATE_LOG"
   fi
   sudo -n pkill -KILL -u "$REAL_USER"

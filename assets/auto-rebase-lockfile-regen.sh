@@ -22,14 +22,17 @@
 # whether a commit-and-force-push is warranted.
 #
 # Every npm and pnpm command against the PR head runs as REGEN_USER, an
-# unprivileged user the caller creates, through `sudo -u`, in a copy of
-# the checkout's tracked files with no .git, under a directory the user
-# owns that also holds the HOME and TMPDIR they run with and a copy of the
-# NPM_CONFIG_USERCONFIG file the user can read. As the caller creates and
-# checks it, that user has no sudo rights and cannot write the checkout,
-# the Node and pnpm toolchain, a directory on PATH or $RUNNER_TEMP, so
-# code a PR head's pnpmfile runs here cannot change what a later command
-# runs. Each regenerated lockfile is read as
+# unprivileged user the caller creates, through `sudo -u`, with
+# REGEN_TOOLCHAIN as its whole PATH, in a copy of the checkout's tracked
+# files with no .git, under a directory the user owns, made in
+# REGEN_WORK_DIR, that also holds the HOME and TMPDIR they run with and a
+# copy of the NPM_CONFIG_USERCONFIG file the user can read. As the caller
+# creates and checks it, that user has no sudo rights and cannot write the
+# checkout, REGEN_TOOLCHAIN, REGEN_WORK_DIR or any directory above it, a
+# directory on PATH or $RUNNER_TEMP, so code a PR head's pnpmfile runs
+# here cannot change what a later command runs. The node, npm and pnpm
+# this script runs as its own user are REGEN_TOOLCHAIN's too. Each
+# regenerated lockfile is read as
 # that user and written into the checkout by this script's own user, and
 # none is written through a symlink in the checkout. On exit, before
 # anything else, every process the user owns is killed, so none outlives
@@ -110,10 +113,15 @@
 #
 # Inputs: the current working tree / checkout; TOOLCHAIN_VERSIONS, the
 # path of a toolchain-versions.sh; INSTALL_DASEL, the path of an
-# install-dasel.sh; and REGEN_USER, the user npm and pnpm run as. The
-# workflow takes the two scripts from the default branch. `sudo` runs by
-# name from PATH, and this script's own user must be able to run any
-# command through it without a password.
+# install-dasel.sh; REGEN_USER, the user npm and pnpm run as;
+# REGEN_TOOLCHAIN, a directory holding the node and npm, and the pnpm
+# where one is set up, that npm and pnpm run with, which REGEN_USER cannot
+# write; and REGEN_WORK_DIR, a directory this script's user owns and no
+# other user can write, at any level, under which the copy of the tree
+# npm and pnpm run in is made and a pinned pnpm is fetched and installed.
+# The workflow takes the two scripts from the default
+# branch. `sudo` runs by name from PATH, and this script's own user must
+# be able to run any command through it without a password.
 # Where the tree tracks a pnpm lockfile, this script runs
 # TOOLCHAIN_VERSIONS once against the working tree, before any pnpm runs,
 # and takes the root's pnpm from its `pnpm`, `pnpm_sha512` and
@@ -122,9 +130,9 @@
 # dasel: where none is on PATH, this script runs INSTALL_DASEL first.
 # Where the tree tracks no pnpm lockfile, neither runs. The script never
 # reads the root package.json itself.
-# `npm`, `pnpm`, and `node` run by name from PATH, but for a pnpm this
-# script installs, which runs by its own path; no environment
-# variable substitutes another binary for any of them.
+# `npm`, `pnpm`, and `node` run by name with REGEN_TOOLCHAIN as PATH, but
+# for a pnpm this script installs, which runs by its own path; no
+# environment variable substitutes another binary for any of them.
 #
 # Output: human-readable progress on stdout. The machine-readable result
 # is the exit code.
@@ -148,8 +156,9 @@
 #        The caller MUST NOT push; leave the PR for a human.
 #   3 -- nothing to do: every npm and pnpm manifest already replays
 #        cleanly (no desync). The caller should not commit or push.
-#   2 -- usage / environment error: TOOLCHAIN_VERSIONS, INSTALL_DASEL or
-#        REGEN_USER is unset or empty, the checkout's git config could not
+#   2 -- usage / environment error: TOOLCHAIN_VERSIONS, INSTALL_DASEL,
+#        REGEN_USER, REGEN_TOOLCHAIN or REGEN_WORK_DIR is unset or
+#        empty, the checkout's git config could not
 #        be read, or the tracked tree could not be copied or handed to
 #        REGEN_USER. No npm or pnpm ran against the PR head.
 #   4 -- the regen could not be contained: a process REGEN_USER owns
@@ -173,6 +182,18 @@ if [ -z "${REGEN_USER:-}" ]; then
   echo "::error::REGEN_USER is unset; it names the unprivileged user npm and pnpm run as." >&2
   exit 2
 fi
+if [ -z "${REGEN_TOOLCHAIN:-}" ]; then
+  echo "::error::REGEN_TOOLCHAIN is unset; it names the directory holding the node, npm and pnpm the regen runs." >&2
+  exit 2
+fi
+if [ -z "${REGEN_WORK_DIR:-}" ]; then
+  echo "::error::REGEN_WORK_DIR is unset; it names the directory npm and pnpm run and a pinned pnpm is installed under." >&2
+  exit 2
+fi
+
+# The cat REGEN_USER reads each regenerated lockfile back with, by path,
+# since REGEN_TOOLCHAIN, its PATH, holds none.
+CAT="$(command -v cat)"
 
 export GITHUB_ENV=/dev/null GITHUB_PATH=/dev/null GITHUB_OUTPUT=/dev/null
 
@@ -236,8 +257,9 @@ MODE_PNPM_REGEN=(install --lockfile-only --ignore-scripts)
 # The pnpm select_pnpm picked for the lockfile being checked.
 PNPM_CMD=pnpm
 
-# The directory each pinned pnpm is installed under, made on first use
-# and readable by REGEN_USER, which cannot write it; and WORK, the
+# The directory each pinned pnpm is installed under, made under
+# REGEN_WORK_DIR on first use and readable by REGEN_USER, which cannot
+# write it; and WORK, the
 # directory REGEN_USER owns, holding TREE, the copy of the tracked tree
 # npm and pnpm run in, the HOME and TMPDIR they run with, and REGEN_NPMRC,
 # the copy of the NPM_CONFIG_USERCONFIG file they read, where one is set.
@@ -253,9 +275,9 @@ GIT_CONFIG_FILE=""
 SAVED_GIT_CONFIG=""
 
 # as_regen_user <command…>: run <command> as REGEN_USER, in the current
-# directory, with this script's environment but for PATH, which sudo would
-# otherwise reset, the XDG base directories, which name this user's, and
-# HOME, TMPDIR and NPM_CONFIG_USERCONFIG, which name WORK's. sudo keeps
+# directory, with this script's environment but for PATH, which is
+# REGEN_TOOLCHAIN alone, the XDG base directories, which name this user's,
+# and HOME, TMPDIR and NPM_CONFIG_USERCONFIG, which name WORK's. sudo keeps
 # the environment through `--preserve-env=<names>`, naming every exported
 # variable, since sudo-rs, the sudo of newer Ubuntu images, ignores `-E`.
 as_regen_user() {
@@ -263,7 +285,7 @@ as_regen_user() {
   names="$(compgen -e)"
   sudo -n --preserve-env="${names//$'\n'/,}" -u "$REGEN_USER" -- env \
     -u XDG_CONFIG_HOME -u XDG_CACHE_HOME -u XDG_DATA_HOME -u XDG_STATE_HOME \
-    "PATH=$PATH" "HOME=$WORK/home" "TMPDIR=$WORK/tmp" \
+    "PATH=$REGEN_TOOLCHAIN" "HOME=$WORK/home" "TMPDIR=$WORK/tmp" \
     ${REGEN_NPMRC:+"NPM_CONFIG_USERCONFIG=$REGEN_NPMRC"} \
     "$@"
 }
@@ -357,10 +379,13 @@ GIT_CONFIG_FILE="$config_file"
 
 # WORK, with the copy of the tracked tree every npm and pnpm command runs
 # in, handed to REGEN_USER only once it is complete, and left traversable
-# so this script can start each command in it. Paths are
-# NUL-terminated, so git quotes none. WORK is set only once the mktemp
-# succeeds, so the EXIT trap acts on no directory but this one.
-if ! work="$(mktemp -d "${TMPDIR:-/tmp}/lockfile-regen.XXXXXX")"; then
+# so this script can start each command in it. It is made in
+# REGEN_WORK_DIR, so no directory above the tree is one REGEN_USER can
+# plant a package.json, .npmrc or pnpm-workspace.yaml in for a later PR's
+# npm or pnpm to find. Paths are NUL-terminated, so git quotes none. WORK
+# is set only once the mktemp succeeds, so the EXIT trap acts on no
+# directory but this one.
+if ! work="$(mktemp -d "$REGEN_WORK_DIR/lockfile-regen.XXXXXX")"; then
   echo "::error::Could not make a directory to run npm and pnpm in; regenerating nothing."
   exit 2
 fi
@@ -453,7 +478,7 @@ nested_package_manager() {
   local dir="$1" pm
   while [ "$dir" != "." ]; do
     if [ -f "$dir/package.json" ]; then
-      pm="$(node -e '
+      pm="$(PATH="$REGEN_TOOLCHAIN" node -e '
         const manifest = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
         if (typeof manifest.packageManager === "string") process.stdout.write(manifest.packageManager);
       ' "$dir/package.json")" || return 1
@@ -468,7 +493,7 @@ nested_package_manager() {
 
 # sha512_hex <file>: print the lowercase hex SHA-512 of <file>.
 sha512_hex() {
-  node -e '
+  PATH="$REGEN_TOOLCHAIN" node -e '
     const hash = require("crypto").createHash("sha512");
     process.stdout.write(hash.update(require("fs").readFileSync(process.argv[1])).digest("hex"));
   ' "$1"
@@ -477,8 +502,12 @@ sha512_hex() {
 # install_pinned_pnpm <lockfile> <version> <source> <sha512>: set PNPM_CMD
 # to a pnpm at <version>, which <source> pins, installed with npm under
 # PINNED_PNPM_ROOT, by this script's own user, so REGEN_USER can run it
-# but not write it. npm runs from / or from a fresh directory mktemp
-# made, so no project's .npmrc chooses the registry, and only a release
+# but not write it. Every npm call runs from / or from a fresh directory
+# mktemp made under PINNED_PNPM_ROOT, which no other user can write at any
+# level, with its config files pinned: the project's to that directory or
+# ignored, the global one to a file that does not exist, and the user one
+# to NPM_CONFIG_USERCONFIG's, or a file that does not exist. So no file
+# another user wrote chooses the registry. Only a release
 # version (MAJOR.MINOR.PATCH, no component with a leading zero, with an
 # optional prerelease) is installed, so a pin naming a URL, a path or a
 # dist-tag never fetches anything but a pnpm release, and the tarball
@@ -495,20 +524,24 @@ install_pinned_pnpm() {
   local lockfile="$1" version="$2" source="$3" sha512="$4" prefix reported pack actual
   local release='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.]+)?$'
   local failed="::error file=$lockfile::Could not install pnpm $version, which $source pins for $lockfile; running no pnpm install for it. Leaving for a human."
+  local -a config
   if ! [[ "$version" =~ $release ]]; then
     echo "$failed"
     return 1
   fi
   if [ -z "$PINNED_PNPM_ROOT" ]; then
-    if ! PINNED_PNPM_ROOT="$(mktemp -d)" || ! chmod 755 "$PINNED_PNPM_ROOT"; then
+    if ! PINNED_PNPM_ROOT="$(mktemp -d "$REGEN_WORK_DIR/pnpm.XXXXXX")" || ! chmod 755 "$PINNED_PNPM_ROOT"; then
+      PINNED_PNPM_ROOT=""
       echo "$failed"
       return 1
     fi
   fi
+  config=(--userconfig "${NPM_CONFIG_USERCONFIG:-$PINNED_PNPM_ROOT/no-user-npmrc}"
+    --globalconfig "$PINNED_PNPM_ROOT/no-global-npmrc")
   if [ -n "$sha512" ]; then
     echo "Fetching pnpm $version, which $source pins for $lockfile, to check it against its sha512 hash."
     if ! pack="$(mktemp -d "$PINNED_PNPM_ROOT/pack.XXXXXX")" || ! chmod 755 "$pack" ||
-      ! ( cd "$pack" && npm pack "pnpm@$version" ) ||
+      ! ( cd "$pack" && PATH="$REGEN_TOOLCHAIN" npm pack "pnpm@$version" --prefix "$pack" "${config[@]}" ) ||
       ! actual="$(sha512_hex "$pack/pnpm-$version.tgz")"; then
       echo "$failed"
       return 1
@@ -518,7 +551,7 @@ install_pinned_pnpm() {
       return 1
     fi
     prefix="$pack/prefix"
-    if ! ( cd "$pack" && npm install --global --prefix "$prefix" "./pnpm-$version.tgz" --ignore-scripts ); then
+    if ! ( cd "$pack" && PATH="$REGEN_TOOLCHAIN" npm install --global --prefix "$prefix" "./pnpm-$version.tgz" --ignore-scripts "${config[@]}" ); then
       echo "$failed"
       return 1
     fi
@@ -526,13 +559,13 @@ install_pinned_pnpm() {
     prefix="$PINNED_PNPM_ROOT/$version"
     if [ ! -x "$prefix/bin/pnpm" ]; then
       echo "Installing pnpm $version, which $source pins for $lockfile."
-      if ! ( cd / && npm install --global --prefix "$prefix" "pnpm@$version" --ignore-scripts ); then
+      if ! ( cd / && PATH="$REGEN_TOOLCHAIN" npm install --global --prefix "$prefix" "pnpm@$version" --ignore-scripts "${config[@]}" ); then
         echo "$failed"
         return 1
       fi
     fi
   fi
-  if ! reported="$( cd / && "$prefix/bin/pnpm" --version )" || [ "$reported" != "$version" ]; then
+  if ! reported="$( cd / && PATH="$REGEN_TOOLCHAIN" "$prefix/bin/pnpm" --version )" || [ "$reported" != "$version" ]; then
     echo "$failed"
     return 1
   fi
@@ -543,16 +576,17 @@ install_pinned_pnpm() {
 # regenerates <lockfile>. The pin is the nearest `packageManager` below
 # the repo root for <dir> when a package.json there declares one, and
 # otherwise the root's pnpm, ROOT_PNPM, which is empty where the root
-# pins none. The pnpm on PATH is used when the pin names its version or
-# names no pnpm, and the pinned version, which install_pinned_pnpm
-# installs, when it names another or no pnpm can be run. When the root's
-# pnpm could not be read, a nested field cannot be read or carries a sha512
-# hash that is not `+sha512.<hex>`, no pnpm can be
-# run and nothing pins one, or the pinned pnpm cannot be installed, print
-# an error naming <lockfile>, or the root package.json for the first, and
-# fail. The version on PATH is read outside the repo, so no project's
-# `packageManager` can change which pnpm answers, and from stdout alone,
-# so a warning pnpm or Node writes to stderr is never part of it.
+# pins none. REGEN_TOOLCHAIN's pnpm is used when the pin names its
+# version or names no pnpm, and the pinned version, which
+# install_pinned_pnpm installs, when it names another or no pnpm can be
+# run. When the root's pnpm could not be read, a nested field cannot be
+# read or carries a sha512 hash that is not `+sha512.<hex>`, no pnpm can
+# be run and nothing pins one, or the pinned pnpm cannot be installed,
+# print an error naming <lockfile>, or the root package.json for the
+# first, and fail. REGEN_TOOLCHAIN's version is read outside the repo, so
+# no project's `packageManager` can change which pnpm answers, and from
+# stdout alone, so a warning pnpm or Node writes to stderr is never part
+# of it.
 select_pnpm() {
   local lockfile="$1" dir="$2" pm pinned="" sha512="" source="" installed
   PNPM_CMD=pnpm
@@ -591,7 +625,7 @@ select_pnpm() {
     sha512="$ROOT_PNPM_SHA512"
     source="the root package.json"
   fi
-  installed="$( cd / && pnpm --version )" || installed=""
+  installed="$( cd / && PATH="$REGEN_TOOLCHAIN" pnpm --version )" || installed=""
   if [ -z "$source" ]; then
     if [ -z "$installed" ]; then
       echo "::error file=$lockfile::No pnpm could be run for $lockfile, and no packageManager pins one for it; pin pnpm in the root package.json's packageManager. Running no pnpm install for it. Leaving for a human."
@@ -691,7 +725,7 @@ check_lockfile() {
     if [ -L "$lockfile" ]; then
       echo "::error file=$lockfile::$lockfile is a symlink in the checkout; writing no regenerated lockfile through it. Leaving for a human."
       unfixable+=("$lockfile")
-    elif ( cd / && as_regen_user cat -- "$TREE/$lockfile" ) > "$lockfile"; then
+    elif ( cd / && as_regen_user "$CAT" -- "$TREE/$lockfile" ) > "$lockfile"; then
       echo "REGENERATED: $lockfile now replays cleanly."
       changed+=("$lockfile")
     else
