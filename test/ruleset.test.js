@@ -944,7 +944,8 @@ const AUTOMERGE_BODY = {
 
 /**
  * Converge `protect-automerge-branches` on a repo holding `existing` under
- * its name, or no such ruleset, beside rulesets that are not the converger's.
+ * its name, or no such ruleset, beside rulesets the step must pass over: the
+ * repo's `protect-main`, and an org-level ruleset of the same name.
  */
 async function convergeAutomerge(existing, dryRun = false) {
   const writes = [];
