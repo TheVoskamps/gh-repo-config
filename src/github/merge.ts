@@ -20,8 +20,8 @@
  *   `GET /repos/{owner}/{repo}/commits/{ref}/status` (legacy combined
  *   status, for any check that only posts a commit status).
  * - PR changed files: `GET /repos/{owner}/{repo}/pulls/{number}/files`,
- *   read only when the caller reserves paths for human approval (issue
- *   #92).
+ *   read when the caller reserves paths for human approval, and by a dry
+ *   run to tell whether the merges it previews touch the same files.
  * - Merge: `PUT /repos/{owner}/{repo}/pulls/{number}/merge`, merge
  *   method `merge` (merge-commit only, per the org's merge-commit-only
  *   standard — never squash, never rebase), pinned by `sha` to the head
@@ -478,12 +478,12 @@ export class MergeClient {
    * List the paths one PR changes
    * (`GET /repos/{owner}/{repo}/pulls/{number}/files`), paginated.
    *
-   * Used only by the human-approval exclusion in
-   * {@link evaluateHold}: a converger PR is one commit against a
-   * payload set of a few dozen files, so the first page all but always
-   * covers it, but the loop is written to page anyway rather than
-   * silently truncating at 100 and merging a PR whose reserved path sat
-   * on page two.
+   * Used by the human-approval exclusion in {@link evaluateHold}, and by
+   * the sweep's dry run to compare the files of the merges it previews. A
+   * converger PR is one commit against a payload set of a few dozen files,
+   * so the first page all but always covers it, but the loop is written to
+   * page anyway rather than silently truncating at 100 and merging a PR
+   * whose reserved path sat on page two.
    */
   async listChangedFiles(owner: string, repo: string, number: number): Promise<string[]> {
     const perPage = 100;

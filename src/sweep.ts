@@ -391,7 +391,8 @@ export interface SweepReport {
   /**
    * Converger-authored PRs whose required checks are green but which a dry
    * run cannot tell whether the real run would merge, because GitHub had not
-   * computed that yet. Empty unless `dryRun`. Not a failure.
+   * computed that yet, or because an earlier PR that changes the same file is
+   * itself listed here. Empty unless `dryRun`. Not a failure.
    */
   readonly mergeUnknown: readonly MergeAttemptResult[];
   /**
@@ -875,7 +876,8 @@ export interface SweepOptions {
    * result's `headSha`, and counts only that PR's merge as these files
    * reaching the default branch. Under `dryRun`, a PR it reports outdated
    * counts the same way, settled as the commit the real run would move it
-   * to. When it throws, or is not called because the repo is not due, the
+   * to, and so does the PR it reports a real run would open, which goes into
+   * {@link SweepReport.wouldOpen}. When it throws, or is not called because the repo is not due, the
    * merge pass leaves the PR on {@link CONVERGE_BRANCH} open. A stub that
    * returns nothing (the common case in tests that don't care about file
    * convergence) simply contributes no `convergeResults` entry, and any
