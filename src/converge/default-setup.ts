@@ -100,7 +100,8 @@ export interface StaleConfigurationsResult {
   readonly deleted: readonly string[];
   /**
    * Why the deletion did not run, or stopped, where that is no error: a
-   * precondition does not hold, or GitHub answered 403/404.
+   * precondition does not hold, or GitHub answered 403/404 to the
+   * default-setup read, the analyses list or a deletion.
    */
   readonly skipped?: string;
   /**

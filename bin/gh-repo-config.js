@@ -9,8 +9,9 @@
 //              settings-hash skip, converging each due repo's files,
 //              GHAS/merge-button settings and do-not-merge label,
 //              stamping processed repos, merging the converger's own
-//              green open PRs, and deleting every managed repo's stale
-//              CodeQL configurations. Reads config from
+//              green open PRs, and deleting the stale CodeQL
+//              configurations of every managed repo whose settings
+//              file was read. Reads config from
 //              the environment (GH_REPO_CONFIG_ORG, GH_REPO_CONFIG_TOKEN,
 //              GH_REPO_CONFIG_APP_SLUG, optional GH_REPO_CONFIG_DRY_RUN,
 //              optional GH_REPO_CONFIG_FILE — the per-org config file
