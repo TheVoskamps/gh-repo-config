@@ -2068,11 +2068,11 @@ test("the lockfile-regen pass runs the regen as a user it creates and checks, an
   assert.match(before, /^sudo -n mktemp -d \/lockfile-regen\.XXXXXX$/m);
   assert.match(
     before,
-    /^sudo -n -u lockfile-regen -- env PATH=\S+\/regen-root\/toolchain node --version$/m,
+    /^sudo -n -u lockfile-regen -- env -i PATH=\S+\/regen-root\/toolchain HOME=\/nonexistent node --version$/m,
   );
   assert.match(
     before,
-    /^sudo -n -u lockfile-regen -- env PATH=\S+\/regen-root\/toolchain npm --version$/m,
+    /^sudo -n -u lockfile-regen -- env -i PATH=\S+\/regen-root\/toolchain HOME=\/nonexistent npm --version$/m,
   );
   assert.match(
     before,
@@ -2307,18 +2307,6 @@ test(
         },
       },
     });
-    const diag = spawnSync(
-      "bash",
-      [
-        "-c",
-        'p="$(command -v pnpm)"; echo "DIAG pnpm=$p"; ls -la "$p"; f="$(readlink -f "$p")"; echo "DIAG real=$f"; file "$f"; head -c 1500 "$f" | cat -v; echo; ' +
-          'echo "DIAG ls PNPM_HOME"; ls -la "$PNPM_HOME" "$PNPM_HOME/bin"; ' +
-          'echo "DIAG run with empty PATH"; env PATH=/nonexistent "$p" --version; echo "rc=$?"; ' +
-          'echo "DIAG dest top"; find "$RUNNER_TOOL_CACHE/setup-pnpm" -maxdepth 4 | head -60; du -sh "$RUNNER_TOOL_CACHE/setup-pnpm"',
-      ],
-      { encoding: "utf8" },
-    );
-    console.log(diag.stdout + diag.stderr);
     try {
       const run = runStep(
         absoluteBin + stepScript(rebase, "Regenerate desynced lockfiles on gate-red PRs"),

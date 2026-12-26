@@ -447,7 +447,8 @@ FAKE
 
 # Write a fake `sudo` into $1/bin. The fake appends `sudo <args>` to
 # $FAKE_SUDO_LOG and drops its options up to the first `--`. `chown` then
-# does nothing and succeeds; `kill` does nothing and fails, as a kill of
+# does nothing and succeeds; the shell's `kill -9 -1` does nothing and
+# fails, as a kill of
 # no process does; `pgrep -c` counts no process, or one when
 # $FAKE_PGREP_FINDS is set, and fails printing no count, as a failed sudo
 # does, when $FAKE_PGREP_FAILS is set. Any other command runs as the
@@ -463,9 +464,11 @@ while [ "$#" -gt 0 ] && [ "$1" != "--" ]; do
   shift
 done
 shift
+if [ "$*" = "/bin/sh -c kill -9 -1" ]; then
+  exit 1
+fi
 case "${1:-}" in
   chown) exit 0 ;;
-  kill) exit 1 ;;
   pgrep)
     [ -n "${FAKE_PGREP_FAILS:-}" ] && exit 1
     [ -n "${FAKE_PGREP_FINDS:-}" ] && { echo 1; exit 0; }
@@ -1446,7 +1449,7 @@ check "av: no npm or pnpm call ran outside the tree but from /" \
 check "av: the tree was handed to REGEN_USER first" \
   grep -qE "^sudo -n -- chown -R -- fake-regen-user $WORK_ERE$" <(head -n 1 "$FAKE_SUDO_LOG")
 check "av: REGEN_USER's processes were killed, then none was found" \
-  grep -qE '^sudo -n -u fake-regen-user -- kill -9 -1$' <(tail -n 3 "$FAKE_SUDO_LOG")
+  grep -qE '^sudo -n -u fake-regen-user -- /bin/sh -c kill -9 -1$' <(tail -n 3 "$FAKE_SUDO_LOG")
 check "av: no process of REGEN_USER's was left" \
   grep -qE '^sudo -n -- pgrep -c -u fake-regen-user$' <(tail -n 2 "$FAKE_SUDO_LOG")
 check "av: the work directory was removed" \
@@ -1555,20 +1558,6 @@ else
     FAKE_BIN="$REAL_ROOT/bin" REGEN_USER="$REAL_USER" RUNNER_TEMP="$CONFINE/runner-temp" \
       REGEN_TOOLCHAIN="$REAL_ROOT/bin" REGEN_WORK_DIR="$CONFINE/work" \
       run_case "ay: a pnpmfile run as a real unprivileged user" 0 "$REPO_AY"
-    echo "DIAG ps before"
-    ps -o pid,ppid,uid,ruid,suid,stat,args -u "$REAL_USER" || true
-    echo "DIAG kill -9 -1"
-    sudo -n -u "$REAL_USER" -- kill -9 -1 2>&1 | head -n 3 || true
-    sleep 0.5
-    echo "DIAG ps after kill -9 -1"
-    ps -o pid,ppid,uid,ruid,suid,stat,args -u "$REAL_USER" || true
-    echo "DIAG which kill as user"
-    sudo -n -u "$REAL_USER" -- sh -c 'echo "PATH=$PATH"; command -v kill; ls -la /usr/bin/kill /bin/kill' 2>&1 || true
-    echo "DIAG builtin kill"
-    sudo -n -u "$REAL_USER" -- sh -c 'kill -9 -1; echo "rc=$?"' 2>&1 || true
-    sleep 0.5
-    echo "DIAG ps after builtin"
-    ps -o pid,ppid,uid,ruid,suid,stat,args -u "$REAL_USER" || true
     : > "$CONFINE_DONE"
     check "ay: the pnpmfile ran as the unprivileged user" \
       grep -qxF "pnpmfile user $REAL_USER" "$FAKE_CALL_LOG"

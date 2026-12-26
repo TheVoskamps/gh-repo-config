@@ -1129,12 +1129,16 @@ jobs:
                 ;;
             esac
           done < <(find "$REGEN_TOOLCHAIN" -type l -print0)
+          # sudo keeps this user's HOME, whose config REGEN_USER cannot
+          # read, so each copy runs with no environment but its PATH and a
+          # HOME that does not exist.
+          as_regen=(sudo -n -u "$REGEN_USER" -- env -i "PATH=$REGEN_TOOLCHAIN" HOME=/nonexistent)
           for i in "${!tools[@]}"; do
             if ! want="$(cd / && "${originals[$i]}" --version 2>/dev/null)" ||
-              ! got="$(cd / && sudo -n -u "$REGEN_USER" -- env "PATH=$REGEN_TOOLCHAIN" "${tools[$i]}" --version 2>/dev/null)" ||
+              ! got="$(cd / && "${as_regen[@]}" "${tools[$i]}" --version 2>/dev/null)" ||
               [ "$got" != "$want" ]; then
               echo "The original ${tools[$i]} printed $want; the copy, run as $REGEN_USER, printed:"
-              (cd / && sudo -n -u "$REGEN_USER" -- env "PATH=$REGEN_TOOLCHAIN" "${tools[$i]}" --version 2>&1) || true
+              (cd / && "${as_regen[@]}" "${tools[$i]}" --version 2>&1) || true
               echo "::error::$REGEN_USER cannot run the copy of ${tools[$i]} in $REGEN_TOOLCHAIN as its original runs; skipping the lockfile-regen pass."
               exit 0
             fi
@@ -1193,12 +1197,14 @@ jobs:
           # Kills every process REGEN_USER owns, in up to ten rounds, and
           # succeeds once `pgrep -c` counts none. It runs after every
           # regen, whatever its exit, since a regen script killed by a
-          # signal never runs its own kill. A failed sudo or pgrep prints no
-          # count, so it fails rather than reads as none left.
+          # signal never runs its own kill. The kill is the shell's: the
+          # procps kill on ubuntu-latest rejects a pid of -1. A failed sudo
+          # or pgrep prints no count, so it fails rather than reads as none
+          # left.
           contain_regen_user() {
             local count
             for _ in 1 2 3 4 5 6 7 8 9 10; do
-              sudo -n -u "$REGEN_USER" -- kill -9 -1 >/dev/null 2>&1 || true
+              sudo -n -u "$REGEN_USER" -- /bin/sh -c 'kill -9 -1' >/dev/null 2>&1 || true
               count="$(sudo -n -- pgrep -c -u "$REGEN_USER" 2>/dev/null)" || true
               if [ "$count" = 0 ]; then
                 return 0

@@ -297,7 +297,8 @@ UNCONTAINED=false
 
 # On exit, once npm or pnpm may have run as REGEN_USER, first kill every
 # process it owns, in up to ten rounds, so one forking as fast as it is
-# killed still counts as left, and none counts as left only once
+# killed still counts as left, with the shell's kill, since the procps kill
+# on ubuntu-latest rejects a pid of -1; none counts as left only once
 # `pgrep -c` prints 0, so a failed sudo or pgrep, which prints no count,
 # does not; then remove WORK and PINNED_PNPM_ROOT, and
 # write the git config back. The config file is removed first, so a
@@ -307,7 +308,7 @@ UNCONTAINED=false
 trap '
   if [ -n "$WORK" ]; then
     for _ in 1 2 3 4 5 6 7 8 9 10; do
-      sudo -n -u "$REGEN_USER" -- kill -9 -1 >/dev/null 2>&1
+      sudo -n -u "$REGEN_USER" -- /bin/sh -c "kill -9 -1" >/dev/null 2>&1
       if [ "$(sudo -n -- pgrep -c -u "$REGEN_USER" 2>/dev/null)" = 0 ]; then
         KILLED=true
         break
