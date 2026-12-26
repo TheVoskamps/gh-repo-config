@@ -113,6 +113,12 @@ export interface ConvergeResult {
     readonly url: string;
     readonly draft: boolean;
   };
+  /**
+   * Under `dryRun`, the PR a real run would open, present exactly when
+   * something differed and no PR was open: the branch it would merge into,
+   * and whether it would be opened as a draft.
+   */
+  readonly newPullRequest?: { readonly baseRef: string; readonly draft: boolean };
   /** `true` when nothing differed, so there is no PR to wait on. */
   readonly noop: boolean;
   /**
@@ -403,7 +409,12 @@ async function attemptConverge(
 
   if (treeSha === undefined) {
     if (existingPr === undefined) {
-      return { changed: changedPaths, noop: false, ...discarded };
+      return {
+        changed: changedPaths,
+        newPullRequest: { baseRef: defaultBranch, draft },
+        noop: false,
+        ...discarded,
+      };
     }
     const { number, url } = existingPr;
     const headSha = await branchHeadHoldingTree(client, owner, repo, baseSha, (head) =>

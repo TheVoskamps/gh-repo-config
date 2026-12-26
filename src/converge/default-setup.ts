@@ -30,7 +30,7 @@
  * its `codeql-required` and `analyze-swift` jobs, on the default branch.
  */
 import { setTimeout as wait } from "node:timers/promises";
-import type { CodeScanningClient } from "../github/code-scanning.js";
+import type { CodeScanningClient, DefaultBranchFile } from "../github/code-scanning.js";
 
 /**
  * The category prefix of every configuration the converger deletes. Both
@@ -58,6 +58,12 @@ const SHIPPED_WORKFLOW_JOBS: readonly RegExp[] = [
  * read on a repo whose Code Security this pass turned on.
  */
 export const CODE_SECURITY_ENABLE_RETRY_DELAYS_MS: readonly number[] = [2000, 4000, 8000];
+
+/**
+ * The waits, in milliseconds, before each re-read of a PR whose mergeability
+ * GitHub is still computing, which the first read of the PR starts.
+ */
+export const MERGEABILITY_RETRY_DELAYS_MS: readonly number[] = [1000, 2000, 4000];
 
 /** Options for {@link convergeDefaultSetup}. */
 export interface DefaultSetupOptions {
@@ -93,6 +99,30 @@ export interface DefaultSetupConvergeResult {
   readonly outcome: DefaultSetupOutcome;
   /** Why it was skipped (unavailability) or failed, or the prior state on change. */
   readonly reason?: string;
+}
+
+/**
+ * A PR a dry run found the real run would merge: the one carrying the
+ * converge's files, with the paths it changes, or any other of the
+ * converger's own, with its number and base branch.
+ */
+export type PreviewedMerge =
+  | { readonly kind: "converge"; readonly changed: readonly string[] }
+  | { readonly kind: "other"; readonly number: number; readonly baseRef: string };
+
+/** Options for {@link deleteStaleConfigurations}. */
+export interface StaleConfigurationsOptions {
+  /**
+   * The PRs the real run would have merged before this call, in merge order.
+   * Under `dryRun` the workflow is judged as those merges would leave it.
+   * Ignored otherwise, since a real deletion requires the workflow to be on
+   * the default branch.
+   */
+  readonly previewedMerges?: readonly PreviewedMerge[];
+  /** The waits before each re-read; {@link MERGEABILITY_RETRY_DELAYS_MS} by default. */
+  readonly retryDelaysMs?: readonly number[];
+  /** Waits `ms` milliseconds; a timer by default. */
+  readonly sleep?: (ms: number) => Promise<void>;
 }
 
 /** What {@link deleteStaleConfigurations} did. */
@@ -190,6 +220,52 @@ export async function convergeDefaultSetup(
   return { outcome: "changed", reason: priorReason };
 }
 
+/** Whether `content` is the shipped CodeQL workflow, as its job keys tell. */
+function isShippedWorkflow(content = ""): boolean {
+  return SHIPPED_WORKFLOW_JOBS.every((job) => job.test(content));
+}
+
+/**
+ * Whether the default branch, whose workflow is now `current`, would hold the
+ * shipped one after `options.previewedMerges`. The first merge that changes
+ * the workflow decides: a later one changing it too was based on the workflow
+ * that merge replaced, so it conflicts and GitHub refuses it. The converge's
+ * PR always leaves the shipped workflow where it changes that file. Throws
+ * when GitHub does not say in time whether a PR merges.
+ */
+async function shippedAfterMerges(
+  client: CodeScanningClient,
+  owner: string,
+  repo: string,
+  current: DefaultBranchFile,
+  options: StaleConfigurationsOptions,
+): Promise<boolean> {
+  const sleep = options.sleep ?? ((ms: number) => wait(ms));
+  for (const merge of options.previewedMerges ?? []) {
+    if (merge.kind === "converge") {
+      if (merge.changed.includes(CODEQL_WORKFLOW_PATH)) return true;
+      continue;
+    }
+    if (merge.baseRef !== current.branch) continue;
+    const read = () => client.readFileAfterMerge(owner, repo, merge.number, CODEQL_WORKFLOW_PATH);
+    let after = await read();
+    for (const ms of options.retryDelaysMs ?? MERGEABILITY_RETRY_DELAYS_MS) {
+      if (after.kind !== "computing") break;
+      await sleep(ms);
+      after = await read();
+    }
+    if (after.kind === "computing") {
+      throw new Error(
+        `GitHub has not computed whether ${owner}/${repo}#${merge.number} merges, so what its merge would leave cannot be previewed`,
+      );
+    }
+    if (after.kind === "read" && after.content !== current.content) {
+      return isShippedWorkflow(after.content);
+    }
+  }
+  return isShippedWorkflow(current.content);
+}
+
 /**
  * Delete each `/language:*` CodeQL configuration on the default branch
  * that holds an analysis GitHub lists as `deletable`, provided the shipped
@@ -215,11 +291,8 @@ export async function convergeDefaultSetup(
  *   `already-converged` outcome of {@link convergeDefaultSetup} in the same
  *   sweep put default setup at `not-configured`, or under `dryRun` would
  *   have. Otherwise this call reads the state itself.
- * @param workflowWouldMerge `true` when a real run would have merged the
- *   shipped workflow to the default branch before this call. Under `dryRun`
- *   the workflow then counts as there, so the categories returned are the
- *   ones that run would delete. Ignored otherwise, since a real deletion
- *   requires the workflow to be on the default branch.
+ * @param options the merges a dry run previews, and how long to wait for
+ *   GitHub to compute whether one of them goes through.
  */
 export async function deleteStaleConfigurations(
   client: CodeScanningClient,
@@ -227,7 +300,7 @@ export async function deleteStaleConfigurations(
   repo: string,
   dryRun: boolean,
   defaultSetupConfirmed: boolean,
-  workflowWouldMerge = false,
+  options: StaleConfigurationsOptions = {},
 ): Promise<StaleConfigurationsResult> {
   // Categories whose deletion chain ran to its end, in that order, and the
   // analyses a chain started from.
@@ -253,9 +326,10 @@ export async function deleteStaleConfigurations(
     }
 
     const workflow = await client.readDefaultBranchFile(owner, repo, CODEQL_WORKFLOW_PATH);
-    const content = workflow.content ?? "";
-    const shipped = SHIPPED_WORKFLOW_JOBS.every((job) => job.test(content));
-    if (!shipped && !(dryRun && workflowWouldMerge)) {
+    const shipped = dryRun
+      ? await shippedAfterMerges(client, owner, repo, workflow, options)
+      : isShippedWorkflow(workflow.content);
+    if (!shipped) {
       return {
         deleted: [],
         skipped: `the default branch has no ${CODEQL_WORKFLOW_PATH} with codeql-required and analyze-swift jobs`,

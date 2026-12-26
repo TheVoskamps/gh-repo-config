@@ -197,6 +197,7 @@ export {
   type AnalysesListResult,
   type AnalysisDeleteResult,
   type DefaultBranchFile,
+  type MergedFileResult,
 } from "./github/code-scanning.js";
 
 export {
@@ -204,9 +205,12 @@ export {
   deleteStaleConfigurations,
   STALE_CATEGORY_PREFIX,
   CODE_SECURITY_ENABLE_RETRY_DELAYS_MS,
+  MERGEABILITY_RETRY_DELAYS_MS,
   type DefaultSetupOptions,
   type DefaultSetupOutcome,
   type DefaultSetupConvergeResult,
+  type PreviewedMerge,
+  type StaleConfigurationsOptions,
   type StaleConfigurationsResult,
 } from "./converge/default-setup.js";
 

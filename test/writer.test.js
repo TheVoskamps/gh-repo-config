@@ -488,6 +488,7 @@ test("a dry run over a work branch with no open PR writes nothing and names the 
   assert.deepEqual(writes(fetch), []);
   assert.equal(result.pullRequest, undefined);
   assert.equal(result.outdatedPullRequest, undefined);
+  assert.deepEqual(result.newPullRequest, { baseRef: "main", draft: false });
   assert.deepEqual(result.discardedCommits, ["humansha"]);
 });
 
@@ -1227,6 +1228,25 @@ test("a sweeper-repo PR carrying the trust anchor is opened as a draft under man
   // The reviewer who finds a draft converger PR learns why from the body.
   assert.match(createdPr(fetch).body, /\*\*draft\*\*/);
   assert.match(createdPr(fetch).body, /mark it ready for review/);
+});
+
+test("a dry run reports the PR a real run would open as the draft it would be under manual", async () => {
+  for (const [sweeperUpdatePolicy, draft] of [
+    ["manual", true],
+    ["auto", false],
+  ]) {
+    const fetch = fakeFetch([
+      ...readRoutes({ treeEntries: {}, blobs: {} }),
+      ...writeRoutes({ openPr: [] }),
+    ]);
+    const client = new ContentsClient({ token: "t", fetch });
+    const result = await convergeRepoFiles(client, OWNER, REPO, true, {
+      ...SWEEPER_OPTIONS,
+      sweeperUpdatePolicy,
+    });
+    assert.deepEqual(result.newPullRequest, { baseRef: "main", draft }, sweeperUpdatePolicy);
+    assert.deepEqual(writes(fetch), []);
+  }
 });
 
 test("an absent policy drafts the anchor PR exactly as manual does (issue #92)", async () => {

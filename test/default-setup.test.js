@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import {
   CodeScanningClient,
   CODE_SECURITY_ENABLE_RETRY_DELAYS_MS,
+  MERGEABILITY_RETRY_DELAYS_MS,
   convergeDefaultSetup,
   deleteStaleConfigurations,
 } from "../dist/index.js";
@@ -579,13 +580,59 @@ test("stale configurations: a dry run applies the codeql.yml guard", async () =>
 test("stale configurations: a workflow that would merge passes the guard in a dry run alone", async () => {
   for (const workflow of [null, MATRIX_WORKFLOW]) {
     const { client: c, calls } = client(staleRepo("not-configured"), { workflow });
-    const dry = await deleteStaleConfigurations(c, "O", "r", true, false, true);
+    const options = {
+      previewedMerges: [{ kind: "converge", changed: [".github/workflows/codeql.yml"] }],
+    };
+    const dry = await deleteStaleConfigurations(c, "O", "r", true, false, options);
     assert.deepEqual(dry, { deleted: ["/language:python", "/language:actions"] });
-    const real = await deleteStaleConfigurations(c, "O", "r", false, false, true);
+    const real = await deleteStaleConfigurations(c, "O", "r", false, false, options);
     assert.deepEqual(real.deleted, []);
     assert.match(real.skipped, /codeql-required/);
     assert.deepEqual(deletes(calls), []);
   }
+});
+
+// A dry run over a default branch without the workflow, where PR 5 would
+// merge and land it. GitHub answers the first `computing` reads of that PR
+// with no mergeability.
+async function previewComputingMerge(computing) {
+  const repo = staleRepo("not-configured");
+  let reads = 0;
+  const { client: c } = client(
+    (url, method) => {
+      if (url === "https://api/repos/O/r/pulls/5") {
+        return ++reads > computing
+          ? resp(200, { mergeable: true, merge_commit_sha: "merged" })
+          : resp(200, { mergeable: null, merge_commit_sha: null });
+      }
+      if (url.endsWith("/contents/.github/workflows/codeql.yml?ref=merged")) {
+        return resp(200, { type: "file", content: SHIPPED_WORKFLOW });
+      }
+      return repo(url, method);
+    },
+    { workflow: null },
+  );
+  const waits = [];
+  const result = await deleteStaleConfigurations(c, "O", "r", true, false, {
+    previewedMerges: [{ kind: "other", number: 5, baseRef: "main" }],
+    sleep: async (ms) => {
+      waits.push(ms);
+    },
+  });
+  return { result, waits };
+}
+
+test("stale configurations: a dry run re-reads a PR until GitHub has computed whether it merges", async () => {
+  const { result, waits } = await previewComputingMerge(2);
+  assert.deepEqual(result, { deleted: ["/language:python", "/language:actions"] });
+  assert.deepEqual(waits, MERGEABILITY_RETRY_DELAYS_MS.slice(0, 2));
+});
+
+test("stale configurations: a dry run warns where GitHub never says whether a PR merges", async () => {
+  const { result, waits } = await previewComputingMerge(Infinity);
+  assert.deepEqual(result.deleted, []);
+  assert.match(result.warning, /not computed whether O\/r#5 merges/);
+  assert.deepEqual(waits, MERGEABILITY_RETRY_DELAYS_MS);
 });
 
 for (const status of [403, 404]) {

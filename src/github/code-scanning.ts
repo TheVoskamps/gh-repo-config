@@ -25,6 +25,9 @@
  * - `GET  /repos/{o}/{r}` and `GET /repos/{o}/{r}/contents/{path}` — read
  *   the default branch's name and the CodeQL workflow on it, which gates
  *   the stale-configuration deletion.
+ * - `GET  /repos/{o}/{r}/pulls/{number}` — read whether an open PR merges
+ *   cleanly and the commit GitHub test-merged it as, so a dry run can read
+ *   the CodeQL workflow that merge would leave.
  */
 
 /** Config for {@link CodeScanningClient}. */
@@ -117,8 +120,24 @@ export interface DefaultBranchFile {
   readonly content?: string;
 }
 
+/**
+ * One file as merging an open PR would leave it on the PR's base branch.
+ * `computing` means GitHub has not worked out yet whether the PR merges, and
+ * `conflicting` that it does not, so a merge call would be refused. `content`
+ * is absent when the path would hold no regular file.
+ */
+export type MergedFileResult =
+  | { readonly kind: "computing" }
+  | { readonly kind: "conflicting" }
+  | { readonly kind: "read"; readonly content?: string };
+
 interface RawRepo {
   readonly default_branch: string;
+}
+
+interface RawPullMergeability {
+  readonly mergeable: boolean | null;
+  readonly merge_commit_sha: string | null;
 }
 
 interface RawContentsFile {
@@ -217,33 +236,73 @@ export class CodeScanningClient {
       );
     }
     const branch = ((await repoRes.json()) as RawRepo).default_branch;
+    const content = await this.readFileAt(owner, repo, path, branch);
+    return content === undefined ? { branch } : { branch, content };
+  }
 
-    const url =
-      `${this.apiBase}/repos/${owner}/${repo}/contents/${path}` +
-      `?ref=${encodeURIComponent(branch)}`;
+  /**
+   * Read the file at `path` as merging the open PR `number` now would leave
+   * it, from the commit GitHub test-merged the PR as. Any non-ok status but a
+   * 404 on the file throws with GitHub's response body.
+   */
+  async readFileAfterMerge(
+    owner: string,
+    repo: string,
+    number: number,
+    path: string,
+  ): Promise<MergedFileResult> {
+    const res = await this.doFetch(`${this.apiBase}/repos/${owner}/${repo}/pulls/${number}`, {
+      headers: this.headers(),
+    });
+    if (!res.ok) {
+      throw new Error(
+        `Failed to read ${owner}/${repo}#${number}: ${res.status} ${res.statusText}: ${await res.text()}`,
+      );
+    }
+    const pr = (await res.json()) as RawPullMergeability;
+    if (pr.mergeable === false) {
+      return { kind: "conflicting" };
+    }
+    if (pr.mergeable === null || pr.merge_commit_sha === null) {
+      return { kind: "computing" };
+    }
+    const content = await this.readFileAt(owner, repo, path, pr.merge_commit_sha);
+    return content === undefined ? { kind: "read" } : { kind: "read", content };
+  }
+
+  /**
+   * Read the file at `path` on `ref`, a branch or commit SHA. `undefined` on
+   * a 404 or when the path is not a regular file; any other non-ok status
+   * throws with GitHub's response body.
+   */
+  private async readFileAt(
+    owner: string,
+    repo: string,
+    path: string,
+    ref: string,
+  ): Promise<string | undefined> {
+    const url = `${this.apiBase}/repos/${owner}/${repo}/contents/${path}?ref=${encodeURIComponent(ref)}`;
     const res = await this.doFetch(url, { headers: this.headers() });
     if (res.status === 404) {
-      return { branch };
+      return undefined;
     }
     if (!res.ok) {
       throw new Error(
-        `Failed to read ${path} from ${owner}/${repo}@${branch}: ${res.status} ${res.statusText}: ${await res.text()}`,
+        `Failed to read ${path} from ${owner}/${repo}@${ref}: ${res.status} ${res.statusText}: ${await res.text()}`,
       );
     }
     // A directory at that path returns an array.
     const body = (await res.json()) as RawContentsFile | readonly RawContentsFile[];
     if (Array.isArray(body)) {
-      return { branch };
+      return undefined;
     }
     const file = body as RawContentsFile;
     if (file.type !== "file" || file.content === undefined) {
-      return { branch };
+      return undefined;
     }
-    const content =
-      file.encoding === "base64"
-        ? Buffer.from(file.content, "base64").toString("utf8")
-        : file.content;
-    return { branch, content };
+    return file.encoding === "base64"
+      ? Buffer.from(file.content, "base64").toString("utf8")
+      : file.content;
   }
 
   /**

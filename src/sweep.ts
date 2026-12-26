@@ -79,9 +79,9 @@
  * not. It is cleanup, so it neither fails a repo nor withholds a stamp: an
  * error is a warning on that repo, and the next sweep tries again. Running
  * after the merge pass, it sees a `codeql.yml` a converger PR put on the
- * default branch this tick; a dry run, which merges nothing, tells it when
- * one would have. A stamp write that throws outright still fails the sweep,
- * once the deletion has run.
+ * default branch this tick; a dry run, which merges nothing, tells it which
+ * PRs the real run would have merged. A stamp write that throws outright
+ * still fails the sweep, once the deletion has run.
  */
 import {
   normalizeDefaultMode,
@@ -130,6 +130,7 @@ import {
   convergeDefaultSetup,
   deleteStaleConfigurations,
   type DefaultSetupConvergeResult,
+  type PreviewedMerge,
   type StaleConfigurationsResult,
 } from "./converge/default-setup.js";
 import {
@@ -559,6 +560,23 @@ async function settlePullRequest(
 }
 
 /**
+ * Whether the merge pass of a real run would merge the PR its file
+ * convergence would open, as a dry run's `written` describes it. A draft is
+ * held for a human, and on a PR just opened every required check is pending.
+ */
+async function newPullRequestWouldMerge(
+  mergeClient: MergeClient,
+  org: string,
+  repo: string,
+  written: ConvergeResult,
+): Promise<boolean> {
+  const opened = written.newPullRequest;
+  if (opened === undefined || opened.draft) return false;
+  const required = await mergeClient.getRequiredCheckContexts(org, repo, opened.baseRef);
+  return required.length === 0;
+}
+
+/**
  * One-line human-readable summary of a repo's {@link GhasConvergeResult},
  * for the sweep's per-repo log line — e.g. "3 changed, 2 already
  * converged, 1 skipped".
@@ -873,9 +891,9 @@ export interface SweepOptions {
    * repo's {@link convergeDefaultSetup} outcome this tick was `changed` or
    * `already-converged`; when it is `false` the callback must itself confirm
    * default setup is `not-configured` before deleting anything.
-   * `workflowWouldMerge` is `true` only under `dryRun`, on a repo whose PR
-   * with this tick's files the real run would have merged, so the callback
-   * can preview the deletion as if those files were on the default branch.
+   * `previewedMerges` holds, only under `dryRun`, the repo's PRs the real run
+   * would have merged, in merge order, so the callback can preview the
+   * deletion against the default branch those merges would leave.
    * A thrown error is recorded as the repo's warning. `runSweepFromEnv`
    * wires in the real {@link deleteStaleConfigurations}. A stub returning
    * nothing contributes no {@link SweepReport.staleConfigurationsResults}
@@ -884,7 +902,7 @@ export interface SweepOptions {
   readonly deleteStaleConfigurations?: (
     repo: string,
     defaultSetupConfirmed: boolean,
-    workflowWouldMerge: boolean,
+    previewedMerges: readonly PreviewedMerge[],
   ) => Promise<StaleConfigurationsResult | void> | StaleConfigurationsResult | void;
   /**
    * Injectable `protect-main` ruleset convergence step (issue #16). Runs
@@ -1220,6 +1238,8 @@ export async function runSweep(
   // wrote merged this tick. It can have changed the files that convergence
   // compared, so the ordering gate defers these repos to the next tick.
   const otherMergedThisTick = new Set<string>();
+  // Under a dry run, each repo's PRs the real run would merge, in order.
+  const previewedMerges = new Map<string, PreviewedMerge[]>();
   const mergeClient = options.mergeClient;
   if (mergeClient) {
     const appSlug = options.appSlug;
@@ -1243,6 +1263,14 @@ export async function runSweep(
       try {
         const prs = await mergeClient.listOwnOpenPullRequests(org, repo.repo, appSlug);
         const written = convergeResults.find((c) => c.repo === repo.repo)?.result;
+        const previewed: PreviewedMerge[] = [];
+        if (dryRun) previewedMerges.set(repo.repo, previewed);
+        // The real run lists the PR it just opened first, the list being
+        // newest first.
+        if (written && (await newPullRequestWouldMerge(mergeClient, org, repo.repo, written))) {
+          previewed.push({ kind: "converge", changed: written.changed });
+          log(`  ${repo.repo}: [dry-run] the PR it would open would be merged`);
+        }
         for (const pr of prs) {
           // Still listed when a dry run left it open, or when the list lags
           // behind the close.
@@ -1264,6 +1292,11 @@ export async function runSweep(
               written === undefined ||
               pr.number === (written.pullRequest ?? written.outdatedPullRequest)?.number;
             (landsFiles ? mergedThisTick : otherMergedThisTick).add(repo.repo);
+            previewed.push(
+              written !== undefined && landsFiles
+                ? { kind: "converge", changed: written.changed }
+                : { kind: "other", number: pr.number, baseRef: pr.baseRef },
+            );
           } else {
             awaitingChecks.push(attempt);
           }
@@ -1388,15 +1421,12 @@ export async function runSweep(
     for (const { repo } of managedRepos) {
       const outcome = defaultSetupResults.find((entry) => entry.repo === repo)?.result.outcome;
       const defaultSetupConfirmed = outcome === "changed" || outcome === "already-converged";
-      // On a repo whose file convergence did not complete, a PR that would
-      // merge is not one holding this tick's files.
-      const workflowWouldMerge = dryRun && mergedThisTick.has(repo) && !fileNotConverged.has(repo);
       let result: StaleConfigurationsResult | void;
       try {
         result = await deleteStaleConfigurationsStep(
           repo,
           defaultSetupConfirmed,
-          workflowWouldMerge,
+          previewedMerges.get(repo) ?? [],
         );
       } catch (err) {
         result = { deleted: [], warning: err instanceof Error ? err.message : String(err) };
@@ -1668,16 +1698,11 @@ export async function runSweepFromEnv(env: NodeJS.ProcessEnv = process.env): Pro
     deleteStaleConfigurations: (
       repo: string,
       defaultSetupConfirmed: boolean,
-      workflowWouldMerge: boolean,
+      previewedMerges: readonly PreviewedMerge[],
     ) =>
-      deleteStaleConfigurations(
-        codeScanningClient,
-        org,
-        repo,
-        dryRun,
-        defaultSetupConfirmed,
-        workflowWouldMerge,
-      ),
+      deleteStaleConfigurations(codeScanningClient, org, repo, dryRun, defaultSetupConfirmed, {
+        previewedMerges,
+      }),
     // The real `protect-main` ruleset convergence step (issue #16). Runs
     // in the ordering-gated pass after the merge pass: create/converge
     // the ruleset (or delete-and-defer when an org ruleset governs).
