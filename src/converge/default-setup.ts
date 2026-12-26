@@ -118,7 +118,12 @@ export type PreviewedMerge =
       readonly reason: string;
     };
 
-/** Options for {@link deleteStaleConfigurations}. */
+/**
+ * What a dry run tells {@link deleteStaleConfigurations} about the merges it
+ * did not make. The real run merges before it deletes, so a dry run that
+ * judged the default branch as it stands would misreport the deletion where
+ * one of those merges lands or removes the shipped CodeQL workflow.
+ */
 export interface StaleConfigurationsOptions {
   /**
    * The PRs the real run would have merged before this call, in merge order,
@@ -272,12 +277,14 @@ async function shippedAfterMerges(
  * deletable analysis. Under `dryRun` nothing is deleted and the categories
  * the first pass would start from are returned.
  *
- * Default setup in any other state than `not-configured`, or a missing
- * workflow, returns `skipped` before anything is listed, and so does a
- * 403/404 on the default-setup read. A 403/404 on a list, or on any
- * deletion, returns `skipped` too. It never throws: any other error returns
- * `warning` with the error's message, and so does a list that still shows
- * as deletable an analysis this call already started a deletion from,
+ * A default-setup read that finds any other state than `not-configured`, or
+ * a default branch without the shipped workflow, returns `skipped` before
+ * anything is listed, and so does a 403/404 on that read. Under `dryRun` the
+ * workflow is judged as `options.previewedMerges` would leave it, so one
+ * that only a previewed merge lands does not skip. A 403/404 on a list, or
+ * on any deletion, returns `skipped` too. It never throws: any other error
+ * returns `warning` with the error's message, and so does a list that still
+ * shows as deletable an analysis this call already started a deletion from,
  * naming the analysis and its category.
  *
  * @param defaultSetupConfirmed `true` when a `changed` or

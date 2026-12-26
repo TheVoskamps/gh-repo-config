@@ -225,7 +225,9 @@ export class CodeScanningClient {
   /**
    * Read the file at `path` on `ref`, a branch or commit SHA. `undefined` on
    * a 404 or when the path is not a regular file; any other non-ok status
-   * throws with GitHub's response body.
+   * throws with GitHub's response body. The ref is the caller's because a dry
+   * run judges the file a merge would leave, which is on no branch yet, only
+   * on the commit GitHub test-merged the PR as.
    */
   async readFileAt(
     owner: string,
