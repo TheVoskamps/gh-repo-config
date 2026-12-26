@@ -1,0 +1,17 @@
+{
+  "name": "protect-automerge-branches",
+  "target": "branch",
+  "enforcement": "active",
+  "conditions": {
+    "ref_name": {
+      "include": [
+        "refs/heads/dependabot/**/*",
+        "refs/heads/gh-repo-config/*",
+        "refs/heads/changeset-release/*"
+      ],
+      "exclude": []
+    }
+  },
+  "bypass_actors": [],
+  "rules": [{ "type": "creation" }, { "type": "update" }]
+}

@@ -92,3 +92,18 @@ test("listRulesets requests includes_parents so an inherited org ruleset is visi
   await c.listRulesets("O", "r");
   assert.ok(calls.some((x) => x.url.includes("includes_parents=true")));
 });
+
+test("readAppId resolves a slug to its App ID, and a 404 to undefined", async () => {
+  const { client: c, calls } = client((url) => {
+    if (url === "https://api/apps/known-app") return jsonResp(200, { id: 333, slug: "known-app" });
+    if (url === "https://api/apps/%3Cplaceholder%3E") return jsonResp(404, {});
+  });
+  assert.equal(await c.readAppId("known-app"), 333);
+  assert.equal(await c.readAppId("<placeholder>"), undefined);
+  assert.equal(calls.length, 2);
+});
+
+test("readAppId throws on any other failed read, naming the slug", async () => {
+  const { client: c } = client(() => jsonResp(500, {}));
+  await assert.rejects(() => c.readAppId("known-app"), /Failed to read App known-app: 500/);
+});

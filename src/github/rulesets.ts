@@ -1,7 +1,6 @@
 /**
- * A thin GitHub REST client for the `protect-main` repository ruleset
- * (issue #16) plus the org-installation lookup the ruleset's App bypass
- * actors need.
+ * A thin GitHub REST client for the repository rulesets the converger
+ * owns, plus the App lookups their bypass actors need.
  *
  * Zero runtime dependencies, mirroring the other `src/github/` clients:
  * built-in `fetch` (Node >=22), bearer-token auth, injectable
@@ -17,6 +16,8 @@
  * - `GET  /orgs/{org}/installations` — resolve App slug → app_id for the
  *   bypass-actor entries, and each installation's granted permissions
  *   for the PR-automation App preflight (paginated).
+ * - `GET  /apps/{slug}` — resolve the slug of an App the org has not
+ *   installed to its app_id.
  */
 
 /** Config for {@link RulesetsClient}. */
@@ -99,7 +100,7 @@ export type RulesetWriteResult =
   /** A 422 naming code_quality — caller retries with the rule dropped. */
   | { readonly kind: "code-quality-422" };
 
-/** Reads and converges the `protect-main` ruleset for one repo at a time. */
+/** Reads and writes one repo's rulesets at a time, and resolves App slugs. */
 export class RulesetsClient {
   private readonly token: string;
   private readonly apiBase: string;
@@ -263,6 +264,24 @@ export class RulesetsClient {
       }
     }
     return out;
+  }
+
+  /**
+   * The app_id of the App with this slug, installed on the org or not, via
+   * `GET /apps/{slug}`. `undefined` on a 404, which GitHub also answers for
+   * a private App the token cannot see. Any other non-ok status throws, so
+   * an outage is never read as a wrong slug.
+   */
+  async readAppId(slug: string): Promise<number | undefined> {
+    const url = `${this.apiBase}/apps/${encodeURIComponent(slug)}`;
+    const res = await this.doFetch(url, { headers: this.headers() });
+    if (res.status === 404) {
+      return undefined;
+    }
+    if (!res.ok) {
+      throw new Error(`Failed to read App ${slug}: ${res.status} ${res.statusText}`);
+    }
+    return ((await res.json()) as { readonly id: number }).id;
   }
 }
 

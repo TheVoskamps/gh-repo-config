@@ -22,7 +22,7 @@ Each decision below holds today, with the reason it was taken.
 
 ### The standard is converged, never scaffolded
 
-Every sweep reads each managed repo's settings, ruleset and files,
+Every sweep reads each managed repo's settings, rulesets and files,
 compares them with the state it would write, and writes only what
 differs, so a repo that has drifted is brought back and an
 already-converged repo gets no write at all. A
@@ -216,8 +216,7 @@ Each converged repo carries two stamps, each an org custom property.
 `gh-repo-config-version` holds the converger version that was applied
 and a hash of the org's `gh-repo-config.json` as that run read it:
 `<version>+cfg.<hash>`, the hash being the first 8 hex digits of the
-SHA-256 of the file's bytes. A sweep that runs with no config file
-stamps the bare version.
+SHA-256 of the file's bytes.
 
 `gh-repo-config-repo-file-hash` holds the hash of the repo's own
 settings file, `.github/gh-repo-config.json`, as the converge read it on
@@ -227,7 +226,8 @@ the file's bytes. It is unset on a repo with no such file.
 The sweep skips a repo when all of these hold:
 
 - its version stamp is at or past the running version;
-- where there is a config file, that stamp carries its current hash;
+- that stamp carries the current hash of the org's
+  `gh-repo-config.json`;
 - its settings-file stamp is the hash of the file as it now is, or is
   unset where the repo has no file.
 
@@ -273,9 +273,10 @@ the repo is not and does not.
 ### A failed concern does not stop the others
 
 Within a repo, the file convergence, the security settings, the CodeQL
-default-setup write and the `do-not-merge` label step each run in their
-own error scope: a failure in one is recorded against the repo and the
-others still run. The `protect-main` ruleset step, which follows them,
+default-setup write, the `do-not-merge` label step and the
+`protect-automerge-branches` ruleset step each run in their own error
+scope: a failure in one is recorded against the repo and the others
+still run. The `protect-main` ruleset step, which follows them,
 does not run for that repo, and the repo is left unstamped so the next
 tick retries it. A setting a repo's
 plan does not entitle it to is reported and skipped rather than failed.
@@ -348,6 +349,49 @@ standard check. This is how a check from a workflow only one repo has
 becomes required there, without a second, hand-made ruleset beside
 `protect-main`.
 
+### Only the Apps that own an automerge branch can write to it
+
+The automated merges waive the required review, and they recognise
+their own pull requests by the author recorded on each commit, a field
+anyone can set. Left unguarded, a branch whose pull request merges
+unattended would let any account with write access push a commit under
+a forged author and have it merged unreviewed.
+
+The sweep therefore converges a second ruleset,
+`protect-automerge-branches`, on each managed repo. It covers the
+branches matching `dependabot/**/*`, `gh-repo-config/*`, which holds the
+converger's own work branch, and `changeset-release/*`. Its rules block
+creating a matching branch and pushing to one. Its bypass actors are the
+converger App, Dependabot and the org's PR-automation App, each
+bypassing always, and no role and no person: those Apps alone create
+and push to these branches. It has no deletion rule, so the ruleset
+stops nobody from deleting one.
+
+The org's `gh-repo-config.json` names the Apps, under
+`converger-identity`, `dependabot-identity` and
+`pr-automation-identity`, and the sweep resolves each name to the App ID
+a bypass actor takes. The converger's and the PR-automation App's come
+from the org's installations, and Dependabot's from
+`GET /apps/{app-name}`, which needs no installation on the org. A
+ruleset written with an App missing from its bypass list would lock that
+App out of its own branches, so a sweep, dry run included, fails before
+it reads any repo when `converger-identity.app-name` is not the App the
+sweep runs as, or when one of the names resolves to no App ID.
+
+The ruleset differs from `protect-main` in these ways:
+
+- **It does not wait for the converger pull request to merge.**
+  `protect-main` requires status checks, so the sweep converges it only
+  once the default branch holds the files that run converged. This
+  ruleset requires no check, so the sweep converges it on every repo it
+  converges, beside the security settings and the label, whether or not
+  the repo's converger pull request has merged.
+- **Its bypass list is exact.** A bypass actor an operator added is
+  removed by the next converge, since each one is a way onto a branch
+  that merges unreviewed.
+- **No org-level ruleset stands in for it.** The sweep converges it on a
+  repo whose default branch an org-level ruleset governs too.
+
 ### CodeQL advanced setup, and default setup off
 
 Every managed repo gets the advanced-setup CodeQL workflow, which
@@ -372,7 +416,7 @@ confirm not-configured, the deletion reads the state itself, and a
 response that carries no state does not count as not-configured.
 
 The deletion is cleanup, and nothing the sweep delivers depends on it:
-the files, the settings, the ruleset and default setup at
+the files, the settings, the rulesets and default setup at
 not-configured are in place whether or not the old configurations are
 gone. It therefore runs last in every sweep, after the merges and the
 stamps, on every managed repo whose settings file was read, a repo

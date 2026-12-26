@@ -16,7 +16,8 @@ copy of the public template
   force-adds it once; a tracked file is no longer subject to the ignore
   rule, so every later edit is committed as usual.
 - `gh-repo-config.example.json` — the starting content of
-  `gh-repo-config.json`.
+  `gh-repo-config.json`: a complete config, with a placeholder in angle
+  brackets wherever one of your org's App slugs goes.
 - `scripts/consumer-init.sh` — creates this repo from the template, as
   a private repo: it adds the template as the `upstream` remote and
   merges `upstream/main` once with `--allow-unrelated-histories`, since
@@ -70,15 +71,20 @@ login.
 2. **Register the org's two GitHub Apps**, both owned by the org and
    installed on all of its repositories:
    - the converger App, which renders, opens, and merges the converger
-     PRs, converges repo settings and the `protect-main` ruleset, and
-     reads and writes the org custom properties;
+     PRs, converges repo settings and the `protect-main` and
+     `protect-automerge-branches` rulesets, and reads and writes the org
+     custom properties;
    - the PR-automation App, which the rendered workflows run as on
      every managed repo when they rebase and merge pull requests, or
      tag a version change.
 
-   Then name the PR-automation App in `gh-repo-config.json` under
-   `pr-automation-identity` (see "Org config keys" below), and commit
-   and push that change to the default branch.
+   Then replace the placeholders in `gh-repo-config.json`, each value
+   in angle brackets, with the Apps' slugs: the converger App's
+   under `converger-identity`, and the PR-automation App's under
+   `pr-automation-identity`, in `app-name` and in `bot-slug` (see "Org
+   config keys" below). Commit and push that change to the default
+   branch. A sweep run with a placeholder still in the file fails
+   before it reads any repo.
 
 3. **Set the secrets and the org custom properties.**
    - Org secrets `CONVERGER_APP_CLIENT_ID` and
@@ -165,8 +171,11 @@ is narrowed three ways:
 
 ## Org config keys
 
-`gh-repo-config.json` is one JSON object. The sweep fails the tick on a
-malformed value, naming the key, and warns on a key it does not know.
+`gh-repo-config.json` is one JSON object, and the sweep does not run
+without it: a tick fails before it reads any repo when the file is
+missing. The sweep fails the tick on a malformed value, naming the key,
+and warns on a key it does not know. `converger-identity` and
+`dependabot-identity` are required, and every other key is optional.
 
 A merged change to `gh-repo-config.json` starts a sweep run that
 re-converges every managed repo, with no converger release: a push to
@@ -238,6 +247,47 @@ Absent means the latest release, resolved at each tick.
 }
 ```
 
+### `converger-identity`
+
+Your org's converger App, the App this repo's sweep runs as. Required:
+a config without it fails the tick.
+
+- `app-name` — the App's slug. The sweep adds it as a bypass actor on
+  each managed repo's `protect-main` and `protect-automerge-branches`
+  rulesets. The second lets only the Apps this file names create and
+  push to the branches whose pull requests merge unattended.
+
+A name that is not the slug of the App the sweep runs as, the one whose
+`CONVERGER_APP_CLIENT_ID` the sweep workflow mints its token from, fails
+the tick before any repo is read.
+
+```json
+{
+  "converger-identity": {
+    "app-name": "acme-repo-config-converger"
+  }
+}
+```
+
+### `dependabot-identity`
+
+The App that opens Dependabot's pull requests. Required: a config
+without it fails the tick.
+
+- `app-name` — the App's slug, which is `dependabot` on github.com. The
+  sweep adds it as a bypass actor on each managed repo's
+  `protect-automerge-branches` ruleset.
+
+A name that is not an App's slug fails the tick before any repo is read.
+
+```json
+{
+  "dependabot-identity": {
+    "app-name": "dependabot"
+  }
+}
+```
+
 ### `pr-automation-identity`
 
 Your org's PR-automation App. All four sub-keys are required together.
@@ -246,7 +296,7 @@ other org can install, so every other org sets it.
 
 - `app-name` — the App's slug. The rendered PR-automation workflows run
   as it, and the sweep adds it as a bypass actor on each managed repo's
-  `protect-main` ruleset.
+  `protect-main` and `protect-automerge-branches` rulesets.
 - `app-client-id-secret` — the name of the org secret holding the App's
   Client ID.
 - `app-private-key-secret` — the name of the org secret holding the

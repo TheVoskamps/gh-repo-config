@@ -13,7 +13,7 @@
  * finds there.
  *
  * These are the only files whose whole content comes from outside this
- * repo. Every other payload, and the ruleset, is canonical in `assets/`,
+ * repo. Every other payload, and each ruleset, is canonical in `assets/`,
  * where the org config and a repo's own settings file
  * (`../config/repo-config.ts`) fill in only the parts the converger makes
  * configurable.

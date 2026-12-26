@@ -1,0 +1,8 @@
+{
+  "converger-identity": {
+    "app-name": "test-converger"
+  },
+  "dependabot-identity": {
+    "app-name": "test-dependabot"
+  }
+}

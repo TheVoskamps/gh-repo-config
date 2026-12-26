@@ -7,15 +7,16 @@
 //              org custom properties that drive it, applying the
 //              precedence table + version, config-hash and
 //              settings-hash skip, converging each due repo's files,
-//              GHAS/merge-button settings and do-not-merge label,
-//              stamping processed repos, merging the converger's own
-//              green open PRs, and deleting the stale CodeQL
+//              GHAS/merge-button settings, do-not-merge label and
+//              rulesets, stamping processed repos, merging the
+//              converger's own green open PRs, and deleting the stale CodeQL
 //              configurations of every managed repo whose settings
 //              file was read. Reads config from
 //              the environment (GH_REPO_CONFIG_ORG, GH_REPO_CONFIG_TOKEN,
-//              GH_REPO_CONFIG_APP_SLUG, optional GH_REPO_CONFIG_DRY_RUN,
-//              optional GH_REPO_CONFIG_FILE — the per-org config file
-//              (#91) — and optional GH_REPO_CONFIG_SWEEPER_REPO, the
+//              GH_REPO_CONFIG_APP_SLUG, GH_REPO_CONFIG_FILE — the
+//              per-org config file — optional
+//              GH_REPO_CONFIG_DRY_RUN and optional
+//              GH_REPO_CONFIG_SWEEPER_REPO, the
 //              owner/repo the sweep runs from); intended to be invoked by
 //              the sweep workflow, which mints the App installation
 //              token.
@@ -28,7 +29,9 @@
 //              run by the sweep workflow between the token mint and the
 //              sweep.
 import {
+  AUTOMERGE_RULESET_NAME,
   CURRENT_VERSION,
+  RULESET_NAME,
   describeConvergeResult,
   describeDefaultModeProvenanceFailure,
   describeLabelResult,
@@ -125,8 +128,12 @@ switch (command) {
           console.log(`  ${repo}: ${describeLabelResult(result, report.dryRun)}`);
         }
       }
-      // protect-main ruleset convergence outcome (issue #16).
-      for (const { repo, result } of report.rulesetResults) {
+      // Ruleset convergence outcomes, one line per ruleset the sweep
+      // converged on the repo.
+      for (const { name, repo, result } of [
+        ...report.automergeRulesetResults.map((r) => ({ name: AUTOMERGE_RULESET_NAME, ...r })),
+        ...report.rulesetResults.map((r) => ({ name: RULESET_NAME, ...r })),
+      ]) {
         const extra = [];
         if (result.changedFields && result.changedFields.length > 0) {
           extra.push(`changed: ${result.changedFields.join(", ")}`);
@@ -136,7 +143,7 @@ switch (command) {
           extra.push(`uninstalled bypass App(s): ${result.uninstalledApps.join(", ")}`);
         }
         console.log(
-          `  ${repo}: protect-main ruleset ${result.outcome}` +
+          `  ${repo}: ${name} ruleset ${result.outcome}` +
             (extra.length > 0 ? ` (${extra.join("; ")})` : ""),
         );
       }

@@ -1,3 +1,15 @@
 {
-  "sweeper-update-policy": "manual"
+  "sweeper-update-policy": "manual",
+  "converger-identity": {
+    "app-name": "<your-converger-app-slug>"
+  },
+  "dependabot-identity": {
+    "app-name": "dependabot"
+  },
+  "pr-automation-identity": {
+    "app-name": "<your-pr-automation-app-slug>",
+    "app-client-id-secret": "AUTOMERGE_APP_CLIENT_ID",
+    "app-private-key-secret": "AUTOMERGE_APP_PRIVATE_KEY",
+    "bot-slug": "<your-pr-automation-app-slug>[bot]"
+  }
 }

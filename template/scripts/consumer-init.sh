@@ -179,4 +179,4 @@ gh workflow disable "$WORKFLOW" --repo "$repo" ||
   die "disabling ${WORKFLOW} failed; disable it by hand: gh workflow disable ${WORKFLOW} --repo ${repo}"
 
 echo "Created ${repo} in ./${name} with ${TARGET_PATH} from ${tag}, disabled."
-echo "Set up the Apps, secrets and custom properties, then run: gh workflow enable ${WORKFLOW} --repo ${repo}"
+echo "Set up the Apps, replace the <...> App slugs in ${CONFIG_FILE}, and set up the secrets and custom properties. Then run: gh workflow enable ${WORKFLOW} --repo ${repo}"

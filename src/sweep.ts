@@ -57,7 +57,9 @@
  * default-setup convergence step (issue #16) is a third such
  * pure-API concern in that same branch. The label convergence step, which
  * creates the label the PR-automation workflows read, is another pure-API
- * concern in that branch.
+ * concern in that branch, and so is the `protect-automerge-branches`
+ * ruleset convergence step, which requires no status check and so waits for
+ * no PR.
  *
  * The `protect-main` ruleset convergence step (issue #16) is different:
  * it runs in a SEPARATE pass AFTER the merge pass, because it must not
@@ -70,7 +72,7 @@
  * other converger-authored PR, is DEFERRED (ruleset skipped) and
  * NOT stamped this tick; the next tick retries. This ordering gate
  * applies only when a ruleset step is injected — without one, every repo
- * whose file/GHAS/default-setup/label converge steps succeeded is stamped,
+ * whose converge steps in that branch all succeeded is stamped,
  * less a repo whose merge pass threw and a private repo left unstamped
  * because its `gh-repo-config-private-code-security` value did not resolve.
  *
@@ -142,14 +144,20 @@ import {
 } from "./github/labels.js";
 import { RulesetsClient, type RulesetsClientOptions } from "./github/rulesets.js";
 import {
+  AUTOMERGE_RULESET_NAME,
+  RULESET_NAME,
+  convergeProtectAutomergeBranches,
   convergeProtectMainRuleset,
   type AppBypass,
   type RulesetConvergeResult,
 } from "./converge/ruleset.js";
-import { assertPrAutomationPermissions } from "./converge/app-permissions.js";
+import {
+  assertConvergerIdentity,
+  assertPrAutomationPermissions,
+  requireAppId,
+} from "./converge/app-permissions.js";
 import { DEFAULT_PR_AUTOMATION_IDENTITY, type OrgRenderOptions } from "./converge/render.js";
 import {
-  DEFAULT_ORG_CONFIG,
   assertVersionPinSatisfied,
   parseSweeperRepo,
   readOrgConfig,
@@ -214,7 +222,7 @@ export interface SweepWouldOpenResult extends NewCommitResult {
   readonly repo: string;
 }
 
-/** One repo's `protect-main` ruleset convergence outcome, keyed by repo name. */
+/** The convergence outcome of one of a repo's rulesets, keyed by repo name. */
 export interface SweepRulesetResult {
   readonly repo: string;
   readonly result: RulesetConvergeResult;
@@ -305,6 +313,14 @@ export interface SweepReport {
    */
   readonly labelResults: readonly SweepLabelResult[];
   /**
+   * Per-repo `protect-automerge-branches` ruleset convergence outcome —
+   * created / updated / unchanged. Only present for repos whose
+   * `convergeAutomergeRuleset` step returned a result, which includes repos
+   * in {@link SweepReport.rulesetDeferred}: this ruleset does not wait for
+   * the file PR.
+   */
+  readonly automergeRulesetResults: readonly SweepRulesetResult[];
+  /**
    * Per-repo `protect-main` ruleset convergence outcome (issue #16) —
    * created / updated / unchanged / org-governed, plus any uninstalled
    * bypass Apps and whether `code_quality` was skipped. Only present for
@@ -355,8 +371,8 @@ export interface SweepReport {
    * Repos that did not end the sweep successfully: the repo's settings file
    * could not be read or is invalid, or the old stamp could not be cleared
    * (and so nothing was converged), a converge step
-   * (file, GHAS, default-setup, label or ruleset) threw or returned a `failed`
-   * outcome, convergence succeeded but the subsequent `stampVersion` batch
+   * (file, GHAS, default-setup, label or either ruleset) threw or
+   * returned a `failed` outcome, convergence succeeded but the subsequent `stampVersion` batch
    * write for that repo failed, or that repo's merge-pass work (listing or
    * evaluating/merging its open PRs) threw an unexpected error. This
    * sweep stamps none of them, and the next one must retry each. A repo
@@ -726,9 +742,9 @@ export function describeLabelResult(result: LabelConvergeResult, dryRun: boolean
 
 /**
  * One-line human-readable summary of a repo's
- * {@link RulesetConvergeResult}.
+ * {@link RulesetConvergeResult} for the ruleset called `name`.
  */
-function describeRulesetResult(result: RulesetConvergeResult): string {
+function describeRulesetResult(name: string, result: RulesetConvergeResult): string {
   const extras: string[] = [];
   if (result.codeQualitySkipped) {
     extras.push("code quality: skipped (rule type not available)");
@@ -739,16 +755,16 @@ function describeRulesetResult(result: RulesetConvergeResult): string {
   let head: string;
   switch (result.outcome) {
     case "created":
-      head = "protect-main ruleset: created";
+      head = `${name} ruleset: created`;
       break;
     case "updated":
-      head = `protect-main ruleset: updated (changed: ${(result.changedFields ?? []).join(", ")})`;
+      head = `${name} ruleset: updated (changed: ${(result.changedFields ?? []).join(", ")})`;
       break;
     case "unchanged":
-      head = "protect-main ruleset: unchanged";
+      head = `${name} ruleset: unchanged`;
       break;
     case "org-governed":
-      head = `protect-main ruleset: ${result.reason ?? "org-governed"}`;
+      head = `${name} ruleset: ${result.reason ?? "org-governed"}`;
       break;
   }
   return [head, ...extras].join("; ");
@@ -846,8 +862,7 @@ export interface SweepOptions {
    * The org config file's hash (`OrgConfig.configHash`). It is part of
    * the value converged repos are stamped with, and a managed repo whose
    * stamp carries another hash, or none, is converged at any version.
-   * Absent means no config file: stamps are the bare version and carry no
-   * config hash to compare.
+   * Absent, stamps are the bare version and no config hash is compared.
    */
   readonly configHash?: string;
   /**
@@ -939,14 +954,28 @@ export interface SweepOptions {
    * {@link converge}, {@link convergeGhas} and {@link convergeDefaultSetup}
    * in the same `converge`-decision branch, in its own try/catch so a
    * thrown error does not discard the other steps' results. That error
-   * marks the repo `failed` and skips the ruleset step and stamping, so the
-   * next sweep retries the repo. `runSweepFromEnv` wires in the real
-   * {@link convergeDoNotMergeLabel}. A stub returning nothing contributes
-   * no {@link SweepReport.labelResults} entry.
+   * marks the repo `failed` and skips the {@link convergeRuleset} step and
+   * stamping, so the next sweep retries the repo. `runSweepFromEnv` wires
+   * in the real {@link convergeDoNotMergeLabel}. A stub returning nothing
+   * contributes no {@link SweepReport.labelResults} entry.
    */
   readonly convergeLabel?: (
     repo: string,
   ) => Promise<LabelConvergeResult | void> | LabelConvergeResult | void;
+  /**
+   * Injectable `protect-automerge-branches` ruleset convergence step. A pure
+   * API mutation run alongside {@link convergeLabel} in the same
+   * `converge`-decision branch, in its own try/catch, so it runs whatever
+   * the other steps did and whether or not the repo's converger PR has
+   * merged. A thrown error marks the repo `failed` and skips the
+   * {@link convergeRuleset} step and stamping, so the next sweep retries the
+   * repo. `runSweepFromEnv` wires in the real
+   * {@link convergeProtectAutomergeBranches}. A stub returning nothing
+   * contributes no {@link SweepReport.automergeRulesetResults} entry.
+   */
+  readonly convergeAutomergeRuleset?: (
+    repo: string,
+  ) => Promise<RulesetConvergeResult | void> | RulesetConvergeResult | void;
   /**
    * Injectable stale `/language:*` configuration deletion, run after
    * stamping over every managed repo whose settings file was read, whether
@@ -987,9 +1016,9 @@ export interface SweepOptions {
    * wires in the real {@link convergeProtectMainRuleset}.
    *
    * When this option is **omitted**, there is no ruleset pass and no
-   * ordering gate: stamping is gated on the file/GHAS/default-setup/label
-   * converge steps, on the merge pass not throwing, and on a private
-   * repo's `gh-repo-config-private-code-security` value resolving. A
+   * ordering gate: stamping is gated on the steps of the
+   * `converge`-decision branch, on the merge pass not throwing, and on a
+   * private repo's `gh-repo-config-private-code-security` value resolving. A
    * thrown error marks the repo `failed` and skips stamping. `repoConfig` is
    * the repo's own settings, from the same read {@link converge} was handed.
    */
@@ -1056,6 +1085,7 @@ export async function runSweep(
   const convergeGhas = options.convergeGhas ?? (() => {});
   const convergeDefaultSetupStep = options.convergeDefaultSetup ?? (() => {});
   const convergeLabel = options.convergeLabel ?? (() => {});
+  const convergeAutomergeRuleset = options.convergeAutomergeRuleset ?? (() => {});
   const deleteStaleConfigurationsStep = options.deleteStaleConfigurations;
   const convergeRulesetStep = options.convergeRuleset;
   const dryRun = options.dryRun ?? false;
@@ -1088,6 +1118,7 @@ export async function runSweep(
   const ghasResults: SweepGhasResult[] = [];
   const defaultSetupResults: SweepDefaultSetupResult[] = [];
   const labelResults: SweepLabelResult[] = [];
+  const automergeRulesetResults: SweepRulesetResult[] = [];
   const rulesetResults: SweepRulesetResult[] = [];
   const rulesetDeferred: string[] = [];
   const rulesetUnknown: string[] = [];
@@ -1098,8 +1129,9 @@ export async function runSweep(
   // tick after the property is provisioned converges them again.
   const codeSecurityUnresolvedRepos = new Set<string>();
   // Repos whose per-repo converge steps (file + GHAS + default-setup +
-  // label) all succeeded this tick — the ones the ruleset pass below runs
-  // on, and the stamp candidates, pending the ruleset ordering gate and less
+  // label + automerge ruleset) all succeeded this tick — the ones the
+  // `protect-main` ruleset pass below runs on, and the stamp candidates,
+  // pending the ruleset ordering gate and less
   // a repo the merge pass throws on (which that pass removes from this list)
   // and `codeSecurityUnresolvedRepos`. Kept as an ordered list plus a
   // per-repo record of whether the file convergence was a no-op (no PR to
@@ -1279,6 +1311,23 @@ export async function runSweep(
         markFailed(results, repo.repo, `label convergence failed: ${msg}`);
       }
 
+      // `protect-automerge-branches` convergence: a pure API mutation,
+      // independent concern in its own try/catch alongside the steps above.
+      let automergeRulesetOk = true;
+      try {
+        const automergeResult = await convergeAutomergeRuleset(repo.repo);
+        if (automergeResult) {
+          automergeRulesetResults.push({ repo: repo.repo, result: automergeResult });
+          log(`  ${repo.repo}: ${describeRulesetResult(AUTOMERGE_RULESET_NAME, automergeResult)}`);
+        }
+      } catch (err) {
+        automergeRulesetOk = false;
+        const msg = err instanceof Error ? err.message : String(err);
+        const reason = `${AUTOMERGE_RULESET_NAME} ruleset convergence failed`;
+        log(`  ${repo.repo}: ${reason}, not stamping — ${msg}`);
+        markFailed(results, repo.repo, `${reason}: ${msg}`);
+      }
+
       // A private repo whose Code Security setting fell back to
       // `leave-as-is` only because the property is unprovisioned is not
       // stamped, so the tick after provisioning converges it.
@@ -1287,7 +1336,13 @@ export async function runSweep(
         repo.privateCodeSecurity === undefined &&
         codeSecurityDefaultRead.provenance !== "set";
 
-      if (!fileNotConverged.has(repo.repo) && ghasConvergeOk && defaultSetupOk && labelOk) {
+      if (
+        !fileNotConverged.has(repo.repo) &&
+        ghasConvergeOk &&
+        defaultSetupOk &&
+        labelOk &&
+        automergeRulesetOk
+      ) {
         convergedOk.push(repo.repo);
         fileConvergeNoop.set(repo.repo, repoFileNoop);
         if (codeSecurityUnresolved) codeSecurityUnresolvedRepos.add(repo.repo);
@@ -1476,7 +1531,7 @@ export async function runSweep(
         const rulesetResult = await convergeRulesetStep(repo, settings.get(repo)?.config ?? {});
         if (rulesetResult) {
           rulesetResults.push({ repo, result: rulesetResult });
-          log(`  ${repo}: ${describeRulesetResult(rulesetResult)}`);
+          log(`  ${repo}: ${describeRulesetResult(RULESET_NAME, rulesetResult)}`);
         }
         toStamp.push(repo);
       } catch (err) {
@@ -1586,6 +1641,7 @@ export async function runSweep(
     defaultSetupResults,
     staleConfigurationsResults,
     labelResults,
+    automergeRulesetResults,
     rulesetResults,
     rulesetDeferred,
     rulesetUnknown,
@@ -1608,10 +1664,14 @@ export async function runSweep(
  * Build a client and run a sweep from environment-provided config. This
  * is the CI entry point the `sweep` CLI subcommand calls.
  *
- * Before any repo is read, it throws when the PR-automation App is not
+ * Before any repo is read, dry run included, it throws when
+ * `converger-identity.app-name` is not the App the sweep runs as
+ * ({@link assertConvergerIdentity}), when the PR-automation App is not
  * installed on the org or lacks a permission its workflows need
- * ({@link assertPrAutomationPermissions}), or when {@link runSweep} finds
- * `gh-repo-config-repo-file-hash` undefined on the org, dry run included.
+ * ({@link assertPrAutomationPermissions}), when an App the org config names
+ * does not resolve to an App ID ({@link requireAppId}), or when
+ * {@link runSweep} finds `gh-repo-config-repo-file-hash` undefined on the
+ * org.
  *
  * Required env:
  * - `GH_REPO_CONFIG_ORG` — the org to sweep.
@@ -1622,18 +1682,15 @@ export async function runSweep(
  *   commits on a work branch from other authors'. The sweeper workflow,
  *   `assets/sweeper-sweep.yml`, already knows this — it's the App its
  *   token-mint step mints from.
+ * - `GH_REPO_CONFIG_FILE` — path to the org config file
+ *   (`./config/org-config.js`), the source of every per-org value. Its
+ *   hash is part of each converged repo's `gh-repo-config-version` stamp.
+ *   A missing, unreadable, or malformed file is a hard error before the
+ *   first API call.
  *
  * Optional env:
  * - `GH_REPO_CONFIG_DRY_RUN` — `true` to decide/log without stamping or
  *   merging.
- * - `GH_REPO_CONFIG_FILE` — path to the org config file (issue #91,
- *   `./config/org-config.js`), the source of every per-org value. Its
- *   hash is part of each converged repo's `gh-repo-config-version` stamp.
- *   Unset or empty — the shape an unset Actions expression renders as —
- *   means every value takes its baked default and that stamp is the bare
- *   version. Set but
- *   missing, unreadable, or malformed is a hard error before the first
- *   API call.
  * - `GH_REPO_CONFIG_SWEEPER_REPO` — the sweeper repo (`owner/repo`) this
  *   sweep runs from, as the invoking workflow states it. Absent or empty
  *   means no repo is the sweeper this tick; malformed is a hard error.
@@ -1658,14 +1715,18 @@ export async function runSweepFromEnv(env: NodeJS.ProcessEnv = process.env): Pro
   // made: a pin or a policy that was silently ignored is worse than a
   // tick that failed loudly.
   const configFile = env.GH_REPO_CONFIG_FILE;
-  const config = configFile ? await readOrgConfig(configFile) : DEFAULT_ORG_CONFIG;
+  if (!configFile) {
+    throw new Error("GH_REPO_CONFIG_FILE is required: a sweep needs the org config file");
+  }
+  const config = await readOrgConfig(configFile);
   assertVersionPinSatisfied(config.versionPin, CURRENT_VERSION);
+  assertConvergerIdentity(config.convergerIdentity.appName, appSlug);
   const sweeperRepo = parseSweeperRepo(env.GH_REPO_CONFIG_SWEEPER_REPO);
 
   // The render inputs the org config supplies, as one object handed to
   // every repo's converge alongside the community files. Each is
-  // optional in `OrgConfig` and optional in `DesiredFilesOptions`, so with
-  // no config file each takes its baked default. The repo's own settings
+  // optional in `OrgConfig` and optional in `DesiredFilesOptions`, so one
+  // the config omits takes its baked default. The repo's own settings
   // are not among them: they are added per repo, below.
   const renderOptions: OrgRenderOptions = {
     ...(config.namedDependabotGroups
@@ -1740,18 +1801,27 @@ export async function runSweepFromEnv(env: NodeJS.ProcessEnv = process.env): Pro
   // The org's installations are read once for the whole sweep (the
   // installation set is org-wide, not per-repo), before any repo is
   // touched. The PR-automation App preflight fails the sweep outright,
-  // dry run included, when that App is missing or under-granted. The
-  // ruleset step reuses the same map for its bypass actors, where an App
-  // absent from the map can only be the converger App, since the
-  // preflight has already thrown for the other; its bypass entry is
-  // omitted and reported, never failed.
+  // dry run included, when that App is missing or under-granted, and so
+  // does any App name that resolves to no App ID. Dependabot is not an
+  // installation on the org, so its name is looked up on its own. Both
+  // rulesets take their bypass actors from the IDs resolved here.
   const installations = await rulesetsClient.readInstallationsBySlug(org);
   assertPrAutomationPermissions(installations, org, prAutomationSlug);
-  const resolveAppBypass = (): AppBypass[] =>
-    [appSlug, prAutomationSlug].map((slug) => ({
-      slug,
-      appId: installations.get(slug)?.appId,
-    }));
+  const installedAppId = (key: string, slug: string): number =>
+    requireAppId(installations.get(slug)?.appId, key, slug, `installed on ${org}`);
+  const convergerAppId = installedAppId("converger-identity", appSlug);
+  const prAutomationAppId = installedAppId("pr-automation-identity", prAutomationSlug);
+  const dependabotSlug = config.dependabotIdentity.appName;
+  const dependabotAppId = requireAppId(
+    await rulesetsClient.readAppId(dependabotSlug),
+    "dependabot-identity",
+    dependabotSlug,
+    "GitHub knows",
+  );
+  const appBypass: readonly AppBypass[] = [
+    { slug: appSlug, appId: convergerAppId },
+    { slug: prAutomationSlug, appId: prAutomationAppId },
+  ];
 
   // The org's community-file seed content (issue #90) is per-org, not
   // per-repo: read it from the org's `.github` repo once, lazily, on the
@@ -1820,6 +1890,18 @@ export async function runSweepFromEnv(env: NodeJS.ProcessEnv = process.env): Pro
     // workflows test, and create it on a 404. Throws on any other read
     // failure and on a failed create.
     convergeLabel: (repo: string) => convergeDoNotMergeLabel(labelsClient, org, repo, dryRun),
+    // The real `protect-automerge-branches` ruleset convergence step: only
+    // the converger, Dependabot and PR-automation Apps, the last being the
+    // default identity's when the org config names none, may create or push
+    // to the branches whose PRs merge unattended.
+    convergeAutomergeRuleset: (repo: string) =>
+      convergeProtectAutomergeBranches(
+        rulesetsClient,
+        org,
+        repo,
+        [convergerAppId, dependabotAppId, prAutomationAppId],
+        dryRun,
+      ),
     // The real stale-configuration deletion, run last over every managed
     // repo whose settings file was read. It returns its errors as warnings
     // rather than throwing.
@@ -1840,7 +1922,6 @@ export async function runSweepFromEnv(env: NodeJS.ProcessEnv = process.env): Pro
     // `required-checks` are required beside the standard ones.
     convergeRuleset: async (repo: string, repoConfig: RepoConfig) => {
       const defaultBranch = await contentsClient.getDefaultBranch(org, repo);
-      const appBypass = resolveAppBypass();
       return convergeProtectMainRuleset(
         rulesetsClient,
         org,

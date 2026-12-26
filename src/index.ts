@@ -20,7 +20,8 @@
  * (`src/converge/ruleset.ts`, `src/github/rulesets.ts`) — the latter two
  * pure API mutations, with the ruleset asserted only after the repo's
  * file convergence has reached the default branch (the ordering gate
- * in `src/sweep.ts`).
+ * in `src/sweep.ts`). The `protect-automerge-branches` ruleset, converged
+ * by the same two modules, waits for nothing.
  */
 export { CURRENT_VERSION, PACKAGE_NAME } from "./version.js";
 
@@ -39,7 +40,7 @@ export {
   parseSweeperRepo,
   SWEEPER_UPDATE_POLICIES,
   DEFAULT_SWEEPER_UPDATE_POLICY,
-  DEFAULT_ORG_CONFIG,
+  type AppIdentity,
   type OrgConfig,
   type OrgConfigWarningSink,
   type SweeperUpdatePolicy,
@@ -239,11 +240,14 @@ export {
 
 export {
   convergeProtectMainRuleset,
+  convergeProtectAutomergeBranches,
+  buildAutomergeBranchesRuleset,
   buildDesiredRuleset,
   unionBypassActors,
   orgRulesetGoverns,
   rulesetSemanticDiff,
   RULESET_NAME,
+  AUTOMERGE_RULESET_NAME,
   type AppBypass,
   type RulesetOutcome,
   type RulesetConvergeResult,
@@ -253,6 +257,8 @@ export {
 export {
   findMissingPermissions,
   assertPrAutomationPermissions,
+  assertConvergerIdentity,
+  requireAppId,
   PR_AUTOMATION_REQUIRED_PERMISSIONS,
   type MissingPermission,
   type PermissionLevel,
