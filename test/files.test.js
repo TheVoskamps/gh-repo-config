@@ -2187,6 +2187,112 @@ test("the REST-merge pass deletes the branch of a PR its rebase leaves empty, un
   });
 });
 
+test("the lockfile-regen pass acts on the PR a /rebase comment names only while it is open", () => {
+  const files = buildDesiredFiles(CTX);
+  const rebase = files.find((f) => f.path === ".github/workflows/auto-rebase-prs.yml").content;
+  const hasMapfile = spawnSync("bash", ["-c", "type mapfile"]).status === 0;
+  const mapfileShim = hasMapfile
+    ? ""
+    : 'mapfile() { local name="$2" line; eval "$name=()"; while IFS= read -r line; do eval "$name+=(\\"\\$line\\")"; done; }\n';
+  // Runs the regen step for a /rebase comment on a gate-red PR in `state`,
+  // with a fake `gh` that answers only a query requesting `state`, and a
+  // fake `git` that logs each call and fails the fetch of a closed PR's
+  // branch, as origin does once the branch is deleted.
+  const runRegen = (state) => {
+    const graphql = JSON.stringify({
+      data: {
+        repository: {
+          pullRequest: {
+            number: 1,
+            state,
+            isDraft: false,
+            headRefName: "head-1",
+            headRepositoryOwner: { login: "owner" },
+            baseRefName: "main",
+            labels: { nodes: [] },
+            commits: {
+              nodes: [
+                {
+                  commit: {
+                    statusCheckRollup: {
+                      contexts: {
+                        nodes: [
+                          {
+                            __typename: "CheckRun",
+                            name: "check",
+                            conclusion: "FAILURE",
+                            checkSuite: { workflowRun: { workflow: { name: "gate" } } },
+                          },
+                        ],
+                      },
+                    },
+                  },
+                },
+              ],
+            },
+          },
+        },
+      },
+    });
+    return runStep(
+      absoluteBin +
+        mapfileShim +
+        stepScript(rebase, "Regenerate desynced lockfiles on gate-red PRs"),
+      {
+        "runner-temp/auto-rebase-lockfile-regen.sh": 'echo "regen ran"\nexit 3\n',
+        "runner-temp/toolchain-versions.sh": "",
+        "runner-temp/install-dasel.sh": "",
+      },
+      {
+        setup: (dir) => {
+          const bin = join(dir, "bin");
+          mkdirSync(bin);
+          writeFileSync(
+            join(bin, "gh"),
+            `#!/bin/bash\ngrep -qw state <<< "$*" || exit 1\nprintf '%s\\n' '${graphql}'\n`,
+            { mode: 0o755 },
+          );
+          writeFileSync(
+            join(bin, "git"),
+            '#!/bin/bash\necho "git $*"\n' +
+              (state === "OPEN"
+                ? ""
+                : 'case "$*" in *" fetch origin refs/heads/head-1:"*) exit 128 ;; esac\n'),
+            { mode: 0o755 },
+          );
+          writeFileSync(join(bin, "sudo"), fakeRegenSudo, { mode: 0o755 });
+          writeFakeToolchain(bin);
+        },
+        env: {
+          PATH: `bin:${process.env.PATH}`,
+          GH_TOKEN: "token",
+          REPO: "owner/name",
+          EVENT_NAME: "issue_comment",
+          COMMENT_PR_NUMBER: "1",
+          COMMENT_BODY: "/rebase",
+          BASE_BRANCH: "main",
+          INSTALL_GATE_WORKFLOW: "gate",
+          INSTALL_GATE_CHECK: "check",
+          REGEN: "runner-temp/auto-rebase-lockfile-regen.sh",
+          TOOLCHAIN: "runner-temp/toolchain-versions.sh",
+          DASEL_INSTALLER: "runner-temp/install-dasel.sh",
+          RUNNER_TEMP: "runner-temp",
+          RUNNER_TOOL_CACHE: "toolcache",
+        },
+      },
+    );
+  };
+
+  const open = runRegen("OPEN");
+  assert.equal(open.status, 0, open.stdout + open.stderr);
+  assert.match(open.stdout, /^regen ran$/m);
+
+  const closed = runRegen("CLOSED");
+  assert.equal(closed.status, 0, closed.stdout + closed.stderr);
+  assert.match(closed.stdout, /^No PRs with a failing gate check check; nothing to regenerate\.$/m);
+  assert.doesNotMatch(closed.stdout, /refs\/heads\/head-1/);
+});
+
 test("the lockfile-regen pass runs the regen as a user it creates and checks, and stops on a regen it could not contain", () => {
   const files = buildDesiredFiles(CTX);
   const rebase = files.find((f) => f.path === ".github/workflows/auto-rebase-prs.yml").content;
