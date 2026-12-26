@@ -1891,8 +1891,9 @@ export async function runSweepFromEnv(env: NodeJS.ProcessEnv = process.env): Pro
     // failure and on a failed create.
     convergeLabel: (repo: string) => convergeDoNotMergeLabel(labelsClient, org, repo, dryRun),
     // The real `protect-automerge-branches` ruleset convergence step: only
-    // the three Apps the org config names may create or push to the
-    // branches whose PRs merge unattended.
+    // the converger, Dependabot and PR-automation Apps, the last being the
+    // default identity's when the org config names none, may create or push
+    // to the branches whose PRs merge unattended.
     convergeAutomergeRuleset: (repo: string) =>
       convergeProtectAutomergeBranches(
         rulesetsClient,
