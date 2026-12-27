@@ -2406,7 +2406,7 @@ const runPassOver = (rebase, name, prs, behind) => {
   return run.stdout;
 };
 
-test("the REST-merge pass admits a Dependabot PR carrying only the job's own marked commits on top of Dependabot's, and the rebase pass no Dependabot PR", () => {
+test("the REST-merge pass admits a Dependabot PR whose head commit is Dependabot's, or whose every commit after Dependabot's first is Dependabot's or the job's own marked one, and the rebase pass no Dependabot PR", () => {
   const files = buildDesiredFiles(CTX);
   const rebase = files.find((f) => f.path === ".github/workflows/auto-rebase-prs.yml").content;
   const job = jobIdentity(rebase);

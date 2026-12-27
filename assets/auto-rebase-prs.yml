@@ -1604,9 +1604,9 @@ jobs:
               # The message carries `[dependabot skip]`, so Dependabot goes
               # on rebasing a PR of its own that this commit lands on. The
               # commit's author and committer are both the identity
-              # `Configure git identity` set. The REST-merge pass requires
-              # all three of a commit on top of Dependabot's, so none
-              # changes here without its filter.
+              # `Configure git identity` set. The REST-merge pass's
+              # `own_marked` filter recognises a commit as the job's own
+              # only by all three, so none changes here without it.
               #
               # Guard the add, commit, and push (like the rebase loop's git
               # ops): the per-PR loop runs under `set -e`, so an unguarded
