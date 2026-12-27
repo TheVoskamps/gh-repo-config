@@ -47,11 +47,13 @@ on:
     # ONE SWEEP, SPLIT ONLY TO SAVE RUNS. Every scheduled tick runs the
     # whole job: the rebase pass, the lockfile-regen pass, and the
     # REST-merge pass, and no step reads which cron entry fired. So
-    # every tick rebases PRs that have fallen behind, human and
-    # Dependabot alike (a Dependabot PR is rebased by the REST-merge
-    # pass, once green), and merges whatever can merge: the REST-merge
-    # pass merges green Dependabot PRs, and a human PR brought current
-    # merges through auto-enable-automerge.yml's native auto-merge.
+    # every tick rebases PRs that have fallen behind: human PRs in the
+    # rebase pass, and, in the REST-merge pass, Dependabot PRs that are
+    # green and whose commits pass that pass's author gate. It also
+    # merges whatever can merge: the REST-merge pass merges a Dependabot
+    # PR that is green, current and past the same gate, and a human PR
+    # brought current merges through auto-enable-automerge.yml's native
+    # auto-merge.
     #
     # What a tick catches: work the event-driven triggers above missed.
     # mergeStateStatus is computed lazily, so right after a push to
@@ -180,10 +182,11 @@ on:
 #      Dependabot's commit, after which Dependabot by default stops
 #      rebasing the PR, and would re-run every required check of a PR
 #      that may not be green. The REST-merge pass rebases a green one
-#      itself. This exclusion is scoped to ROUTINE behind-main rebasing;
-#      the lockfile-regen pass below is EXEMPT and acts on Dependabot PRs
-#      too. The explicit `/rebase` slash command (issue_comment path) also
-#      bypasses this exclusion -- it is a deliberate human override.
+#      whose commits pass its author gate, and no other. This exclusion is
+#      scoped to ROUTINE behind-main rebasing; the lockfile-regen pass
+#      below is EXEMPT and acts on Dependabot PRs too. The explicit
+#      `/rebase` slash command (issue_comment path) also bypasses this
+#      exclusion -- it is a deliberate human override.
 #   4. Only act on PRs whose mergeStateStatus is BEHIND or BLOCKED --
 #      the two states that can mean "behind the base branch". BLOCKED is
 #      overloaded (it can also mean missing review or failing checks),
@@ -779,7 +782,8 @@ jobs:
             # rewrites Dependabot's commit, after which Dependabot by
             # default stops rebasing the PR, and re-runs every required
             # check of a PR that may not be green. The REST-merge pass
-            # below rebases a green one itself.
+            # below rebases a green one whose commits pass its author gate,
+            # and no other.
             #
             # IMPORTANT: this exclusion is scoped to routine behind-main
             # rebasing. The lockfile-regen pass below is EXEMPT and must act
