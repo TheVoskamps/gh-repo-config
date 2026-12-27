@@ -2316,7 +2316,8 @@ test("the lockfile-regen pass's commit carries [dependabot skip] and the job's i
 // Runs the pass in the step `name` over `prs`, each `{ author, commits }`
 // numbered from 1 and green, with a fake `git` that answers whether a head
 // is behind the base with `behind`, and returns its stdout, in which each
-// `git` and `gh` call that writes is logged.
+// `git push` and each `gh` call that writes is logged. A PR's `totalCount`
+// is its commit count on GitHub, for one with more than `commits` holds.
 const runPassOver = (rebase, name, prs, behind) => {
   const green = {
     state: "SUCCESS",

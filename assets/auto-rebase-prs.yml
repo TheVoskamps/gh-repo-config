@@ -12,7 +12,9 @@
 #   __APP_PRIVATE_KEY_SECRET__  ORG secret, provisioned exactly like
 #                        __APP_CLIENT_ID_SECRET__ above, holding the App
 #                        private key (e.g. AUTOMERGE_APP_PRIVATE_KEY)
-#   __BOT_SLUG__         git identity used for rebase commits, e.g.
+#   __BOT_SLUG__         git identity the job rebases and commits
+#                        lockfiles under, and by which the REST-merge
+#                        pass recognises the job's own commits, e.g.
 #                        "<repo>-auto-rebase[bot]"
 #   __REQUIRED_CHECK_WORKFLOW__  name of the repo's required-check
 #                        workflow that, on completion, should trigger a
@@ -1669,9 +1671,9 @@ jobs:
       # comment on one PR merge a repo-wide set of others would be a
       # surprising widening of what that command does.
       #
-      # What it does: for a PR Dependabot created, whose last commit is
-      # Dependabot's or the job's own lockfile commit on top of it, AND
-      # whose required status checks are ALL green, it merges via
+      # What it does: for a PR Dependabot created, whose commits pass the
+      # author gate (security boundary b below), AND whose required
+      # status checks are ALL green, it merges via
       # the REST merge endpoint directly. If the App is a `pull_request`
       # bypass actor in the repo's branch-protection ruleset, a direct
       # REST merge ENGAGES the bypass and waives the review/code-owner
