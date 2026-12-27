@@ -75,8 +75,10 @@ login.
      `protect-automerge-branches` rulesets, and reads and writes the org
      custom properties;
    - the PR-automation App, which the rendered workflows run as on
-     every managed repo when they rebase and merge pull requests, or
-     tag a version change.
+     every managed repo when they rebase and merge pull requests, tag a
+     version change, or find after a rebase that every change in a pull
+     request is already on its base branch: they then delete its
+     branch, say so in a comment on it, and close it.
 
    Then replace the placeholders in `gh-repo-config.json`, each value
    in angle brackets, with the Apps' slugs: the converger App's

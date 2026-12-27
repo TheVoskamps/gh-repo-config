@@ -151,9 +151,10 @@ on:
 # a `pull_request` event, where the PR number it keys on always exists.
 #
 # For the `/rebase` slash command (issue_comment trigger) only the
-# single commenting PR is considered, and the comment author must have
-# write (or admin) permission on THIS repo so arbitrary commenters
-# cannot trigger a force-push. Authorization is enforced in two stages:
+# single commenting PR is considered, and no pass acts on it unless it
+# is open. The comment author must have write (or admin) permission on
+# THIS repo so arbitrary commenters cannot trigger a force-push.
+# Authorization is enforced in two stages:
 # the job-level `if:` below applies the cheap event-payload pre-filters
 # (the comment is on a PR and the body contains `/rebase`), and an early
 # "Authorize /rebase commenter" step queries the authoritative
@@ -196,7 +197,15 @@ on:
 #   5. Attempt a rebase onto origin/__DEFAULT_BRANCH__. If clean,
 #      force-push with --force-with-lease so concurrent author pushes
 #      are not clobbered.
-#   6. If the rebase produces conflicts, abort and leave the PR alone.
+#   6. If the rebase leaves the head equal to origin/__DEFAULT_BRANCH__,
+#      every change in the PR is already there. Instead of force-pushing,
+#      delete the PR's branch, comment on the PR saying so, and close the
+#      PR if GitHub has not already. The deletion holds the same lease: if
+#      the branch moved during the run, log the commit read and the commit
+#      it now holds, and leave the branch and the PR to the next run.
+#      The REST-merge pass does the same when its rebase of a green
+#      Dependabot PR leaves the head equal to origin/__DEFAULT_BRANCH__.
+#   7. If the rebase produces conflicts, abort and leave the PR alone.
 #      No comment, no failure; the PR author handles it.
 #
 # Lockfile-regen pass, a SEPARATE pass after the rebase sweep:
@@ -678,12 +687,13 @@ jobs:
             fi
             echo "Slash command /rebase on PR #$COMMENT_PR_NUMBER"
             # Query just the commenting PR. Same field set as the sweep
-            # query so the jq filter and loop are reused unchanged.
+            # query, plus the state and base branch that query selects on.
             PRS_JSON=$(gh api graphql -f query='
               query($owner: String!, $name: String!, $number: Int!) {
                 repository(owner: $owner, name: $name) {
                   pullRequest(number: $number) {
                     number
+                    state
                     isDraft
                     mergeStateStatus
                     headRefName
@@ -700,9 +710,10 @@ jobs:
 
             # Reshape `pullRequest` (single object) into the same
             # `pullRequests.nodes[]` array shape the sweep query returns,
-            # and drop it if it does not target the base branch (the slash
-            # command can land on any PR). The mergeStateStatus filter is
-            # NOT applied here: an explicit `/rebase` should rebase even a
+            # and drop it if it is not open or does not target the base
+            # branch (the slash command can land on any PR, a closed one
+            # whose branch is deleted included). The mergeStateStatus filter
+            # is NOT applied here: an explicit `/rebase` should rebase even a
             # CLEAN PR if it is behind the base, and the `is-ancestor`
             # short-circuit in the loop already skips PRs not behind base.
             #
@@ -715,6 +726,7 @@ jobs:
             mapfile -t CANDIDATES < <(echo "$PRS_JSON" | jq -r --arg base "$BASE_BRANCH" '
               .data.repository.pullRequest
               | select(. != null)
+              | select(.state == "OPEN")
               | select(.baseRefName == $base)
               | select(.isDraft == false)
               | select([.labels.nodes[].name] | index("__DO_NOT_MERGE_LABEL__") | not)
@@ -837,10 +849,34 @@ jobs:
             git checkout -B "auto-rebase-$PR_NUMBER" --no-track "origin/$HEAD_REF"
 
             if git rebase "origin/$BASE_BRANCH"; then
-              # --force-with-lease=<ref>:<expected> rejects the push if a
-              # concurrent author push has moved origin/$HEAD_REF since we
-              # read it, instead of clobbering their work.
-              if remote_git push --force-with-lease="$HEAD_REF:$EXPECTED_SHA" origin "HEAD:refs/heads/$HEAD_REF"; then
+              # --force-with-lease=<ref>:<expected> rejects either push
+              # below, the deletion or the rebased head, if a concurrent
+              # author push has moved origin/$HEAD_REF since we read it,
+              # instead of clobbering their work.
+              if [ "$(git rev-parse HEAD)" = "$(git rev-parse "origin/$BASE_BRANCH")" ]; then
+                # The rebase left no commit of the PR's. Force-pushing the
+                # base's tip would make GitHub close the PR without a word
+                # and leave its branch behind as a copy of the base.
+                if remote_git push --force-with-lease="$HEAD_REF:$EXPECTED_SHA" origin ":refs/heads/$HEAD_REF"; then
+                  echo "PR #$PR_NUMBER: its changes are already on $BASE_BRANCH; deleted $HEAD_REF"
+                  if ! gh pr comment "$PR_NUMBER" --repo "$REPO" \
+                    --body "The changes in this pull request are already on \`$BASE_BRANCH\`, so this run deleted its branch and closed it."; then
+                    echo "::warning::PR #$PR_NUMBER: could not comment that its branch was deleted"
+                  fi
+                  # GitHub closes a PR whose head branch is deleted, but not
+                  # necessarily by now; `gh pr close` succeeds without
+                  # acting on a PR that is already closed.
+                  if ! gh pr close "$PR_NUMBER" --repo "$REPO"; then
+                    echo "::warning::PR #$PR_NUMBER: could not close it after deleting its branch"
+                  fi
+                elif ! CURRENT_SHA=$(remote_git ls-remote origin "refs/heads/$HEAD_REF" | cut -f1); then
+                  echo "PR #$PR_NUMBER: could not delete $HEAD_REF, read at $EXPECTED_SHA, nor read the commit it now holds; skipping"
+                elif [ "$CURRENT_SHA" = "$EXPECTED_SHA" ]; then
+                  echo "PR #$PR_NUMBER: deletion of $HEAD_REF rejected, though it still holds $EXPECTED_SHA; skipping"
+                else
+                  echo "PR #$PR_NUMBER: $HEAD_REF moved during this run, from $EXPECTED_SHA to ${CURRENT_SHA:-no commit (deleted)}; not deleting it"
+                fi
+              elif remote_git push --force-with-lease="$HEAD_REF:$EXPECTED_SHA" origin "HEAD:refs/heads/$HEAD_REF"; then
                 echo "PR #$PR_NUMBER: rebased and force-pushed"
               else
                 echo "PR #$PR_NUMBER: push rejected (lease lost or auth); skipping"
@@ -947,8 +983,9 @@ jobs:
           # NOTE: NO Dependabot-author exclusion and NO BEHIND/BLOCKED
           # filter here -- this path is exempt from both (a green-branch
           # gate failure is not behind base, and Dependabot PRs are exactly
-          # the ones that need this). The only skips are draft and the
-          # `__DO_NOT_MERGE_LABEL__` human escape hatch.
+          # the ones that need this). Of the gate-red PRs open against the
+          # base branch, the candidate filters drop only drafts and those
+          # carrying the `__DO_NOT_MERGE_LABEL__` human escape hatch.
           if [ "$EVENT_NAME" = "issue_comment" ]; then
             if ! grep -qE '^[[:space:]]*/rebase[[:space:]]*$' <<< "$COMMENT_BODY"; then
               echo "No standalone /rebase command; skipping lockfile-regen pass."
@@ -959,6 +996,7 @@ jobs:
                 repository(owner: $owner, name: $name) {
                   pullRequest(number: $number) {
                     number
+                    state
                     isDraft
                     headRefName
                     headRepositoryOwner { login }
@@ -973,9 +1011,13 @@ jobs:
                   }
                 }
               }' -f owner="$OWNER" -f name="$NAME" -F number="$COMMENT_PR_NUMBER")
+            # The rebase pass may have closed this PR and deleted its branch
+            # earlier in this job, so keep it only while it is open, as the
+            # sweep query below does.
             CANDIDATES_RAW=$(echo "$REGEN_JSON" | jq -c --arg base "$BASE_BRANCH" '
               .data.repository.pullRequest
               | select(. != null)
+              | select(.state == "OPEN")
               | select(.baseRefName == $base)
               | [.]')
           else
@@ -1665,8 +1707,10 @@ jobs:
       #     rebased head's checks must actually re-run and go green
       #     before it is merged. The force-push (on the App token)
       #     re-triggers those checks, and the next sweep evaluates the
-      #     rebased head on its own merits. A conflicting rebase is
-      #     aborted and the PR left for a human.
+      #     rebased head on its own merits. A rebase that leaves the head
+      #     equal to the base deletes the PR's branch and closes the PR,
+      #     per the header's rule on such a rebase. A conflicting rebase
+      #     is aborted and the PR left for a human.
       #
       # SECURITY BOUNDARY: a bypass-actor REST merge waives ALL branch-
       # protection rules, not just review -- the ruleset cannot
@@ -1975,20 +2019,24 @@ jobs:
             # bring it current HERE -- but do NOT merge it in this same pass:
             #   - already current -> fall through and merge HEAD_OID as-is;
             #     its checks were evaluated on exactly this head.
-            #   - behind, clean rebase -> force-push the rebased head and
-            #     STOP (continue to the next candidate). A clean textual
-            #     rebase does not imply the rebased head's checks would still
-            #     pass -- the check outcome depends on the PR's changes AND
-            #     main's content, so something that landed on main after the
-            #     pre-rebase checks ran can flip the rebased head red while
-            #     the rebase itself stays conflict-free (see the job-level
-            #     NOTE above). The force-push (on the App token) re-triggers
-            #     the rebased head's checks; a later workflow_run sweep sees
-            #     this PR current-with-base and merges it via the
-            #     already-current path above once those checks verify green
-            #     ON THE REBASED HEAD ITSELF. Cost: one extra check cycle;
-            #     benefit: no head is ever merged whose checks were not
-            #     evaluated on exactly that head.
+            #   - behind, clean rebase that leaves commits -> force-push the
+            #     rebased head and STOP (continue to the next candidate). A
+            #     clean textual rebase does not imply the rebased head's
+            #     checks would still pass -- the check outcome depends on the
+            #     PR's changes AND main's content, so something that landed on
+            #     main after the pre-rebase checks ran can flip the rebased
+            #     head red while the rebase itself stays conflict-free. The
+            #     force-push (on the App token) re-triggers the rebased head's
+            #     checks; a later workflow_run sweep sees this PR
+            #     current-with-base and merges it via the already-current path
+            #     above once those checks verify green ON THE REBASED HEAD
+            #     ITSELF. Cost: one extra check cycle; benefit: no head is ever
+            #     merged whose checks were not evaluated on exactly that head.
+            #   - behind, rebase leaves no commit -> every change in the PR is
+            #     already on the base: delete its branch under the same lease,
+            #     comment, and close the PR if GitHub has not already. If the
+            #     branch moved during the run, log it and leave the branch and
+            #     the PR to the next run.
             #   - behind, conflicting rebase -> abort and leave the PR
             #     untouched (no comment, no failure); a human resolves it.
             #     This is the only case that orphans a Dependabot PR (a
@@ -2010,13 +2058,37 @@ jobs:
               git checkout -B "auto-merge-rebase-$PR_NUMBER" --no-track "$HEAD_OID"
               if git rebase "origin/$BASE_BRANCH"; then
                 REBASED_OID=$(git rev-parse HEAD)
-                # --force-with-lease rejects the push if a concurrent author
-                # push moved the branch since we read HEAD_OID, instead of
-                # clobbering it. The push is as the App, so downstream checks
-                # re-run on the rebased head -- this re-run is now load-
-                # bearing: it is the ONLY thing that will let this PR merge,
-                # via a future sweep once it verifies green.
-                if remote_git push --force-with-lease="$HEAD_REF:$EXPECTED_SHA" origin "HEAD:refs/heads/$HEAD_REF"; then
+                # --force-with-lease rejects either push below, the deletion
+                # or the rebased head, if a concurrent author push moved the
+                # branch since we read HEAD_OID, instead of clobbering it.
+                if [ "$REBASED_OID" = "$(git rev-parse "origin/$BASE_BRANCH")" ]; then
+                  # The rebase left no commit of the PR's. Force-pushing the
+                  # base's tip would make GitHub close the PR without a word
+                  # and leave its branch behind as a copy of the base.
+                  if remote_git push --force-with-lease="$HEAD_REF:$EXPECTED_SHA" origin ":refs/heads/$HEAD_REF"; then
+                    echo "PR #$PR_NUMBER: its changes are already on $BASE_BRANCH; deleted $HEAD_REF"
+                    if ! gh pr comment "$PR_NUMBER" --repo "$REPO" \
+                      --body "The changes in this pull request are already on \`$BASE_BRANCH\`, so this run deleted its branch and closed it."; then
+                      echo "::warning::PR #$PR_NUMBER: could not comment that its branch was deleted"
+                    fi
+                    # GitHub closes a PR whose head branch is deleted, but not
+                    # necessarily by now; `gh pr close` succeeds without
+                    # acting on a PR that is already closed.
+                    if ! gh pr close "$PR_NUMBER" --repo "$REPO"; then
+                      echo "::warning::PR #$PR_NUMBER: could not close it after deleting its branch"
+                    fi
+                  elif ! CURRENT_SHA=$(remote_git ls-remote origin "refs/heads/$HEAD_REF" | cut -f1); then
+                    echo "PR #$PR_NUMBER: could not delete $HEAD_REF, read at $EXPECTED_SHA, nor read the commit it now holds; skipping"
+                  elif [ "$CURRENT_SHA" = "$EXPECTED_SHA" ]; then
+                    echo "PR #$PR_NUMBER: deletion of $HEAD_REF rejected, though it still holds $EXPECTED_SHA; skipping"
+                  else
+                    echo "PR #$PR_NUMBER: $HEAD_REF moved during this run, from $EXPECTED_SHA to ${CURRENT_SHA:-no commit (deleted)}; not deleting it"
+                  fi
+                # The push of a rebased head is as the App, so downstream
+                # checks re-run on that head -- this re-run is load-bearing:
+                # it is the ONLY thing that will let this PR merge, via a
+                # future sweep once it verifies green.
+                elif remote_git push --force-with-lease="$HEAD_REF:$EXPECTED_SHA" origin "HEAD:refs/heads/$HEAD_REF"; then
                   echo "PR #$PR_NUMBER: rebased onto $BASE_BRANCH and force-pushed ($REBASED_OID); not merging -- leaving for a future sweep once its checks re-run and verify green."
                 else
                   echo "PR #$PR_NUMBER: rebase push rejected (lease lost or auth); leaving for the next sweep."

@@ -1972,6 +1972,404 @@ test("the rebase job persists no App token, hands it only to gh and to git's fet
   }
 });
 
+// Runs the pass in the step `name` over four PRs behind main, and asserts
+// that it deletes the branch of one its rebase leaves empty, unless the
+// branch moved, and force-pushes any other. `author` is the PRs' author and
+// `commitAuthor` their head commits', as GraphQL spells each login, and
+// `pushed` matches the line the pass logs for the force-pushed PR #4.
+const assertEmptyRebaseHandling = ({ name, author, commitAuthor, pushed }) => {
+  const files = buildDesiredFiles(CTX);
+  const rebase = files.find((f) => f.path === ".github/workflows/auto-rebase-prs.yml").content;
+  const heads = ["landed", "moved", "locked", "live"];
+  const ruleset = JSON.stringify({
+    enforcement: "active",
+    rules: [
+      {
+        type: "required_status_checks",
+        parameters: { required_status_checks: [{ context: "check", integration_id: 1 }] },
+      },
+    ],
+  });
+  const hasMapfile = spawnSync("bash", ["-c", "type mapfile"]).status === 0;
+  const mapfileShim = hasMapfile
+    ? ""
+    : 'mapfile() { local name="$2" line; eval "$name=()"; while IFS= read -r line; do eval "$name+=(\\"\\$line\\")"; done; }\n';
+  const realGit = execFileSync("bash", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+  const gitEnv = {
+    GIT_CONFIG_GLOBAL: "/dev/null",
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_AUTHOR_NAME: "test",
+    GIT_AUTHOR_EMAIL: "test@example.invalid",
+    GIT_COMMITTER_NAME: "test",
+    GIT_COMMITTER_EMAIL: "test@example.invalid",
+  };
+
+  // Against a real origin holding, beside main, `landed`, `moved` and
+  // `locked`, whose one change main also carries, and `live`, whose change
+  // it does not. A fake `git` pushes a commit to `moved` just before the
+  // step's own push to it reaches origin, origin refuses to delete
+  // `locked`, and a fake `gh` lists the four PRs, each with its one
+  // required check green, answers the ruleset reads, and prints every
+  // other call it is given.
+  const shas = {};
+  const run = runStep(
+    absoluteBin +
+      "( " +
+      mapfileShim +
+      stepScript(rebase, name) +
+      "\n)\nrc=$?\ngit --git-dir=origin.git for-each-ref --format='ref %(refname) %(objectname)' refs/heads\n" +
+      "git --git-dir=origin.git log -1 --format='live parent %P' live\nexit \"$rc\"\n",
+    {},
+    {
+      setup: (dir) => {
+        const git = (...args) =>
+          execFileSync("git", args, {
+            cwd: dir,
+            encoding: "utf8",
+            stdio: ["ignore", "pipe", "pipe"],
+            env: { ...process.env, ...gitEnv },
+          }).trim();
+        const commit = (file) => {
+          writeFileSync(join(dir, file), `${file}\n`);
+          git("add", file);
+          git("commit", "-q", "-m", `Add ${file}`);
+        };
+        git("init", "-q", "--bare", "origin.git");
+        git("init", "-q");
+        git("remote", "add", "origin", join(dir, "origin.git"));
+        git("checkout", "-q", "-b", "main");
+        commit("base");
+        for (const head of heads) {
+          git("checkout", "-q", "-b", head, "main");
+          commit(head);
+          shas[head] = git("rev-parse", "HEAD");
+        }
+        git("checkout", "-q", "-b", "late", "moved");
+        commit("late");
+        shas.late = git("rev-parse", "HEAD");
+        git("checkout", "-q", "main");
+        commit("other");
+        git("cherry-pick", "landed", "moved", "locked");
+        shas.main = git("rev-parse", "HEAD");
+        git("push", "-q", "origin", "main", ...heads, "late:refs/test/late");
+        writeFileSync(
+          join(dir, "origin.git", "hooks", "update"),
+          '#!/bin/bash\n[ "$1" != refs/heads/locked ]\n',
+          { mode: 0o755 },
+        );
+
+        const bin = join(dir, "bin");
+        mkdirSync(bin);
+        writeFileSync(
+          join(bin, "git"),
+          '#!/bin/bash\ncase " $* " in\n' +
+            `  *" push "*:refs/heads/moved" ") "${realGit}" --git-dir=origin.git update-ref refs/heads/moved refs/test/late ;;\n` +
+            `esac\nexec "${realGit}" "$@"\n`,
+          { mode: 0o755 },
+        );
+        const graphql = JSON.stringify({
+          data: {
+            repository: {
+              pullRequests: {
+                nodes: heads.map((headRefName, i) => ({
+                  number: i + 1,
+                  isDraft: false,
+                  mergeStateStatus: "BEHIND",
+                  headRefName,
+                  headRefOid: shas[headRefName],
+                  headRepositoryOwner: { login: "owner" },
+                  author: { login: author },
+                  commits: {
+                    nodes: [
+                      {
+                        commit: {
+                          author: { user: { login: commitAuthor } },
+                          statusCheckRollup: {
+                            state: "SUCCESS",
+                            contexts: {
+                              nodes: [
+                                {
+                                  __typename: "CheckRun",
+                                  name: "check",
+                                  conclusion: "SUCCESS",
+                                  status: "COMPLETED",
+                                  checkSuite: { app: { databaseId: 1 } },
+                                },
+                              ],
+                            },
+                          },
+                        },
+                      },
+                    ],
+                  },
+                  labels: { nodes: [] },
+                })),
+              },
+            },
+          },
+        });
+        writeFileSync(
+          join(bin, "gh"),
+          '#!/bin/bash\n[ "$GH_TOKEN" = token ] || exit 1\ncase "$1 $2" in\n' +
+            `  "api graphql") printf '%s\\n' '${graphql}' ;;\n` +
+            `  "api repos/owner/name/rulesets?includes_parents=false") echo '[{"id":1}]' ;;\n` +
+            `  "api repos/owner/name/rulesets/1") printf '%s\\n' '${ruleset}' ;;\n` +
+            '  *) echo "gh $*" ;;\nesac\n',
+          { mode: 0o755 },
+        );
+      },
+      env: {
+        ...gitEnv,
+        PATH: `bin:${process.env.PATH}`,
+        GH_TOKEN: "token",
+        REPO: "owner/name",
+        EVENT_NAME: "schedule",
+        BASE_BRANCH: "main",
+      },
+    },
+  );
+  assert.equal(run.status, 0, run.stdout + run.stderr);
+
+  // `landed` is gone, and its PR alone is commented on, then closed.
+  const refs = Object.fromEntries(
+    [...run.stdout.matchAll(/^ref refs\/heads\/(\S+) (\S+)$/gm)].map((m) => [m[1], m[2]]),
+  );
+  assert.deepEqual(Object.keys(refs).sort(), ["live", "locked", "main", "moved"]);
+  assert.deepEqual(run.stdout.match(/^gh .*$/gm), [
+    "gh pr comment 1 --repo owner/name --body The changes in this pull request are already on `main`, so this run deleted its branch and closed it.",
+    "gh pr close 1 --repo owner/name",
+  ]);
+  assert.ok(
+    run.stdout.indexOf("PR #1: its changes are already on main; deleted landed\n") <
+      run.stdout.indexOf("gh pr comment 1 "),
+    run.stdout,
+  );
+
+  // `moved` keeps the commit pushed during the run, and one line names the
+  // PR, the commit read and that commit.
+  assert.equal(refs.moved, shas.late);
+  assert.deepEqual(
+    run.stdout.split("\n").filter((line) => line.includes(shas.late) && !line.startsWith("ref ")),
+    [`PR #2: moved moved during this run, from ${shas.moved} to ${shas.late}; not deleting it`],
+  );
+
+  // A deletion origin refuses is not reported as a move.
+  assert.equal(refs.locked, shas.locked);
+  assert.match(
+    run.stdout,
+    new RegExp(
+      `^PR #3: deletion of locked rejected, though it still holds ${shas.locked}; skipping$`,
+      "m",
+    ),
+  );
+
+  // `live` is force-pushed with its commit on top of main.
+  assert.equal(refs.main, shas.main);
+  assert.match(run.stdout, new RegExp(`^live parent ${shas.main}$`, "m"));
+  assert.match(run.stdout, pushed);
+};
+
+test("the rebase pass deletes the branch of a PR its rebase leaves empty, unless the branch moved, and force-pushes any other", () => {
+  assertEmptyRebaseHandling({
+    name: "Rebase eligible PRs",
+    author: "someone",
+    commitAuthor: "someone",
+    pushed: /^PR #4: rebased and force-pushed$/m,
+  });
+});
+
+test("the REST-merge pass deletes the branch of a PR its rebase leaves empty, unless the branch moved, and force-pushes any other", () => {
+  assertEmptyRebaseHandling({
+    name: "REST-merge green Dependabot PRs",
+    author: "dependabot",
+    commitAuthor: "dependabot[bot]",
+    pushed: /^PR #4: rebased onto main and force-pushed \([0-9a-f]{40}\); not merging -- /m,
+  });
+});
+
+test("the rebase pass acts on the PR a /rebase comment names only while it is open", () => {
+  const files = buildDesiredFiles(CTX);
+  const rebase = files.find((f) => f.path === ".github/workflows/auto-rebase-prs.yml").content;
+  const hasMapfile = spawnSync("bash", ["-c", "type mapfile"]).status === 0;
+  const mapfileShim = hasMapfile
+    ? ""
+    : 'mapfile() { local name="$2" line; eval "$name=()"; while IFS= read -r line; do eval "$name+=(\\"\\$line\\")"; done; }\n';
+  // Runs the rebase step for a /rebase comment on a PR in `state`, with a
+  // fake `gh` that answers only a query requesting `state`, and a fake
+  // `git` that logs each call, reports an open PR's head as not behind the
+  // base, and fails the fetch of any other PR's branch, as origin does once
+  // the branch is deleted.
+  const runRebase = (state) => {
+    const graphql = JSON.stringify({
+      data: {
+        repository: {
+          pullRequest: {
+            number: 1,
+            state,
+            isDraft: false,
+            mergeStateStatus: "UNKNOWN",
+            headRefName: "head-1",
+            headRepositoryOwner: { login: "owner" },
+            baseRefName: "main",
+            author: { login: "someone" },
+            commits: { nodes: [{ commit: { author: { user: { login: "someone" } } } }] },
+            labels: { nodes: [] },
+          },
+        },
+      },
+    });
+    return runStep(
+      absoluteBin + mapfileShim + stepScript(rebase, "Rebase eligible PRs"),
+      {},
+      {
+        setup: (dir) => {
+          const bin = join(dir, "bin");
+          mkdirSync(bin);
+          writeFileSync(
+            join(bin, "gh"),
+            `#!/bin/bash\ngrep -qw state <<< "$*" || exit 1\nprintf '%s\\n' '${graphql}'\n`,
+            { mode: 0o755 },
+          );
+          writeFileSync(
+            join(bin, "git"),
+            '#!/bin/bash\necho "git $*"\n' +
+              (state === "OPEN"
+                ? ""
+                : 'case "$*" in *" fetch origin refs/heads/head-1:"*) exit 128 ;; esac\n'),
+            { mode: 0o755 },
+          );
+        },
+        env: {
+          PATH: `bin:${process.env.PATH}`,
+          GH_TOKEN: "token",
+          REPO: "owner/name",
+          EVENT_NAME: "issue_comment",
+          COMMENT_PR_NUMBER: "1",
+          COMMENT_BODY: "/rebase",
+          BASE_BRANCH: "main",
+        },
+      },
+    );
+  };
+
+  const open = runRebase("OPEN");
+  assert.equal(open.status, 0, open.stdout + open.stderr);
+  assert.match(open.stdout, /^PR #1: not behind main, skipping rebase$/m);
+
+  for (const state of ["CLOSED", "MERGED"]) {
+    const run = runRebase(state);
+    assert.equal(run.status, 0, run.stdout + run.stderr);
+    assert.match(run.stdout, /^No eligible PRs to rebase\.$/m);
+    assert.doesNotMatch(run.stdout, /head-1/);
+  }
+});
+
+test("the lockfile-regen pass acts on the PR a /rebase comment names only while it is open", () => {
+  const files = buildDesiredFiles(CTX);
+  const rebase = files.find((f) => f.path === ".github/workflows/auto-rebase-prs.yml").content;
+  const hasMapfile = spawnSync("bash", ["-c", "type mapfile"]).status === 0;
+  const mapfileShim = hasMapfile
+    ? ""
+    : 'mapfile() { local name="$2" line; eval "$name=()"; while IFS= read -r line; do eval "$name+=(\\"\\$line\\")"; done; }\n';
+  // Runs the regen step for a /rebase comment on a gate-red PR in `state`,
+  // with a fake `gh` that answers only a query requesting `state`, and a
+  // fake `git` that logs each call and fails the fetch of a closed PR's
+  // branch, as origin does once the branch is deleted.
+  const runRegen = (state) => {
+    const graphql = JSON.stringify({
+      data: {
+        repository: {
+          pullRequest: {
+            number: 1,
+            state,
+            isDraft: false,
+            headRefName: "head-1",
+            headRepositoryOwner: { login: "owner" },
+            baseRefName: "main",
+            labels: { nodes: [] },
+            commits: {
+              nodes: [
+                {
+                  commit: {
+                    statusCheckRollup: {
+                      contexts: {
+                        nodes: [
+                          {
+                            __typename: "CheckRun",
+                            name: "check",
+                            conclusion: "FAILURE",
+                            checkSuite: { workflowRun: { workflow: { name: "gate" } } },
+                          },
+                        ],
+                      },
+                    },
+                  },
+                },
+              ],
+            },
+          },
+        },
+      },
+    });
+    return runStep(
+      absoluteBin +
+        mapfileShim +
+        stepScript(rebase, "Regenerate desynced lockfiles on gate-red PRs"),
+      {
+        "runner-temp/auto-rebase-lockfile-regen.sh": 'echo "regen ran"\nexit 3\n',
+        "runner-temp/toolchain-versions.sh": "",
+        "runner-temp/install-dasel.sh": "",
+      },
+      {
+        setup: (dir) => {
+          const bin = join(dir, "bin");
+          mkdirSync(bin);
+          writeFileSync(
+            join(bin, "gh"),
+            `#!/bin/bash\ngrep -qw state <<< "$*" || exit 1\nprintf '%s\\n' '${graphql}'\n`,
+            { mode: 0o755 },
+          );
+          writeFileSync(
+            join(bin, "git"),
+            '#!/bin/bash\necho "git $*"\n' +
+              (state === "OPEN"
+                ? ""
+                : 'case "$*" in *" fetch origin refs/heads/head-1:"*) exit 128 ;; esac\n'),
+            { mode: 0o755 },
+          );
+          writeFileSync(join(bin, "sudo"), fakeRegenSudo, { mode: 0o755 });
+          writeFakeToolchain(bin);
+        },
+        env: {
+          PATH: `bin:${process.env.PATH}`,
+          GH_TOKEN: "token",
+          REPO: "owner/name",
+          EVENT_NAME: "issue_comment",
+          COMMENT_PR_NUMBER: "1",
+          COMMENT_BODY: "/rebase",
+          BASE_BRANCH: "main",
+          INSTALL_GATE_WORKFLOW: "gate",
+          INSTALL_GATE_CHECK: "check",
+          REGEN: "runner-temp/auto-rebase-lockfile-regen.sh",
+          TOOLCHAIN: "runner-temp/toolchain-versions.sh",
+          DASEL_INSTALLER: "runner-temp/install-dasel.sh",
+          RUNNER_TEMP: "runner-temp",
+          RUNNER_TOOL_CACHE: "toolcache",
+        },
+      },
+    );
+  };
+
+  const open = runRegen("OPEN");
+  assert.equal(open.status, 0, open.stdout + open.stderr);
+  assert.match(open.stdout, /^regen ran$/m);
+
+  const closed = runRegen("CLOSED");
+  assert.equal(closed.status, 0, closed.stdout + closed.stderr);
+  assert.match(closed.stdout, /^No PRs with a failing gate check check; nothing to regenerate\.$/m);
+  assert.doesNotMatch(closed.stdout, /refs\/heads\/head-1/);
+});
+
 test("the lockfile-regen pass runs the regen as a user it creates and checks, and stops on a regen it could not contain", () => {
   const files = buildDesiredFiles(CTX);
   const rebase = files.find((f) => f.path === ".github/workflows/auto-rebase-prs.yml").content;
