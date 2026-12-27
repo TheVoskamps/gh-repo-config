@@ -20,6 +20,7 @@ test("PR_AUTOMATION_REQUIRED_PERMISSIONS is the set the PR-automation workflows 
     issues: "write",
     metadata: "read",
     pull_requests: "write",
+    workflows: "write",
   });
 });
 
@@ -48,6 +49,14 @@ test("assertPrAutomationPermissions names each missing permission with the remed
       assert.match(err.message, /owner of acme must accept the new permission request/);
       return true;
     },
+  );
+});
+
+test("assertPrAutomationPermissions names workflows for an App lacking it", () => {
+  const { workflows: _absent, ...grant } = FULL_GRANT;
+  assert.throws(
+    () => assertPrAutomationPermissions(installed(grant), "acme", "acme-automerge"),
+    /^ {2}workflows: none \(need write\)$/m,
   );
 });
 

@@ -97,6 +97,11 @@ export const PR_AUTOMATION_REQUIRED_PERMISSIONS: Readonly<Record<string, "read" 
    * one a rebase leaves empty.
    */
   pull_requests: "write",
+  /**
+   * Pushing a rebased PR head that changes a file under
+   * `.github/workflows/`, which GitHub refuses from an App without it.
+   */
+  workflows: "write",
 };
 
 /**

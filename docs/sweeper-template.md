@@ -161,8 +161,9 @@ nothing the runbook runs writes to this repo.
 #### Registering a PR-automation App
 
 The PR-automation App, with **Custom** permissions `Contents: write`,
-`Pull requests: write`, `Issues: write`, `Actions: read`,
-`Checks: read`, `Commit statuses: read`, `Metadata: read`:
+`Pull requests: write`, `Workflows: write`, `Issues: write`,
+`Actions: read`, `Checks: read`, `Commit statuses: read`,
+`Metadata: read`:
 
 ```text
 /github-setup:gh-create-app --scope=org --owner=acme --app-name=acme-pr-automations --permissions=custom --secret-scope=organization --app-id-secret=AUTOMERGE_APP_CLIENT_ID --app-key-secret=AUTOMERGE_APP_PRIVATE_KEY --metadata-path=docs/github-app-pr-automation.md
