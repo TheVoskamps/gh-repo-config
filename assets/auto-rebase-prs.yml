@@ -46,11 +46,10 @@ on:
     # whole job: the rebase pass, the lockfile-regen pass, and the
     # REST-merge pass, and no step reads which cron entry fired. So
     # every tick rebases PRs that have fallen behind, human and
-    # Dependabot alike (a Dependabot PR still under Dependabot's
-    # management is rebased by the REST-merge pass, once green), and
-    # merges whatever can merge: the REST-merge pass merges green
-    # Dependabot PRs, and a human PR brought current merges through
-    # auto-enable-automerge.yml's native auto-merge.
+    # Dependabot alike (a Dependabot PR is rebased by the REST-merge
+    # pass, once green), and merges whatever can merge: the REST-merge
+    # pass merges green Dependabot PRs, and a human PR brought current
+    # merges through auto-enable-automerge.yml's native auto-merge.
     #
     # What a tick catches: work the event-driven triggers above missed.
     # mergeStateStatus is computed lazily, so right after a push to
@@ -174,20 +173,15 @@ on:
 #   1. Skip if PR is in draft state.
 #   2. Skip if PR carries the `__DO_NOT_MERGE_LABEL__` label (escape
 #      hatch).
-#   3. Skip Dependabot-authored PRs (author.login == "dependabot") that
-#      Dependabot still manages, UNLESS a non-Dependabot actor has
-#      already pushed to the branch. "Still managed" is read from the
-#      HEAD commit author login: it equals `dependabot[bot]` while
-#      Dependabot owns the PR and changes once a human pushes. Rebasing a
-#      managed Dependabot PR breaks Dependabot's management (it will no
-#      longer recreate/supersede/auto-update it) and re-triggers every
-#      required check for nothing; once a human has pushed, Dependabot has
-#      already stopped managing it, so the exclusion lifts and the PR is
-#      rebased like any human PR. This exclusion is scoped to ROUTINE
-#      behind-main rebasing; the lockfile-regen pass below is EXEMPT and
-#      acts on Dependabot PRs too. The explicit `/rebase` slash command
-#      (issue_comment path) also bypasses this exclusion -- it is a
-#      deliberate human override.
+#   3. Skip every PR Dependabot created (author.login == "dependabot"),
+#      whatever commits it carries. A rebase here would rewrite
+#      Dependabot's commit, after which Dependabot by default stops
+#      rebasing the PR, and would re-run every required check of a PR
+#      that may not be green. The REST-merge pass rebases a green one
+#      itself. This exclusion is scoped to ROUTINE behind-main rebasing;
+#      the lockfile-regen pass below is EXEMPT and acts on Dependabot PRs
+#      too. The explicit `/rebase` slash command (issue_comment path) also
+#      bypasses this exclusion -- it is a deliberate human override.
 #   4. Only act on PRs whose mergeStateStatus is BEHIND or BLOCKED --
 #      the two states that can mean "behind the base branch". BLOCKED is
 #      overloaded (it can also mean missing review or failing checks),
@@ -249,6 +243,22 @@ on:
 #   Dependabot; gate-red-from-lockfile-desync regen acts on every author.
 #   pip and yarn are out of scope (a pip gate failure is an unresolvable
 #   pin set, not a lockfile-only desync -- see the script header).
+#
+#   The lockfile commit is MARKED and is RECOGNISED as the job's own:
+#     - Its message carries `[dependabot skip]`. By default Dependabot
+#       stops rebasing a PR once extra commits are pushed to it; the mark
+#       tells it to go on, force-pushing over the commit. When that drops
+#       the commit, the install gate fails on the new head and this pass
+#       regenerates the lockfile again.
+#     - Its author and its committer are both the `__BOT_SLUG__` name and
+#       email that `Configure git identity` sets. A commit is the job's
+#       own when both are that identity: a rebase by anyone else keeps the
+#       author and replaces the committer, so the author alone does not
+#       show who last wrote the commit.
+#   The REST-merge pass admits a Dependabot PR carrying such commits on
+#   top of Dependabot's, so a regenerated lockfile does not leave the PR
+#   waiting for a person's review.
+#
 #   The job sets up the Node version the default branch's
 #   .github/scripts/toolchain-versions.sh reports for the default-branch
 #   checkout, and the pnpm pnpm/action-setup reads from that checkout's
@@ -700,9 +710,6 @@ jobs:
                     headRepositoryOwner { login }
                     baseRefName
                     author { login }
-                    commits(last: 1) {
-                      nodes { commit { author { user { login } } } }
-                    }
                     labels(first: 50) { nodes { name } }
                   }
                 }
@@ -720,9 +727,9 @@ jobs:
             # The Dependabot-author exclusion (applied in the sweep jq
             # filter below) is deliberately NOT applied here: `/rebase` is
             # an explicit human override and MUST act on a Dependabot PR
-            # too. The `author` / `commits` fields are fetched so the field
-            # set stays parallel with the sweep query, but this jq filter
-            # omits the author `select(...)`.
+            # too. The `author` field is fetched so the field set stays
+            # parallel with the sweep query, but this jq filter omits the
+            # author `select(...)`.
             mapfile -t CANDIDATES < <(echo "$PRS_JSON" | jq -r --arg base "$BASE_BRANCH" '
               .data.repository.pullRequest
               | select(. != null)
@@ -756,36 +763,21 @@ jobs:
                       headRefName
                       headRepositoryOwner { login }
                       author { login }
-                      commits(last: 1) {
-                        nodes { commit { author { user { login } } } }
-                      }
                       labels(first: 50) { nodes { name } }
                     }
                   }
                 }
               }' -f owner="$OWNER" -f name="$NAME" -f base="$BASE_BRANCH")
 
-            # Exclude Dependabot-authored PRs from routine behind-main
-            # rebasing UNLESS a non-Dependabot actor has already pushed to
-            # the branch. Rationale: while Dependabot still owns the PR,
-            # force-pushing a rebase (a) makes Dependabot stop managing the
-            # PR (it will no longer recreate/supersede/auto-update it) and
-            # (b) re-triggers every required check for no benefit. Once a
-            # human has pushed, Dependabot has ALREADY stopped managing the
-            # PR, so the PR now needs rebasing like any human PR and the
-            # exclusion lifts.
-            #
-            # Detection: a Dependabot PR has `author.login == "dependabot"`.
-            # "Has a non-Dependabot actor pushed" is read from the HEAD
-            # commit author login: Dependabot authors its commits as
-            # `dependabot[bot]` (note the differing form -- the PR author is
-            # `dependabot`, the commit author is `dependabot[bot]`), and that
-            # author login survives our own auto-rebase force-push (which
-            # only rewrites the committer, not the author). So the PR is
-            # still Dependabot-managed iff the head commit author is
-            # `dependabot[bot]`; any other value (a human login, or a null
-            # `user` for an unmapped email) means a non-Dependabot push and
-            # the PR is no longer excluded.
+            # Exclude every PR Dependabot created
+            # (`author.login == "dependabot"`) from routine behind-main
+            # rebasing, whatever commits it carries: the lockfile commit
+            # the regen pass below puts on top of Dependabot's, or a
+            # person's, does not lift the exclusion. Force-pushing a rebase
+            # rewrites Dependabot's commit, after which Dependabot by
+            # default stops rebasing the PR, and re-runs every required
+            # check of a PR that may not be green. The REST-merge pass
+            # below rebases a green one itself.
             #
             # IMPORTANT: this exclusion is scoped to routine behind-main
             # rebasing. The lockfile-regen pass below is EXEMPT and must act
@@ -798,11 +790,7 @@ jobs:
               | select(.isDraft == false)
               | select(.mergeStateStatus == "BEHIND" or .mergeStateStatus == "BLOCKED")
               | select([.labels.nodes[].name] | index("__DO_NOT_MERGE_LABEL__") | not)
-              | select(
-                  (.author.login != "dependabot")
-                  or
-                  ((.commits.nodes[0].commit.author.user.login // "") != "dependabot[bot]")
-                )
+              | select(.author.login != "dependabot")
               | "\(.number)\t\(.headRefName)\t\(.headRepositoryOwner.login)"
             ')
           fi
@@ -1607,6 +1595,13 @@ jobs:
               if [ "$REGEN_PMS" = "npm and pnpm" ]; then
                 REGEN_NOUN="lockfiles"
               fi
+              # The message carries `[dependabot skip]`, so Dependabot goes
+              # on rebasing a PR of its own that this commit lands on. The
+              # commit's author and committer are both the identity
+              # `Configure git identity` set. The REST-merge pass requires
+              # all three of a commit on top of Dependabot's, so none
+              # changes here without its filter.
+              #
               # Guard the add, commit, and push (like the rebase loop's git
               # ops): the per-PR loop runs under `set -e`, so an unguarded
               # failure would abort the whole sweep and silently skip every
@@ -1619,7 +1614,8 @@ jobs:
               elif ! git add -- "${REGEN_FILES[@]}"; then
                 echo "PR #$PR_NUMBER: staging the regenerated lockfile(s) failed; skipping"
               elif git commit -m "Regenerate $REGEN_PMS $REGEN_NOUN to match manifest (auto)" \
-                -m "$INSTALL_GATE_WORKFLOW $INSTALL_GATE_CHECK check was failing on a lockfile desynced from its manifest. Regenerated with $REGEN_CMDS. The re-run of the gate on this push is the verification."; then
+                -m "$INSTALL_GATE_WORKFLOW $INSTALL_GATE_CHECK check was failing on a lockfile desynced from its manifest. Regenerated with $REGEN_CMDS. The re-run of the gate on this push is the verification." \
+                -m "[dependabot skip]"; then
                 if remote_git push --force-with-lease="$HEAD_REF:$EXPECTED_SHA" origin "HEAD:refs/heads/$HEAD_REF"; then
                   echo "PR #$PR_NUMBER: regenerated lockfile(s) committed and force-pushed"
                 else
@@ -1673,8 +1669,9 @@ jobs:
       # comment on one PR merge a repo-wide set of others would be a
       # surprising widening of what that command does.
       #
-      # What it does: for a PR whose authoritative author is Dependabot
-      # AND whose required status checks are ALL green, it merges via
+      # What it does: for a PR Dependabot created, whose last commit is
+      # Dependabot's or the job's own lockfile commit on top of it, AND
+      # whose required status checks are ALL green, it merges via
       # the REST merge endpoint directly. If the App is a `pull_request`
       # bypass actor in the repo's branch-protection ruleset, a direct
       # REST merge ENGAGES the bypass and waives the review/code-owner
@@ -1739,12 +1736,19 @@ jobs:
       #           merge-base --is-ancestor origin/__DEFAULT_BRANCH__
       #           <HEAD_OID>`, per the rebase-and-stop behaviour
       #           described above.
-      #   (b) the author gate uses the AUTHORITATIVE Dependabot
-      #       identity, not a spoofable field. We verify
-      #       `author.login == "dependabot"` AND the HEAD commit author
-      #       login is `dependabot[bot]` (the same authoritative signal
-      #       the rebase sweep above uses), so a human who merely titles
-      #       a PR "dependabot" cannot trip the gate.
+      #   (b) the author gate requires `author.login == "dependabot"`,
+      #       which GitHub sets, so a human who merely titles a PR
+      #       "dependabot" cannot trip it, AND that the PR's commits are
+      #       ones this pass may merge unreviewed. Either the HEAD commit
+      #       author login is `dependabot[bot]`, or every commit after
+      #       Dependabot's first is Dependabot's or the job's own: author
+      #       and committer both the `__BOT_SLUG__` name and email, with
+      #       `[dependabot skip]` in the message, as the lockfile-regen
+      #       pass commits. Every other PR is left to review, one whose
+      #       top commit the job authored and someone else committed
+      #       included. Commit identities are git fields that anyone who
+      #       can push to the PR's branch can set, so this part of the
+      #       gate relies on who can push there.
       #
       # NOTE on the bypass actor: this pass only achieves an unattended
       # merge of a code-owner-protected PR if the App "__APP_NAME__" is
@@ -1851,12 +1855,10 @@ jobs:
 
           # ---------------------------------------------------------------
           # 2. Enumerate open, non-draft, non-do-not-merge PRs targeting the
-          #    base branch, with the authoritative author signal and the head
-          #    commit's full status-check rollup. The author gate (security
-          #    boundary b) is authoritative: a PR is Dependabot's iff
-          #    `author.login == "dependabot"` AND the HEAD commit author
-          #    login is `dependabot[bot]` (the same signal auto-rebase-prs
-          #    uses). A spoofable field (title/body) is never consulted.
+          #    base branch, with the PR's author, the head commit's full
+          #    status-check rollup, and the author, committer and message
+          #    of each of the PR's commits, for the author gate (security
+          #    boundary b). The PR's title and body are never consulted.
           PRS_JSON=$(gh api graphql -f query='
             query($owner: String!, $name: String!, $base: String!) {
               repository(owner: $owner, name: $name) {
@@ -1869,6 +1871,16 @@ jobs:
                     headRefOid
                     headRepositoryOwner { login }
                     labels(first: 50) { nodes { name } }
+                    allCommits: commits(first: 100) {
+                      totalCount
+                      nodes {
+                        commit {
+                          author { name email user { login } }
+                          committer { name email }
+                          message
+                        }
+                      }
+                    }
                     commits(last: 1) {
                       nodes {
                         commit {
@@ -1896,12 +1908,24 @@ jobs:
               }
             }' -f owner="$OWNER" -f name="$NAME" -f base="$BASE_BRANCH")
 
-          # Candidate Dependabot PRs: not draft, not do-not-merge,
-          # authoritative Dependabot author, AND GitHub's aggregate verdict
-          # statusCheckRollup.state == SUCCESS. The rollup state is the
-          # accurate "every check on this head has completed and passed"
-          # signal -- the per-suite check_suite event is not (a head has
-          # several suites). Gating here means a workflow_run firing while
+          # Candidate Dependabot PRs: not draft, not do-not-merge, past the
+          # author gate, AND GitHub's aggregate verdict
+          # statusCheckRollup.state == SUCCESS.
+          #
+          # The author gate's `own_marked` is a commit the lockfile-regen
+          # pass made: the job's git identity as author and as committer,
+          # and `[dependabot skip]` in the message. The committer is
+          # compared too because a rebase or amend by someone else keeps the
+          # author. This job's own rebase of the PR leaves its lockfile
+          # commit `own_marked` and Dependabot's commit authored by
+          # `dependabot[bot]`, so the PR is admitted again once the rebased
+          # head is green. A PR with more commits than the query returns is
+          # admitted only on its head commit's author.
+          #
+          # The rollup state is the accurate "every check on this head has
+          # completed and passed" signal -- the per-suite check_suite event
+          # is not (a head has several suites). Gating here means a
+          # workflow_run firing while
           # other required workflows are still in flight sees a non-SUCCESS
           # rollup and produces zero candidates, a clean no-op; the firing
           # after the LAST required workflow completes sees SUCCESS and this
@@ -1916,12 +1940,26 @@ jobs:
           # rebase, the rebased head) as the merge `sha` makes the merge
           # reject (409) if the head moved since -- closing the window
           # between reading the checks and merging.
-          mapfile -t CANDIDATES < <(echo "$PRS_JSON" | jq -r '
+          mapfile -t CANDIDATES < <(echo "$PRS_JSON" | jq -r \
+            --arg bot_name "__BOT_SLUG__" --arg bot_email "__BOT_SLUG__@users.noreply.github.com" '
+            def by_dependabot: (.author.user.login // "") == "dependabot[bot]";
+            def own_marked:
+              .author.name == $bot_name and .author.email == $bot_email
+              and .committer.name == $bot_name and .committer.email == $bot_email
+              and (.message | contains("[dependabot skip]"));
             .data.repository.pullRequests.nodes[]
             | select(.isDraft == false)
             | select([.labels.nodes[].name] | index("__DO_NOT_MERGE_LABEL__") | not)
             | select(.author.login == "dependabot")
-            | select((.commits.nodes[0].commit.author.user.login // "") == "dependabot[bot]")
+            | select(
+                (.commits.nodes[0].commit | by_dependabot)
+                or
+                (.allCommits
+                  | .totalCount == (.nodes | length)
+                    and ([.nodes[].commit]
+                      | (map(by_dependabot) | index(true)) as $first
+                      | $first != null and (.[$first:] | all(by_dependabot or own_marked))))
+              )
             | select((.commits.nodes[0].commit.statusCheckRollup.state // "") == "SUCCESS")
             | "\(.number)\t\(.headRepositoryOwner.login)\t\(.headRefOid)\t\(.headRefName)"
           ')
@@ -2039,9 +2077,6 @@ jobs:
             #     the PR to the next run.
             #   - behind, conflicting rebase -> abort and leave the PR
             #     untouched (no comment, no failure); a human resolves it.
-            #     This is the only case that orphans a Dependabot PR (a
-            #     non-Dependabot push stops Dependabot managing it), and it
-            #     would have stalled regardless.
             # This still drains the cascade: one merge advances the base and
             # makes others behind, but each other PR's next completion event
             # rebases it, and the completion event after ITS re-run checks go

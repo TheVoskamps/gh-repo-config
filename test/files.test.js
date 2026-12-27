@@ -2187,6 +2187,291 @@ test("the REST-merge pass deletes the branch of a PR its rebase leaves empty, un
   });
 });
 
+// The job's git identity in the rendered workflow, as `Configure git
+// identity` sets it.
+const jobIdentity = (rebase) => {
+  const script = stepScript(rebase, "Configure git identity");
+  return {
+    name: /user\.name "(.+)"/.exec(script)[1],
+    email: /user\.email "(.+)"/.exec(script)[1],
+  };
+};
+
+test("the lockfile-regen pass's commit carries [dependabot skip] and the job's identity as author and committer", () => {
+  const files = buildDesiredFiles(CTX);
+  const rebase = files.find((f) => f.path === ".github/workflows/auto-rebase-prs.yml").content;
+  const graphql = JSON.stringify({
+    data: {
+      repository: {
+        pullRequests: {
+          nodes: [
+            {
+              number: 1,
+              isDraft: false,
+              headRefName: "head-1",
+              headRepositoryOwner: { login: "owner" },
+              labels: { nodes: [] },
+              commits: {
+                nodes: [
+                  {
+                    commit: {
+                      statusCheckRollup: {
+                        contexts: {
+                          nodes: [
+                            {
+                              __typename: "CheckRun",
+                              name: "check",
+                              conclusion: "FAILURE",
+                              checkSuite: { workflowRun: { workflow: { name: "gate" } } },
+                            },
+                          ],
+                        },
+                      },
+                    },
+                  },
+                ],
+              },
+            },
+          ],
+        },
+      },
+    },
+  });
+  // Stands in for both of the step's `mapfile` forms where bash has none.
+  const hasMapfile = spawnSync("bash", ["-c", "type mapfile"]).status === 0;
+  const mapfileShim = hasMapfile
+    ? ""
+    : 'mapfile() { local delim=$\'\\n\' name line; if [ "$1" = -d ]; then delim=; shift 2; fi; name="$2"; ' +
+      'eval "$name=()"; while IFS= read -r -d "$delim" line; do eval "$name+=(\\"\\$line\\")"; done; }\n';
+
+  // Against a real origin whose `head-1` holds a commit of Dependabot's, a
+  // regen that rewrites the lockfile.
+  const run = runStep(
+    absoluteBin +
+      "( " +
+      stepScript(rebase, "Configure git identity") +
+      "\n)\n( " +
+      mapfileShim +
+      stepScript(rebase, "Regenerate desynced lockfiles on gate-red PRs") +
+      "\n)\nrc=$?\ngit --git-dir=origin.git log -1 --format='%an <%ae>%n%cn <%ce>%n%P%n%B' head-1 > pushed\n" +
+      'git --git-dir=origin.git rev-parse main > main\necho "== pushed"\ncat pushed\nexit "$rc"\n',
+    {
+      "runner-temp/auto-rebase-lockfile-regen.sh": "echo regenerated > package-lock.json\nexit 0\n",
+      "runner-temp/toolchain-versions.sh": "",
+      "runner-temp/install-dasel.sh": "",
+    },
+    {
+      setup: (dir) => {
+        const git = (...args) =>
+          execFileSync("git", args, {
+            cwd: dir,
+            stdio: ["ignore", "pipe", "pipe"],
+            env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" },
+          });
+        git("init", "-q", "--bare", "origin.git");
+        git("init", "-q");
+        git("config", "user.name", "dependabot[bot]");
+        git("config", "user.email", "dependabot@example.invalid");
+        git("remote", "add", "origin", join(dir, "origin.git"));
+        git("checkout", "-q", "-b", "main");
+        writeFileSync(join(dir, "package-lock.json"), "desynced\n");
+        git("add", "package-lock.json");
+        git("commit", "-q", "-m", "Add the lockfile");
+        git("push", "-q", "origin", "main", "main:head-1");
+
+        const bin = join(dir, "bin");
+        mkdirSync(bin);
+        writeFileSync(join(bin, "gh"), `#!/bin/bash\nprintf '%s\\n' '${graphql}'\n`, {
+          mode: 0o755,
+        });
+        writeFileSync(join(bin, "sudo"), fakeRegenSudo, { mode: 0o755 });
+        writeFakeToolchain(bin);
+      },
+      env: {
+        PATH: `bin:${process.env.PATH}`,
+        GH_TOKEN: "token",
+        REPO: "owner/name",
+        EVENT_NAME: "schedule",
+        BASE_BRANCH: "main",
+        INSTALL_GATE_WORKFLOW: "gate",
+        INSTALL_GATE_CHECK: "check",
+        REGEN: "runner-temp/auto-rebase-lockfile-regen.sh",
+        TOOLCHAIN: "runner-temp/toolchain-versions.sh",
+        DASEL_INSTALLER: "runner-temp/install-dasel.sh",
+        RUNNER_TEMP: "runner-temp",
+        RUNNER_TOOL_CACHE: "toolcache",
+      },
+    },
+  );
+  assert.equal(run.status, 0, run.stdout + run.stderr);
+  assert.match(run.stdout, /^PR #1: regenerated lockfile\(s\) committed and force-pushed$/m);
+  const { name, email } = jobIdentity(rebase);
+  const [author, committer, , ...message] = run.stdout.split("== pushed\n")[1].split("\n");
+  assert.equal(author, `${name} <${email}>`);
+  assert.equal(committer, `${name} <${email}>`);
+  assert.equal(message[0], "Regenerate npm lockfile to match manifest (auto)");
+  assert.ok(message.includes("[dependabot skip]"), run.stdout);
+});
+
+// Runs the pass in the step `name` over `prs`, each `{ author, commits }`
+// numbered from 1 and green, with a fake `git` that answers whether a head
+// is behind the base with `behind`, and returns its stdout, in which each
+// `git` and `gh` call that writes is logged.
+const runPassOver = (rebase, name, prs, behind) => {
+  const green = {
+    state: "SUCCESS",
+    contexts: {
+      nodes: [
+        {
+          __typename: "CheckRun",
+          name: "check",
+          conclusion: "SUCCESS",
+          status: "COMPLETED",
+          checkSuite: { app: { databaseId: 1 } },
+        },
+      ],
+    },
+  };
+  const graphql = JSON.stringify({
+    data: {
+      repository: {
+        pullRequests: {
+          nodes: prs.map(({ author, commits, totalCount = commits.length }, i) => ({
+            number: i + 1,
+            isDraft: false,
+            mergeStateStatus: "BEHIND",
+            headRefName: `head-${i + 1}`,
+            headRefOid: `oid-${i + 1}`,
+            headRepositoryOwner: { login: "owner" },
+            author: { login: author },
+            allCommits: { totalCount, nodes: commits.map((commit) => ({ commit })) },
+            commits: { nodes: [{ commit: { ...commits.at(-1), statusCheckRollup: green } }] },
+            labels: { nodes: [] },
+          })),
+        },
+      },
+    },
+  });
+  const ruleset = JSON.stringify({
+    enforcement: "active",
+    rules: [
+      {
+        type: "required_status_checks",
+        parameters: { required_status_checks: [{ context: "check", integration_id: 1 }] },
+      },
+    ],
+  });
+  const hasMapfile = spawnSync("bash", ["-c", "type mapfile"]).status === 0;
+  const mapfileShim = hasMapfile
+    ? ""
+    : 'mapfile() { shift $(($# - 1)); local name="$1" line; eval "$name=()"; while IFS= read -r line; do eval "$name+=(\\"\\$line\\")"; done; }\n';
+  const run = runStep(
+    absoluteBin + mapfileShim + stepScript(rebase, name),
+    { graphql, ruleset },
+    {
+      setup: (dir) => {
+        const bin = join(dir, "bin");
+        mkdirSync(bin);
+        writeFileSync(
+          join(bin, "gh"),
+          '#!/bin/bash\ncase "$1 $2" in\n' +
+            '  "api graphql") cat graphql ;;\n' +
+            `  "api repos/owner/name/rulesets?includes_parents=false") echo '[{"id":1}]' ;;\n` +
+            '  "api repos/owner/name/rulesets/1") cat ruleset ;;\n' +
+            `  "api repos/owner/name/pulls/"*) echo '{"title":"t","body":"b","html_url":"u"}' ;;\n` +
+            '  *) echo "gh $*" ;;\nesac\n',
+          { mode: 0o755 },
+        );
+        // `rev-parse` names each ref as its own commit.
+        writeFileSync(
+          join(bin, "git"),
+          '#!/bin/bash\ncase " $* " in\n' +
+            `  *" merge-base "*) exit ${behind ? 1 : 0} ;;\n` +
+            '  *" rev-parse "*) echo "${!#}" ;;\n' +
+            '  *" push "*) args="$*"; echo "git push ${args#* push }" ;;\nesac\n',
+          { mode: 0o755 },
+        );
+      },
+      env: {
+        PATH: `bin:${process.env.PATH}`,
+        GH_TOKEN: "token",
+        REPO: "owner/name",
+        EVENT_NAME: "schedule",
+        BASE_BRANCH: "main",
+      },
+    },
+  );
+  assert.equal(run.status, 0, run.stdout + run.stderr);
+  return run.stdout;
+};
+
+test("the REST-merge pass admits a Dependabot PR carrying only the job's own marked commits on top of Dependabot's, and the rebase pass no Dependabot PR", () => {
+  const files = buildDesiredFiles(CTX);
+  const rebase = files.find((f) => f.path === ".github/workflows/auto-rebase-prs.yml").content;
+  const job = jobIdentity(rebase);
+  const person = { name: "someone", email: "someone@example.invalid", user: { login: "someone" } };
+  const commit = (author, committer, message) => ({
+    author: { user: null, ...author },
+    committer: { name: committer.name, email: committer.email },
+    message,
+  });
+  const marked = "Regenerate npm lockfile\n\n[dependabot skip]";
+  const bot = {
+    name: "dependabot[bot]",
+    email: "dependabot@example.invalid",
+    user: { login: "dependabot[bot]" },
+  };
+  const bump = commit(bot, bot, "Bump x");
+  const rebasedBump = commit(bot, job, "Bump x");
+  const own = commit(job, job, marked);
+  const others = commit(person, person, marked);
+
+  const admitted = [
+    [bump],
+    [rebasedBump],
+    [bump, own],
+    [rebasedBump, own, own],
+    [bump, bump, own],
+    [bump, others, bump],
+  ];
+  const refused = [
+    [bump, commit(job, job, "Regenerate npm lockfile")],
+    [bump, commit(job, person, marked)],
+    [bump, commit(person, job, marked)],
+    [bump, commit({ ...job, email: person.email }, job, marked)],
+    [bump, commit(job, { ...job, name: person.name }, marked)],
+    [bump, others],
+    [bump, others, own],
+    [bump, own, others],
+    [bump, others, bump, own],
+    [own],
+  ];
+  const prs = [
+    ...[...admitted, ...refused].map((commits) => ({ author: "dependabot", commits })),
+    // More commits than the query returned.
+    { author: "dependabot", commits: [bump, own], totalCount: 101 },
+    { author: "someone", commits: [bump, own] },
+  ];
+  const expected = admitted.map((_, i) => i + 1);
+  const numbers = (stdout, pattern) => [...stdout.matchAll(pattern)].map((m) => Number(m[1]));
+  const merges = /^gh api --method PUT repos\/owner\/name\/pulls\/(\d+)\/merge /gm;
+  const pushes =
+    /^git push --force-with-lease=head-(\d+):oid-\1 origin HEAD:refs\/heads\/head-\1$/gm;
+
+  // A head current with the base is merged; one behind it is rebased and
+  // force-pushed with a lease, and not merged.
+  const restMerge = "REST-merge green Dependabot PRs";
+  const current = runPassOver(rebase, restMerge, prs, false);
+  assert.deepEqual(numbers(current, merges), expected);
+  assert.doesNotMatch(current, /^git push /m);
+  const behind = runPassOver(rebase, restMerge, prs, true);
+  assert.deepEqual(numbers(behind, pushes), expected);
+  assert.deepEqual(numbers(behind, merges), []);
+
+  const sweep = runPassOver(rebase, "Rebase eligible PRs", prs, true);
+  assert.deepEqual(numbers(sweep, /^PR #(\d+): rebased and force-pushed$/gm), [prs.length]);
+});
+
 test("the rebase pass acts on the PR a /rebase comment names only while it is open", () => {
   const files = buildDesiredFiles(CTX);
   const rebase = files.find((f) => f.path === ".github/workflows/auto-rebase-prs.yml").content;
@@ -2212,7 +2497,6 @@ test("the rebase pass acts on the PR a /rebase comment names only while it is op
             headRepositoryOwner: { login: "owner" },
             baseRefName: "main",
             author: { login: "someone" },
-            commits: { nodes: [{ commit: { author: { user: { login: "someone" } } } }] },
             labels: { nodes: [] },
           },
         },
