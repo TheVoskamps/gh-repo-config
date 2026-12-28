@@ -15,13 +15,13 @@ order of this table, and nothing else:
 
 | Key | Printed when | Value |
 | --- | --- | --- |
-| `node` | the first of `.mise.toml`, `mise.toml`, `.tool-versions` and `package.json`'s `devEngines.runtime` that specifies Node pins one exact version | that version |
+| `node` | the first of `.mise.toml`, `mise.toml`, `.tool-versions` and `package.json`'s `devEngines.runtime` that specifies Node pins one exact version, and the script reaches no mise file that does not parse as TOML before that file | that version |
 | `node_source` | `node` is printed | the file `node` came from, relative to the directory read |
 | `node_rejected` | that first file does not pin one exact version, or no file specifies Node before the script reaches a mise file that does not parse as TOML or a `package.json` that does not parse as a JSON object | `true` |
 | `pnpm` | the root `package.json`'s `devEngines.packageManager`, or else its `packageManager`, holds a pnpm pin | that pin's release version, without its suffix |
 | `pnpm_sha512` | `pnpm` is printed and its pin's suffix is `+sha512.<hex>` | that hex, in lowercase |
 | `pnpm_rejected` | the one of those fields that decides pnpm does not hold a pin, or `package.json` does not parse as a JSON object | `true` |
-| `python` | the first of `.mise.toml`, `mise.toml` and `.tool-versions` that specifies Python pins one exact version that is 3.11 or later | that version |
+| `python` | the first of `.mise.toml`, `mise.toml` and `.tool-versions` that specifies Python pins one exact version that is 3.11 or later, and the script reaches no mise file that does not parse as TOML before that file | that version |
 | `python_source` | `python` is printed | the file `python` came from, relative to the directory read |
 | `python_rejected` | that first file does not pin one exact version, or pins one below 3.11, or no file specifies Python before the script reaches a mise file that does not parse as TOML | `true` |
 

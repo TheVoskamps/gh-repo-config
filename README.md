@@ -574,7 +574,7 @@ sets up:
 | a Node version | that Node is set up | that Node is set up |
 | no Node pin | none is set up, and the runner image's Node runs | the same |
 | a Python version | that Python is set up | not a tool the job needs |
-| no Python pin | Python 3.11 is set up, with no warning | the same |
+| no Python pin | Python 3.11 is set up, with no warning | not a tool the job needs |
 | a rejected pin | the job fails with an error before any toolchain is set up and any check runs | an error is written, the rejected tool is not set up, the other tool still is where its pin is valid, and only the lockfile-regen pass is skipped |
 
 A gate's Python is therefore the version the script reports for the PR
