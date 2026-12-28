@@ -134,7 +134,6 @@ export {
   renderNamedGroupsBlock,
   assertDependabotIgnore,
   assertDependabotCooldownExclude,
-  assertNamedDependabotGroups,
   assertAdditionalDependabotGroups,
   prAutomationIdentityTokens,
   DEPENDABOT_ECOSYSTEMS,

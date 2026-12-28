@@ -38,7 +38,6 @@ import {
   assertAdditionalDependabotGroups,
   assertDependabotCooldownExclude,
   assertDependabotIgnore,
-  assertNamedDependabotGroups,
   DEFAULT_NAMED_DEPENDABOT_GROUPS,
   dependabotRegistryEcosystems,
   type DependabotRegistries,
@@ -96,10 +95,7 @@ export interface OrgConfig {
   /**
    * A **full replacement** of `DEFAULT_NAMED_DEPENDABOT_GROUPS`, never a
    * merge: an org that sets `named-dependabot-groups` gets exactly that
-   * map, and `{}` renders no named groups at all. No name, as configured,
-   * is one a catch-all group uses, since a repeated name would be a
-   * duplicate key in the rendered `groups:` map. A per-repo token in a name
-   * can still render as another group's name, which the render rejects.
+   * map, and `{}` renders no named groups at all.
    */
   readonly namedDependabotGroups?: NamedDependabotGroups;
   /**
@@ -281,12 +277,6 @@ function parsePatterns(key: string, raw: unknown): string[] {
     }
   }
   return [...(raw as string[])];
-}
-
-function parseNamedGroups(raw: unknown): NamedDependabotGroups {
-  const groups = parseGroups("named-dependabot-groups", raw);
-  assertNamedDependabotGroups(groups);
-  return groups;
 }
 
 function parseAdditionalGroups(
@@ -517,9 +507,8 @@ function parsePolicy(raw: unknown): SweeperUpdatePolicy {
  * @throws Error naming the offending key when any value fails its key's
  *   check — a wrong shape, a `dependabot-ignore` pattern repeated or
  *   found in an effective named group or an additional one, a
- *   `dependabot-cooldown-exclude` pattern repeated or one too many, a
- *   `named-dependabot-groups` or `additional-dependabot-groups` name
- *   another rendered group uses, a
+ *   `dependabot-cooldown-exclude` pattern repeated or one too many, an
+ *   `additional-dependabot-groups` name another rendered group uses, a
  *   schedule entry GitHub Actions rejects, or a `pr-automation-identity`
  *   value that can render a `__…__` run — when `converger-identity` or
  *   `dependabot-identity` is absent, or when the text is not a JSON
@@ -545,7 +534,7 @@ export function parseOrgConfig(
 
   const namedDependabotGroups =
     "named-dependabot-groups" in parsed
-      ? parseNamedGroups(parsed["named-dependabot-groups"])
+      ? parseGroups("named-dependabot-groups", parsed["named-dependabot-groups"])
       : undefined;
   const effectiveNamedGroups = namedDependabotGroups ?? DEFAULT_NAMED_DEPENDABOT_GROUPS;
   const additionalDependabotGroups =
