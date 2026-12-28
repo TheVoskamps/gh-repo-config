@@ -50,9 +50,10 @@ export interface OrgRenderOptions {
   /**
    * The org's named Dependabot groups (issue #88), rendered into every
    * armed ecosystem's `groups:` map ahead of the `*-minor-and-patch`
-   * catch-all. Defaults to {@link DEFAULT_NAMED_DEPENDABOT_GROUPS}. An
-   * empty map renders no named groups at all; a group whose pattern list
-   * is empty makes the render throw (see {@link renderGroupsWithExclude}).
+   * and {@link ACTIONS_MAJOR_GROUP} catch-alls. Defaults to
+   * {@link DEFAULT_NAMED_DEPENDABOT_GROUPS}. An empty map renders no named
+   * groups at all; a group whose pattern list is empty makes the render
+   * throw (see {@link renderGroupsWithExclude}).
    */
   readonly namedDependabotGroups?: NamedDependabotGroups;
   /**
@@ -699,9 +700,9 @@ export type NamedDependabotGroups = Readonly<Record<string, readonly string[]>>;
  *
  * Named groups cover ALL update types (a lockstep family must move
  * together on majors too, unlike the `*-minor-and-patch` catch-alls).
- * Listed before the catch-all in the rendered `groups:` map so
+ * Listed before the catch-alls in the rendered `groups:` map so
  * Dependabot's first-match-wins group resolution puts a dependency that
- * matches both a named group and the catch-all into the named group.
+ * matches both a named group and a catch-all into the named group.
  */
 export const DEFAULT_NAMED_DEPENDABOT_GROUPS: NamedDependabotGroups = {
   "codeql-action": ["github/codeql-action/*"],
@@ -900,10 +901,18 @@ export function assertDependabotCooldownExclude(patterns: readonly string[]): vo
 }
 
 /**
+ * The catch-all group for major version updates, rendered on
+ * github-actions alone: a grouped update bypasses the `ignore:` entry that
+ * drops major versions on every other ecosystem.
+ */
+const ACTIONS_MAJOR_GROUP = "github-actions-major";
+
+/**
  * Check that no `additional-dependabot-groups` name is one another
  * rendered group uses: an effective named group, any armed ecosystem's
- * `-minor-and-patch` or `-security` catch-all, or another additional
- * group. A repeated name would be a duplicate key in the `groups:` map.
+ * `-minor-and-patch` or `-security` catch-all,
+ * {@link ACTIONS_MAJOR_GROUP}, or another additional group. A repeated
+ * name would be a duplicate key in the `groups:` map.
  * Both `parseOrgConfig` and {@link renderDependabotYml} run this.
  *
  * @param namedGroups the effective named groups, as in
@@ -923,6 +932,7 @@ export function assertAdditionalDependabotGroups(
   const taken = new Set([
     ...Object.keys(namedGroups).map(resolveName),
     ...DEPENDABOT_ECOSYSTEMS.flatMap((eco) => [`${eco}-minor-and-patch`, `${eco}-security`]),
+    ACTIONS_MAJOR_GROUP,
   ]);
   for (const name of Object.keys(additionalGroups)) {
     const rendered = resolveName(name);
@@ -996,7 +1006,8 @@ function stripLeadingComments(text: string): string {
  * The block placeholders (`__DIRECTORY_BLOCK__`,
  * `__VERSIONING_STRATEGY_BLOCK__`, `__COOLDOWN_BLOCK__`,
  * `__IGNORE_BLOCK__`, `__NAMED_GROUPS_BLOCK__`,
- * `__REGISTRIES_LIST_BLOCK__`, `__EXCLUDE_PATTERNS_BLOCK__`) each sit
+ * `__REGISTRIES_LIST_BLOCK__`, `__EXCLUDE_PATTERNS_BLOCK__`,
+ * `__MAJOR_GROUP_BLOCK__`) each sit
  * alone on an indented line. The substituted value's first line carries
  * no leading indent (the template's own indent supplies it) and
  * continuation lines carry their own absolute indent. When a block is
@@ -1011,6 +1022,8 @@ function stripLeadingComments(text: string): string {
  * registries serving this ecosystem, and is dropped when none does.
  * Each `__EXCLUDE_PATTERNS_BLOCK__` renders the same
  * `excludePatternsBlock` into its group, and is dropped when it is empty.
+ * `__MAJOR_GROUP_BLOCK__` renders {@link ACTIONS_MAJOR_GROUP}, ending with
+ * the same `excludePatternsBlock`, and is dropped off github-actions.
  * `__COOLDOWN_BLOCK__` ends with an `exclude:` list of `cooldownExclude`,
  * and carries none when that list is empty.
  * Registry names, `dependabot-ignore` patterns and `cooldownExclude`
@@ -1085,6 +1098,18 @@ function renderEcosystemBlock(
   ];
   const ignoreBlock = ignoreEntries.length === 0 ? null : ["ignore:", ...ignoreEntries].join("\n");
 
+  // __MAJOR_GROUP_BLOCK__: github-actions only; empty (line dropped)
+  // elsewhere.
+  const majorGroupBlock =
+    cls === "github-actions"
+      ? [
+          `${ACTIONS_MAJOR_GROUP}:`,
+          "        update-types:",
+          '          - "major"',
+          ...(excludePatternsBlock === "" ? [] : [`        ${excludePatternsBlock}`]),
+        ].join("\n")
+      : null;
+
   const lines = blockTemplate.split("\n");
   const out: string[] = [];
   for (const line of lines) {
@@ -1105,6 +1130,12 @@ function renderEcosystemBlock(
     if (trimmed === "__EXCLUDE_PATTERNS_BLOCK__") {
       if (excludePatternsBlock !== "") {
         out.push(substituteBlockLine(line, excludePatternsBlock));
+      }
+      continue;
+    }
+    if (trimmed === "__MAJOR_GROUP_BLOCK__") {
+      if (majorGroupBlock !== null) {
+        out.push(substituteBlockLine(line, majorGroupBlock));
       }
       continue;
     }

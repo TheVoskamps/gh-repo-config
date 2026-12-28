@@ -923,7 +923,7 @@ test("the regen job reads the toolchain only where the default branch tracks a N
   assert.match(
     stepBlock(rebase, "Regenerate desynced lockfiles on gate-red PRs"),
     new RegExp(
-      "^ {6}- name: Regenerate desynced lockfiles on gate-red PRs\\n {8}if: >-\\n" +
+      "^ {6}- name: Regenerate desynced lockfiles on gate-red PRs\\n {8}id: lockfile-regen\\n {8}if: >-\\n" +
         " {10}steps\\.regen-script\\.outputs\\.path != '' &&\\n" +
         " {10}steps\\.toolchain\\.outcome != 'failure' &&\\n" +
         " {10}steps\\.toolchain\\.outputs\\.node_rejected != 'true' &&\\n" +
@@ -2265,11 +2265,21 @@ const assertEmptyRebaseHandling = ({ name, author, commitAuthor, pushed }) => {
                   headRefOid: shas[headRefName],
                   headRepositoryOwner: { login: "owner" },
                   author: { login: author },
-                  commits: {
+                  allCommits: {
+                    totalCount: 1,
                     nodes: [
                       {
                         commit: {
                           author: { user: { login: commitAuthor } },
+                          committer: { name: "GitHub", email: "noreply@github.com", user: null },
+                        },
+                      },
+                    ],
+                  },
+                  commits: {
+                    nodes: [
+                      {
+                        commit: {
                           statusCheckRollup: {
                             state: "SUCCESS",
                             contexts: {
@@ -2311,6 +2321,9 @@ const assertEmptyRebaseHandling = ({ name, author, commitAuthor, pushed }) => {
         REPO: "owner/name",
         EVENT_NAME: "schedule",
         BASE_BRANCH: "main",
+        INSTALL_GATE_WORKFLOW: "gate",
+        INSTALL_GATE_CHECK: "gate-check",
+        NOT_REGENERABLE: "",
       },
     },
   );
@@ -2499,45 +2512,65 @@ test("the lockfile-regen pass's commit carries [dependabot skip] and the job's i
   assert.ok(message.includes("[dependabot skip]"), run.stdout);
 });
 
+// Stands in for the steps' `mapfile -t` and `mapfile -d ''` where bash,
+// macOS's 3.2, has none.
+const mapfileStandIn = () =>
+  spawnSync("bash", ["-c", "type mapfile"]).status === 0
+    ? ""
+    : 'mapfile() { local delim=$\'\\n\' name line; if [ "$1" = -d ]; then delim=; shift 2; fi; name="$2"; ' +
+      'eval "$name=()"; while IFS= read -r -d "$delim" line; do eval "$name+=(\\"\\$line\\")"; done; }\n';
+
 // Runs the pass in the step `name` over `prs`, each `{ author, commits }`
-// numbered from 1 and green, with a fake `git` that answers whether a head
+// numbered from 1 and, unless its `state` and `contexts` say otherwise,
+// green, with a fake `git` that answers whether a head
 // is behind the base with `behind`, and returns its stdout, in which each
 // `git push` and each `gh` call that writes is logged. A PR's `totalCount`
-// is its commit count on GitHub, for one with more than `commits` holds.
-const runPassOver = (rebase, name, prs, behind) => {
-  const green = {
-    state: "SUCCESS",
-    contexts: {
-      nodes: [
-        {
-          __typename: "CheckRun",
-          name: "check",
-          conclusion: "SUCCESS",
-          status: "COMPLETED",
-          checkSuite: { app: { databaseId: 1 } },
-        },
-      ],
+// is its commit count on GitHub, for one with more than `commits` holds. A
+// query for a single PR gets the first. `env` is added to the step's
+// environment, and `gh` to the fake `gh`, as the first arms of its `case`.
+const runPassOver = (rebase, name, prs, behind, { env = {}, gh = "" } = {}) => {
+  const green = [
+    {
+      __typename: "CheckRun",
+      name: "check",
+      conclusion: "SUCCESS",
+      status: "COMPLETED",
+      checkSuite: { app: { databaseId: 1 } },
     },
-  };
-  const graphql = JSON.stringify({
-    data: {
-      repository: {
-        pullRequests: {
-          nodes: prs.map(({ author, commits, totalCount = commits.length }, i) => ({
-            number: i + 1,
-            isDraft: false,
-            mergeStateStatus: "BEHIND",
-            headRefName: `head-${i + 1}`,
-            headRefOid: `oid-${i + 1}`,
-            headRepositoryOwner: { login: "owner" },
-            author: { login: author },
-            allCommits: { totalCount, nodes: commits.map((commit) => ({ commit })) },
-            commits: { nodes: [{ commit: { ...commits.at(-1), statusCheckRollup: green } }] },
-            labels: { nodes: [] },
-          })),
-        },
+  ];
+  const nodes = prs.map(
+    (
+      {
+        author,
+        commits,
+        totalCount = commits.length,
+        isDraft = false,
+        labels = [],
+        body = null,
+        state = "SUCCESS",
+        contexts = green,
       },
-    },
+      i,
+    ) => ({
+      number: i + 1,
+      state: "OPEN",
+      isDraft,
+      mergeStateStatus: "BEHIND",
+      headRefName: `head-${i + 1}`,
+      headRefOid: `oid-${i + 1}`,
+      headRepositoryOwner: { login: "owner" },
+      baseRefName: "main",
+      author: { login: author },
+      body,
+      allCommits: { totalCount, nodes: commits.map((commit) => ({ commit })) },
+      commits: {
+        nodes: [{ commit: { statusCheckRollup: { state, contexts: { nodes: contexts } } } }],
+      },
+      labels: { nodes: labels.map((label) => ({ name: label })) },
+    }),
+  );
+  const graphql = JSON.stringify({
+    data: { repository: { pullRequest: nodes[0], pullRequests: { nodes } } },
   });
   const ruleset = JSON.stringify({
     enforcement: "active",
@@ -2548,12 +2581,8 @@ const runPassOver = (rebase, name, prs, behind) => {
       },
     ],
   });
-  const hasMapfile = spawnSync("bash", ["-c", "type mapfile"]).status === 0;
-  const mapfileShim = hasMapfile
-    ? ""
-    : 'mapfile() { shift $(($# - 1)); local name="$1" line; eval "$name=()"; while IFS= read -r line; do eval "$name+=(\\"\\$line\\")"; done; }\n';
   const run = runStep(
-    absoluteBin + mapfileShim + stepScript(rebase, name),
+    absoluteBin + mapfileStandIn() + stepScript(rebase, name),
     { graphql, ruleset },
     {
       setup: (dir) => {
@@ -2562,6 +2591,7 @@ const runPassOver = (rebase, name, prs, behind) => {
         writeFileSync(
           join(bin, "gh"),
           '#!/bin/bash\ncase "$1 $2" in\n' +
+            gh +
             '  "api graphql") cat graphql ;;\n' +
             `  "api repos/owner/name/rulesets?includes_parents=false") echo '[{"id":1}]' ;;\n` +
             '  "api repos/owner/name/rulesets/1") cat ruleset ;;\n' +
@@ -2569,12 +2599,13 @@ const runPassOver = (rebase, name, prs, behind) => {
             '  *) echo "gh $*" ;;\nesac\n',
           { mode: 0o755 },
         );
-        // `rev-parse` names each ref as its own commit.
+        // `rev-parse` names head-N's branch oid-N, and any other ref as its
+        // own commit.
         writeFileSync(
           join(bin, "git"),
           '#!/bin/bash\ncase " $* " in\n' +
             `  *" merge-base "*) exit ${behind ? 1 : 0} ;;\n` +
-            '  *" rev-parse "*) echo "${!#}" ;;\n' +
+            '  *" rev-parse "*) echo "${!#}" | sed "s,^origin/head-,oid-," ;;\n' +
             '  *" push "*) args="$*"; echo "git push ${args#* push }" ;;\nesac\n',
           { mode: 0o755 },
         );
@@ -2585,6 +2616,10 @@ const runPassOver = (rebase, name, prs, behind) => {
         REPO: "owner/name",
         EVENT_NAME: "schedule",
         BASE_BRANCH: "main",
+        INSTALL_GATE_WORKFLOW: "gate",
+        INSTALL_GATE_CHECK: "gate-check",
+        NOT_REGENERABLE: "",
+        ...env,
       },
     },
   );
@@ -2592,71 +2627,566 @@ const runPassOver = (rebase, name, prs, behind) => {
   return run.stdout;
 };
 
-test("the REST-merge pass admits a Dependabot PR whose head commit is Dependabot's, or whose every commit after Dependabot's first is Dependabot's or the job's own marked one, and the rebase pass no Dependabot PR", () => {
+const dependabotIdentity = {
+  name: "dependabot[bot]",
+  email: "49699333+dependabot[bot]@users.noreply.github.com",
+  user: { login: "dependabot[bot]" },
+};
+const githubIdentity = { name: "GitHub", email: "noreply@github.com", user: null };
+const personIdentity = {
+  name: "someone",
+  email: "someone@example.invalid",
+  user: { login: "someone" },
+};
+
+// The commit lists of Dependabot PRs, in the rendered workflow `rebase`:
+// `admitted` those whose every commit is Dependabot's or the job's, and
+// `takenOver` those with a commit among them that is neither.
+const dependabotCommitLists = (rebase) => {
+  const job = { ...jobIdentity(rebase), user: null };
+  const commit = (author, committer) => ({ author, committer });
+  const bump = commit(dependabotIdentity, githubIdentity);
+  const rebasedBump = commit(dependabotIdentity, job);
+  const own = commit(job, job);
+  const others = commit(personIdentity, personIdentity);
+  return {
+    admitted: [
+      [bump],
+      [commit(dependabotIdentity, dependabotIdentity)],
+      [rebasedBump],
+      [bump, own],
+      [rebasedBump, own, own],
+      [bump, bump, own],
+      [own, bump],
+      [own],
+    ],
+    takenOver: [
+      [others],
+      [bump, others],
+      [others, bump],
+      [bump, others, bump],
+      [bump, others, own],
+      [bump, own, others],
+      // A person's amendment of a commit of Dependabot's or the job's.
+      [commit(dependabotIdentity, personIdentity)],
+      [bump, commit(job, personIdentity)],
+      // A person's commit as GitHub, Dependabot or the job committed it.
+      [bump, commit(personIdentity, githubIdentity)],
+      [bump, commit(personIdentity, dependabotIdentity)],
+      [bump, commit(personIdentity, job)],
+      // The job's commit, committed by another, and look-alikes of the job.
+      [bump, commit(job, githubIdentity)],
+      [bump, commit(job, dependabotIdentity)],
+      [bump, commit({ ...job, email: personIdentity.email }, job)],
+      [bump, commit(job, { ...job, name: personIdentity.name })],
+      // Look-alikes of Dependabot and GitHub.
+      [commit({ ...dependabotIdentity, user: null }, githubIdentity)],
+      [commit(dependabotIdentity, { ...githubIdentity, email: personIdentity.email })],
+    ],
+  };
+};
+
+const numbersIn = (stdout, pattern) => [...stdout.matchAll(pattern)].map((m) => Number(m[1]));
+const deletions = /^git push --force-with-lease=head-(\d+):oid-\1 origin :refs\/heads\/head-\1$/gm;
+const forcePushes =
+  /^git push --force-with-lease=head-(\d+):oid-\1 origin HEAD:refs\/heads\/head-\1$/gm;
+const mergeCalls = /^gh api --method PUT repos\/owner\/name\/pulls\/(\d+)\/merge /gm;
+const groupedBody = "Bumps the npm-minor-and-patch group with 2 updates in the / directory";
+
+// A check run of the install gate's check, as the tests' environment names
+// it, with `conclusion`, null for one that has not completed.
+const gateRun = (conclusion) => ({
+  __typename: "CheckRun",
+  name: "gate-check",
+  conclusion,
+  status: conclusion === null ? "IN_PROGRESS" : "COMPLETED",
+  checkSuite: { app: { databaseId: 1 }, workflowRun: { workflow: { name: "gate" } } },
+});
+
+test("the REST-merge pass admits a Dependabot PR whose commits are all Dependabot's or the job's, and none with a person's commit, a draft or a do-not-merge label, and the rebase pass no Dependabot PR", () => {
   const files = buildDesiredFiles(CTX);
   const rebase = files.find((f) => f.path === ".github/workflows/auto-rebase-prs.yml").content;
-  const job = jobIdentity(rebase);
-  const person = { name: "someone", email: "someone@example.invalid", user: { login: "someone" } };
-  const commit = (author, committer, message) => ({
-    author: { user: null, ...author },
-    committer: { name: committer.name, email: committer.email },
-    message,
-  });
-  const marked = "Regenerate npm lockfile\n\n[dependabot skip]";
-  const bot = {
-    name: "dependabot[bot]",
-    email: "dependabot@example.invalid",
-    user: { login: "dependabot[bot]" },
-  };
-  const bump = commit(bot, bot, "Bump x");
-  const rebasedBump = commit(bot, job, "Bump x");
-  const own = commit(job, job, marked);
-  const others = commit(person, person, marked);
-
-  const admitted = [
-    [bump],
-    [rebasedBump],
-    [bump, own],
-    [rebasedBump, own, own],
-    [bump, bump, own],
-    [bump, others, bump],
-  ];
-  const refused = [
-    [bump, commit(job, job, "Regenerate npm lockfile")],
-    [bump, commit(job, person, marked)],
-    [bump, commit(person, job, marked)],
-    [bump, commit({ ...job, email: person.email }, job, marked)],
-    [bump, commit(job, { ...job, name: person.name }, marked)],
-    [bump, others],
-    [bump, others, own],
-    [bump, own, others],
-    [bump, others, bump, own],
-    [own],
-  ];
+  const { admitted, takenOver } = dependabotCommitLists(rebase);
+  const [commits] = admitted;
   const prs = [
-    ...[...admitted, ...refused].map((commits) => ({ author: "dependabot", commits })),
+    ...[...admitted, ...takenOver].map((list) => ({ author: "dependabot", commits: list })),
     // More commits than the query returned.
-    { author: "dependabot", commits: [bump, own], totalCount: 101 },
-    { author: "someone", commits: [bump, own] },
-  ];
+    { author: "dependabot", commits, totalCount: 101 },
+    { author: "dependabot", commits, isDraft: true },
+    { author: "dependabot", commits, labels: ["do-not-merge"] },
+    { author: "someone", commits },
+  ].map((pr) => ({ ...pr, body: groupedBody }));
   const expected = admitted.map((_, i) => i + 1);
-  const numbers = (stdout, pattern) => [...stdout.matchAll(pattern)].map((m) => Number(m[1]));
-  const merges = /^gh api --method PUT repos\/owner\/name\/pulls\/(\d+)\/merge /gm;
-  const pushes =
-    /^git push --force-with-lease=head-(\d+):oid-\1 origin HEAD:refs\/heads\/head-\1$/gm;
+  const restMerge = "REST-merge green Dependabot PRs";
 
   // A head current with the base is merged; one behind it is rebased and
   // force-pushed with a lease, and not merged.
-  const restMerge = "REST-merge green Dependabot PRs";
   const current = runPassOver(rebase, restMerge, prs, false);
-  assert.deepEqual(numbers(current, merges), expected);
-  assert.doesNotMatch(current, /^git push /m);
+  assert.deepEqual(numbersIn(current, mergeCalls), expected);
+  assert.doesNotMatch(current, /^git push |^gh pr /m);
   const behind = runPassOver(rebase, restMerge, prs, true);
-  assert.deepEqual(numbers(behind, pushes), expected);
-  assert.deepEqual(numbers(behind, merges), []);
+  assert.deepEqual(numbersIn(behind, forcePushes), expected);
+  assert.deepEqual(numbersIn(behind, mergeCalls), []);
+  assert.doesNotMatch(behind, /^gh pr /m);
+
+  // Red, the same PRs are closed, and no other is touched.
+  const redPrs = prs.map((pr) => ({ ...pr, state: "FAILURE", contexts: [gateRun("SUCCESS")] }));
+  const red = runPassOver(rebase, restMerge, redPrs, true);
+  assert.deepEqual(numbersIn(red, deletions), expected);
+  assert.deepEqual(numbersIn(red, /^git push .*head-(\d+)$/gm), expected);
+  assert.deepEqual(numbersIn(red, /^gh pr comment (\d+) /gm), expected);
+  assert.deepEqual(numbersIn(red, /^gh pr close (\d+) /gm), expected);
 
   const sweep = runPassOver(rebase, "Rebase eligible PRs", prs, true);
-  assert.deepEqual(numbers(sweep, /^PR #(\d+): rebased and force-pushed$/gm), [prs.length]);
+  assert.deepEqual(numbersIn(sweep, /^PR #(\d+): rebased and force-pushed$/gm), [prs.length]);
+});
+
+test("a /rebase comment rebases a Dependabot PR with a person's commit, and neither a draft nor one labeled do-not-merge", () => {
+  const files = buildDesiredFiles(CTX);
+  const rebase = files.find((f) => f.path === ".github/workflows/auto-rebase-prs.yml").content;
+  const pr = { author: "dependabot", commits: dependabotCommitLists(rebase).takenOver[1] };
+  const onComment = (overrides) =>
+    runPassOver(rebase, "Rebase eligible PRs", [{ ...pr, ...overrides }], true, {
+      env: { EVENT_NAME: "issue_comment", COMMENT_PR_NUMBER: "1", COMMENT_BODY: "/rebase" },
+    });
+  assert.deepEqual(numbersIn(onComment({}), forcePushes), [1]);
+  for (const overrides of [{ isDraft: true }, { labels: ["do-not-merge"] }]) {
+    const run = onComment(overrides);
+    assert.match(run, /^No eligible PRs to rebase\.$/m);
+    assert.doesNotMatch(run, /^git push /m);
+  }
+});
+
+test("the REST-merge pass closes a red group-built Dependabot PR only once a lockfile regen is known not to repair it", () => {
+  const files = buildDesiredFiles(CTX);
+  const rebase = files.find((f) => f.path === ".github/workflows/auto-rebase-prs.yml").content;
+  const [commits] = dependabotCommitLists(rebase).admitted;
+  const build = { __typename: "CheckRun", name: "build", conclusion: "TIMED_OUT" };
+  const lint = { __typename: "CheckRun", name: "lint", conclusion: "NEUTRAL" };
+  const status = (context, state) => ({ __typename: "StatusContext", context, state });
+  // Each case's `regen` is the head the lockfile-regen pass reported in
+  // `not_regenerable`: `same` for the PR's own.
+  const close = [
+    ...["SUCCESS", "NEUTRAL", "SKIPPED"].map((c) => ({ gate: [c] })),
+    { gate: ["SUCCESS"], state: "ERROR" },
+    ...["FAILURE", "CANCELLED", "TIMED_OUT"].map((c) => ({ gate: [c], regen: "same" })),
+    { gate: ["CANCELLED", "SUCCESS"], regen: "same" },
+    { gate: ["SUCCESS"], body: "Bumps the codeql-action group with 1 update: [x](y)" },
+  ];
+  const keep = [
+    // The regen pass was skipped, reached no answer or regenerated a lockfile.
+    ...["FAILURE", "CANCELLED", "TIMED_OUT"].map((c) => ({ gate: [c] })),
+    { gate: ["CANCELLED", "SUCCESS"] },
+    // It examined another head.
+    { gate: ["FAILURE"], regen: "oid-old" },
+    // The check has not completed, or no run of it is on the head.
+    { gate: [null] },
+    { gate: ["FAILURE", null], regen: "same" },
+    { gate: [] },
+    { gate: ["SUCCESS"], state: "PENDING" },
+    { gate: ["SUCCESS"], state: "EXPECTED" },
+    { gate: ["SUCCESS"], state: null },
+  ];
+  const ungrouped = [
+    "Bumps [foo](https://example.invalid) from 1 to 2.",
+    "Note.\nBumps the npm-minor-and-patch group with 2 updates",
+    "",
+    null,
+  ].map((body) => ({ gate: ["SUCCESS"], body }));
+  const cases = [...close, ...keep, ...ungrouped];
+  const prs = cases.map(({ gate, state = "FAILURE", body = groupedBody }) => ({
+    author: "dependabot",
+    commits,
+    body,
+    state,
+    contexts: [
+      ...gate.map(gateRun),
+      build,
+      lint,
+      status("deploy", "ERROR"),
+      status("docs", "SUCCESS"),
+    ],
+  }));
+  const regens = cases.flatMap(({ regen }, i) =>
+    regen ? [`${i + 1}@${regen === "same" ? `oid-${i + 1}` : regen}`] : [],
+  );
+  // `gh` fails to comment on PR #1 and to close PR #2.
+  const out = runPassOver(rebase, "REST-merge green Dependabot PRs", prs, true, {
+    env: { NOT_REGENERABLE: regens.join(" ") },
+    gh: '  "pr comment") echo "gh $*"; [ "$3" != 1 ]; exit ;;\n  "pr close") echo "gh $*"; [ "$3" != 2 ]; exit ;;\n',
+  });
+  const expected = close.map((_, i) => i + 1);
+  assert.deepEqual(numbersIn(out, deletions), expected);
+  assert.deepEqual(numbersIn(out, /^git push .*head-(\d+)$/gm), expected);
+  assert.deepEqual(numbersIn(out, /^gh pr comment (\d+) /gm), expected);
+  assert.deepEqual(numbersIn(out, /^gh pr close (\d+) /gm), expected);
+  assert.deepEqual(numbersIn(out, mergeCalls), []);
+  assert.match(out, /^::warning::PR #1: could not comment that its branch was deleted$/m);
+  assert.match(out, /^::warning::PR #2: could not close it after deleting its branch$/m);
+
+  const comment = (failing) =>
+    `The auto-rebase-prs job closed this pull request and deleted its branch because its checks are red. Failing checks: ${failing}. ` +
+    "Dependabot opens a new pull request for an update that is still needed. The `do-not-merge` label keeps this job from closing a pull request.";
+  const lines = out.split("\n");
+  assert.ok(
+    lines.includes(`gh pr comment 1 --repo owner/name --body ${comment("`build`, `deploy`")}`),
+    out,
+  );
+  assert.ok(
+    lines.includes(
+      `gh pr comment 5 --repo owner/name --body ${comment("`build`, `deploy`, `gate-check`")}`,
+    ),
+    out,
+  );
+
+  // Each PR built outside a group is named in one line of the log.
+  for (const i of ungrouped.keys()) {
+    const number = close.length + keep.length + i + 1;
+    assert.deepEqual(
+      lines.filter((line) => line.startsWith(`PR #${number}:`)),
+      [
+        `PR #${number}: red, and not built from a Dependabot group, so closing it would not bring the update back; leaving for a person.`,
+      ],
+    );
+  }
+});
+
+test("the REST-merge pass closes a group-built Dependabot PR whose rebase conflicts, unless its branch moved, and leaves one built outside a group", () => {
+  const files = buildDesiredFiles(CTX);
+  const rebase = files.find((f) => f.path === ".github/workflows/auto-rebase-prs.yml").content;
+  const [commits] = dependabotCommitLists(rebase).admitted;
+  // Against a real origin: `grouped`, `ungrouped`, `moved` and `redmoved`
+  // each change the line main changes, `failing` changes another file, and
+  // so does `live`. A fake `git` pushes a commit to `moved` and `redmoved`
+  // just before the step's own push to either reaches origin, and fails the
+  // rebase of `failing` with no path in conflict.
+  const heads = ["grouped", "ungrouped", "moved", "redmoved", "failing", "live"];
+  const shas = {};
+  const realGit = execFileSync("bash", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+  const gitEnv = {
+    GIT_CONFIG_GLOBAL: "/dev/null",
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_AUTHOR_NAME: "test",
+    GIT_AUTHOR_EMAIL: "test@example.invalid",
+    GIT_COMMITTER_NAME: "test",
+    GIT_COMMITTER_EMAIL: "test@example.invalid",
+  };
+  const required = {
+    enforcement: "active",
+    rules: [
+      {
+        type: "required_status_checks",
+        parameters: { required_status_checks: [{ context: "gate-check", integration_id: 1 }] },
+      },
+    ],
+  };
+  const run = runStep(
+    absoluteBin +
+      "( " +
+      mapfileStandIn() +
+      stepScript(rebase, "REST-merge green Dependabot PRs") +
+      "\n)\nrc=$?\ngit --git-dir=origin.git for-each-ref --format='ref %(refname) %(objectname)' refs/heads\n" +
+      'echo "head: $(git rev-parse --abbrev-ref HEAD) $(git status --porcelain --untracked-files=no)"\nexit "$rc"\n',
+    { ruleset: JSON.stringify(required) },
+    {
+      setup: (dir) => {
+        const git = (...args) =>
+          execFileSync("git", args, {
+            cwd: dir,
+            encoding: "utf8",
+            stdio: ["ignore", "pipe", "pipe"],
+            env: { ...process.env, ...gitEnv },
+          }).trim();
+        const commit = (file, text) => {
+          writeFileSync(join(dir, file), `${text}\n`);
+          git("add", file);
+          git("commit", "-q", "-m", `Set ${file} to ${text}`);
+          return git("rev-parse", "HEAD");
+        };
+        git("init", "-q", "--bare", "origin.git");
+        git("init", "-q");
+        git("remote", "add", "origin", join(dir, "origin.git"));
+        git("checkout", "-q", "-b", "main");
+        commit("version", "1");
+        for (const head of heads) {
+          git("checkout", "-q", "-b", head, "main");
+          shas[head] = commit(["failing", "live"].includes(head) ? head : "version", head);
+        }
+        git("checkout", "-q", "-b", "late", "moved");
+        shas.late = commit("late", "late");
+        git("checkout", "-q", "main");
+        shas.main = commit("version", "2");
+        git("push", "-q", "origin", "main", ...heads, "late:refs/test/late");
+
+        const nodes = heads.map((headRefName, i) => {
+          const red = headRefName === "redmoved";
+          return {
+            number: i + 1,
+            isDraft: false,
+            author: { login: "dependabot" },
+            body: headRefName === "ungrouped" ? "Bumps [foo](u) from 1 to 2." : groupedBody,
+            headRefName,
+            headRefOid: shas[headRefName],
+            headRepositoryOwner: { login: "owner" },
+            labels: { nodes: [] },
+            allCommits: { totalCount: 1, nodes: commits.map((c) => ({ commit: c })) },
+            commits: {
+              nodes: [
+                {
+                  commit: {
+                    statusCheckRollup: {
+                      state: red ? "FAILURE" : "SUCCESS",
+                      contexts: { nodes: [gateRun("SUCCESS")] },
+                    },
+                  },
+                },
+              ],
+            },
+          };
+        });
+        writeFileSync(
+          join(dir, "graphql"),
+          JSON.stringify({ data: { repository: { pullRequests: { nodes } } } }),
+        );
+        const bin = join(dir, "bin");
+        mkdirSync(bin);
+        writeFileSync(
+          join(bin, "git"),
+          '#!/bin/bash\ncase " $* " in\n' +
+            ["moved", "redmoved"]
+              .map(
+                (head) =>
+                  `  *" push "*:refs/heads/${head}" ") "${realGit}" --git-dir=origin.git update-ref refs/heads/${head} refs/test/late ;;\n`,
+              )
+              .join("") +
+            `  *" rebase origin/main "*) [ "$("${realGit}" rev-parse HEAD)" != ${shas.failing} ] || exit 1 ;;\n` +
+            `esac\nexec "${realGit}" "$@"\n`,
+          { mode: 0o755 },
+        );
+        writeFileSync(
+          join(bin, "gh"),
+          '#!/bin/bash\ncase "$1 $2" in\n' +
+            '  "api graphql") cat graphql ;;\n' +
+            `  "api repos/owner/name/rulesets?includes_parents=false") echo '[{"id":1}]' ;;\n` +
+            '  "api repos/owner/name/rulesets/1") cat ruleset ;;\n' +
+            '  *) echo "gh $*" ;;\nesac\n',
+          { mode: 0o755 },
+        );
+      },
+      env: {
+        ...gitEnv,
+        PATH: `bin:${process.env.PATH}`,
+        GH_TOKEN: "token",
+        REPO: "owner/name",
+        BASE_BRANCH: "main",
+        INSTALL_GATE_WORKFLOW: "gate",
+        INSTALL_GATE_CHECK: "gate-check",
+        NOT_REGENERABLE: "",
+      },
+    },
+  );
+  assert.equal(run.status, 0, run.stdout + run.stderr);
+  const refs = Object.fromEntries(
+    [...run.stdout.matchAll(/^ref refs\/heads\/(\S+) (\S+)$/gm)].map((m) => [m[1], m[2]]),
+  );
+  const { live, ...kept } = refs;
+  assert.deepEqual(kept, {
+    main: shas.main,
+    ungrouped: shas.ungrouped,
+    moved: shas.late,
+    redmoved: shas.late,
+    failing: shas.failing,
+  });
+  // The PRs after the conflicts are still handled: `live` is rebased.
+  assert.notEqual(live, shas.live);
+  assert.match(run.stdout, /^PR #6: rebased onto main and force-pushed /m);
+  assert.match(run.stdout, /^head: HEAD $/m);
+
+  // `grouped` alone is commented on and closed.
+  assert.deepEqual(run.stdout.match(/^gh .*$/gm), [
+    "gh pr comment 1 --repo owner/name --body The auto-rebase-prs job closed this pull request and deleted its branch because it conflicts with `main`. Dependabot opens a new pull request for an update that is still needed. The `do-not-merge` label keeps this job from closing a pull request.",
+    "gh pr close 1 --repo owner/name",
+  ]);
+  const logged = (number) =>
+    run.stdout.split("\n").filter((line) => line.startsWith(`PR #${number}:`));
+  assert.deepEqual(logged(1), ["PR #1: its rebase onto main conflicts; deleted grouped"]);
+  assert.deepEqual(logged(2), [
+    "PR #2: its rebase onto main conflicts, and it was not built from a Dependabot group, so closing it would not bring the update back; leaving for a person.",
+  ]);
+  for (const [number, head] of [
+    [3, "moved"],
+    [4, "redmoved"],
+  ]) {
+    assert.deepEqual(logged(number), [
+      `PR #${number}: ${head} moved during this run, from ${shas[head]} to ${shas.late}; not deleting it`,
+    ]);
+  }
+  assert.deepEqual(logged(5), [
+    "PR #5: rebase failed without a conflict; leaving for the next sweep.",
+  ]);
+});
+
+// Runs the lockfile-regen pass over `prs`, each `{ commits, author,
+// conclusions, exit, oid, isDraft, labels }` numbered from 1, whose install
+// gate check has a run with each of `conclusions` and whose regen exits
+// with `exit`. A fake `git` answers that PR N's branch is at oid-N, `oid`
+// being the head the PR query reports, that a regen rewrote
+// package-lock.json, and logs each push. `env` is added to the step's
+// environment, and its `PUSH_FAILS` makes every push fail. Returns the
+// step's run.
+const runRegenOver = (rebase, prs, env = {}) => {
+  const nodes = prs.map(
+    (
+      {
+        commits,
+        author = "dependabot",
+        conclusions = ["FAILURE"],
+        oid,
+        isDraft = false,
+        labels = [],
+      },
+      i,
+    ) => ({
+      number: i + 1,
+      state: "OPEN",
+      isDraft,
+      author: { login: author },
+      headRefName: `head-${i + 1}`,
+      headRefOid: oid ?? `oid-${i + 1}`,
+      headRepositoryOwner: { login: "owner" },
+      baseRefName: "main",
+      labels: { nodes: labels.map((name) => ({ name })) },
+      allCommits: { totalCount: commits.length, nodes: commits.map((commit) => ({ commit })) },
+      commits: {
+        nodes: [
+          { commit: { statusCheckRollup: { contexts: { nodes: conclusions.map(gateRun) } } } },
+        ],
+      },
+    }),
+  );
+  const run = runStep(
+    absoluteBin +
+      mapfileStandIn() +
+      stepScript(rebase, "Regenerate desynced lockfiles on gate-red PRs"),
+    {
+      "runner-temp/auto-rebase-lockfile-regen.sh":
+        'n="$(cat current)"\necho "regen ran on #$n"\nexit "$(cat "exit-$n")"\n',
+      "runner-temp/toolchain-versions.sh": "",
+      "runner-temp/install-dasel.sh": "",
+      graphql: JSON.stringify({
+        data: { repository: { pullRequest: nodes[0], pullRequests: { nodes } } },
+      }),
+      ...Object.fromEntries(prs.map(({ exit = 3 }, i) => [`exit-${i + 1}`, `${exit}\n`])),
+    },
+    {
+      setup: (dir) => {
+        const bin = join(dir, "bin");
+        mkdirSync(bin);
+        writeFileSync(join(bin, "gh"), "#!/bin/bash\ncat graphql\n", { mode: 0o755 });
+        writeFileSync(
+          join(bin, "git"),
+          '#!/bin/bash\nref="${!#}"\ncase " $* " in\n' +
+            '  *" rev-parse "*) echo "oid-${ref##*-}" ;;\n' +
+            '  *" checkout -B "*) echo "${ref##*-}" > current ;;\n' +
+            "  *\" diff -z \"*) printf 'package-lock.json\\0' ;;\n" +
+            '  *" commit "*) echo "git commit on #$(cat current)" ;;\n' +
+            '  *" push "*) args="$*"; echo "git push ${args#* push }"; [ ! -e push-fails ] ;;\nesac\n',
+          { mode: 0o755 },
+        );
+        writeFileSync(join(bin, "sudo"), fakeRegenSudo, { mode: 0o755 });
+        writeFakeToolchain(bin);
+        if (env.PUSH_FAILS) writeFileSync(join(dir, "push-fails"), "");
+      },
+      env: {
+        PATH: `bin:${process.env.PATH}`,
+        GH_TOKEN: "token",
+        REPO: "owner/name",
+        EVENT_NAME: "schedule",
+        BASE_BRANCH: "main",
+        INSTALL_GATE_WORKFLOW: "gate",
+        INSTALL_GATE_CHECK: "gate-check",
+        REGEN: "runner-temp/auto-rebase-lockfile-regen.sh",
+        TOOLCHAIN: "runner-temp/toolchain-versions.sh",
+        DASEL_INSTALLER: "runner-temp/install-dasel.sh",
+        RUNNER_TEMP: "runner-temp",
+        RUNNER_TOOL_CACHE: "toolcache",
+        ...env,
+      },
+    },
+  );
+  assert.equal(run.status, 0, run.stdout + run.stderr);
+  return run;
+};
+const regenRuns = /^regen ran on #(\d+)$/gm;
+
+test("a sweep's lockfile-regen pass takes every PR whose install gate check failed, but a draft, a labeled one, and a Dependabot PR a person has taken over", () => {
+  const files = buildDesiredFiles(CTX);
+  const rebase = files.find((f) => f.path === ".github/workflows/auto-rebase-prs.yml").content;
+  const { admitted, takenOver } = dependabotCommitLists(rebase);
+  const [commits] = admitted;
+  const taken = [
+    ...admitted.map((list) => ({ commits: list })),
+    { author: "someone", commits: takenOver[0] },
+    ...["CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE", "STALE"].map((c) => ({
+      commits,
+      conclusions: [c],
+    })),
+    { commits, conclusions: ["CANCELLED", "SUCCESS"] },
+  ];
+  const left = [
+    ...takenOver.map((list) => ({ commits: list })),
+    { commits, isDraft: true },
+    { commits, labels: ["do-not-merge"] },
+    ...[["SUCCESS"], ["NEUTRAL"], ["SKIPPED"], [null], []].map((conclusions) => ({
+      commits,
+      conclusions,
+    })),
+    // The branch moved after its commits were judged.
+    { commits, oid: "oid-old" },
+  ];
+  const run = runRegenOver(rebase, [...taken, ...left]);
+  assert.deepEqual(
+    numbersIn(run.stdout, regenRuns),
+    taken.map((_, i) => i + 1),
+  );
+  assert.match(
+    run.stdout,
+    /^PR #\d+: head-\d+ moved during this run, from oid-old to oid-\d+; skipping lockfile-regen$/m,
+  );
+
+  // A /rebase comment acts on a PR a person has taken over.
+  const onComment = runRegenOver(rebase, [{ commits: takenOver[1] }], {
+    EVENT_NAME: "issue_comment",
+    COMMENT_PR_NUMBER: "1",
+    COMMENT_BODY: "/rebase",
+  });
+  assert.deepEqual(numbersIn(onComment.stdout, regenRuns), [1]);
+});
+
+test("the lockfile-regen pass reports to the REST-merge pass only the heads it found no stale lockfile or an unfixable one on", () => {
+  const files = buildDesiredFiles(CTX);
+  const rebase = files.find((f) => f.path === ".github/workflows/auto-rebase-prs.yml").content;
+  const [commits] = dependabotCommitLists(rebase).admitted;
+  const prs = [0, 1, 2, 3, 5, 137].map((exit) => ({ commits, exit }));
+  const run = runRegenOver(rebase, prs);
+  assert.deepEqual(numbersIn(run.stdout, regenRuns), [1, 2, 3, 4, 5, 6]);
+  assert.equal(run.outputs.not_regenerable, "2@oid-2 4@oid-4");
+  // Only the regenerated lockfile is committed and pushed.
+  assert.deepEqual(numbersIn(run.stdout, /^git commit on #(\d+)$/gm), [1]);
+  assert.deepEqual(numbersIn(run.stdout, forcePushes), [1]);
+  // Nor is a head reported whose regenerated lockfile did not land.
+  const rejected = runRegenOver(rebase, [{ commits, exit: 0 }], { PUSH_FAILS: "1" });
+  assert.match(rejected.stdout, /^PR #1: push rejected /m);
+  assert.equal(rejected.outputs.not_regenerable, "");
+
+  assert.match(
+    stepBlock(rebase, "REST-merge green Dependabot PRs"),
+    /\n {10}NOT_REGENERABLE: \$\{\{ steps\.lockfile-regen\.outputs\.not_regenerable \}\}\n/,
+  );
+  assert.match(
+    stepBlock(rebase, "Regenerate desynced lockfiles on gate-red PRs"),
+    /\n {8}id: lockfile-regen\n/,
+  );
 });
 
 test("the rebase pass acts on the PR a /rebase comment names only while it is open", () => {
@@ -3299,7 +3829,7 @@ test("the lockfile-regen pass runs the regen as a user it creates and checks, an
   assert.equal(regenRan(killedContained.stdout), 2, killedContained.stdout);
   assert.match(
     killedContained.stdout,
-    /: the lockfile-regen script failed with exit 137; leaving for a human$/m,
+    /: the lockfile-regen script failed with exit 137; committing nothing and leaving the PR to a later run$/m,
   );
 });
 

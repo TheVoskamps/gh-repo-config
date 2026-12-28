@@ -391,8 +391,9 @@ Dependabot groups rendered into every managed repo's
 `.github/dependabot.yml`, each mapping a group name to a non-empty list
 of dependency patterns. A group covers every update type, majors
 included, and takes precedence over the per-ecosystem minor-and-patch
-catch-all. When set, the map replaces the converger's built-in groups
-entirely; `{}` renders no named groups.
+catch-all and over `github-actions-major`, the catch-all for major
+versions of GitHub Actions. When set, the map replaces the converger's
+built-in groups entirely; `{}` renders no named groups.
 
 ```json
 {
@@ -420,9 +421,9 @@ group covers every update type, majors included.
 
 A name another rendered group uses fails the tick, naming the key and
 the group, because the two would be one key in the rendered `groups:`
-map. The other rendered groups are the effective named groups and every
+map. The other rendered groups are the effective named groups, every
 ecosystem's `<ecosystem>-minor-and-patch` and `<ecosystem>-security`
-groups, such as `npm-security`.
+groups, such as `npm-security`, and `github-actions-major`.
 
 A per-repo token in a group name, such as `__GH_REPO__`, resolves to
 each managed repo's own value, and the names are compared again once it

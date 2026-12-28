@@ -868,6 +868,13 @@ test("dependabot-ignore appends one dependency-name-only entry per pattern after
   }
 });
 
+/** The names of an ecosystem's catch-all groups, in rendered order. */
+const catchAllsOf = (eco) => [
+  `${eco}-minor-and-patch`,
+  ...(eco === "github-actions" ? ["github-actions-major"] : []),
+  `${eco}-security`,
+];
+
 test("dependabot-ignore excludes each pattern from every group in every ecosystem block", () => {
   const exclude = ["        exclude-patterns:", '          - "@acme/*"', '          - "acme-core"'];
   for (const namedDependabotGroups of [undefined, { "django-stack": ["django", "django-*"] }, {}]) {
@@ -877,11 +884,7 @@ test("dependabot-ignore excludes each pattern from every group in every ecosyste
       const lines = blockFor(out, eco).split("\n");
       const groupStarts = lines.flatMap((l, i) => (/^ {6}\S.*:$/.test(l) ? [i] : []));
       const groupNames = groupStarts.map((i) => lines[i].trim().slice(0, -1));
-      assert.deepEqual(
-        groupNames,
-        [...groups, `${eco}-minor-and-patch`, `${eco}-security`],
-        `${eco} groups`,
-      );
+      assert.deepEqual(groupNames, [...groups, ...catchAllsOf(eco)], `${eco} groups`);
       for (const [n, start] of groupStarts.entries()) {
         const end = groupStarts[n + 1] ?? lines.length;
         const body = lines.slice(start + 1, end);
@@ -1013,8 +1016,7 @@ test("additional-dependabot-groups renders ahead of the effective named groups i
           "7",
           "example-org",
           ...Object.keys(namedDependabotGroups ?? DEFAULT_NAMED_DEPENDABOT_GROUPS),
-          `${eco}-minor-and-patch`,
-          `${eco}-security`,
+          ...catchAllsOf(eco),
         ],
         eco,
       );
@@ -1136,6 +1138,9 @@ test("with neither dependabot-cooldown-exclude nor additional-dependabot-groups 
       "        update-types:",
       '          - "minor"',
       '          - "patch"',
+      ...(actions
+        ? ["      github-actions-major:", "        update-types:", '          - "major"']
+        : []),
       `      ${eco}-security:`,
       "        applies-to: security-updates",
       "        patterns:",
@@ -1144,6 +1149,39 @@ test("with neither dependabot-cooldown-exclude nor additional-dependabot-groups 
     ].join("\n");
   });
   assert.equal(renderWith({}), `version: 2\nupdates:\n${blocks.join("")}`);
+});
+
+test("github-actions alone groups major versions, after its named, additional and minor-and-patch groups, dependabot-ignore patterns excluded", () => {
+  const major = ["        update-types:", '          - "major"'];
+  const additionalDependabotGroups = { extra: ["actions/*"] };
+  for (const [options, lines] of [
+    [{ additionalDependabotGroups }, major],
+    [
+      { additionalDependabotGroups, dependabotIgnore: IGNORE },
+      [...major, "        exclude-patterns:", '          - "@acme/*"', '          - "acme-core"'],
+    ],
+  ]) {
+    const out = renderWith(options);
+    for (const eco of DEPENDABOT_ECOSYSTEMS) {
+      const block = blockFor(out, eco);
+      if (eco !== "github-actions") {
+        assert.deepEqual(
+          groupNamesOf(block).filter((name) => name.endsWith("-major")),
+          [],
+          eco,
+        );
+        continue;
+      }
+      assert.deepEqual(groupNamesOf(block), [
+        "extra",
+        ...Object.keys(DEFAULT_NAMED_DEPENDABOT_GROUPS),
+        "github-actions-minor-and-patch",
+        "github-actions-major",
+        "github-actions-security",
+      ]);
+      assert.deepEqual(groupLines(block, "github-actions-major"), lines);
+    }
+  }
 });
 
 test("additional-dependabot-groups {} renders byte-identical to the key being absent", () => {
@@ -1204,6 +1242,7 @@ test("renderDependabotYml rejects an additional group name in use, or an ignored
       [`${eco}-minor-and-patch`, {}],
       [`${eco}-security`, undefined],
     ]),
+    ["github-actions-major", {}],
   ];
   for (const [name, namedDependabotGroups] of names) {
     const message = messageOf(() =>

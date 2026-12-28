@@ -411,6 +411,7 @@ test("an additional-dependabot-groups name another rendered group uses is a hard
   rejects("aws-cdk");
   rejects("own", { "named-dependabot-groups": { own: ["q"] } });
   rejects("docker-minor-and-patch");
+  rejects("github-actions-major");
   rejects("npm-security", { "named-dependabot-groups": {} });
   // Not a built-in name in effect, nor one inherited by every object.
   for (const name of ["aws-cdk", "toString"]) {
