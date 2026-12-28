@@ -1715,11 +1715,6 @@ npm error 401 Unauthorized - GET https://registry.example.invalid/left-pad"
   "npm error code E403"
   "npm error code E429"
   "npm error code E503"
-  "npm error code 128
-npm error An unknown git error occurred
-npm error fatal: unable to access 'https://git.example.invalid/x.git/': Could not resolve host: git.example.invalid"
-  "npm error code 128
-npm error ssh: connect to host git.example.invalid port 22: Connection refused"
 )
 PNPM_NO_ANSWER=(
   " ERR_PNPM_FETCH_401  GET https://registry.example.invalid/left-pad: Unauthorized - 401"
@@ -1743,10 +1738,6 @@ PNPM_NO_ANSWER=(
   ╰─▶ ERR_PNPM_RESOLVING_NPM_RESOLVER_NETWORK_ERROR: Failed to fetch metadata
       from https://registry.example.invalid/x: HTTP status server error (503
       Service Unavailable)"
-  "Error: ERR_PNPM_GIT_RESOLVE_FAILED
-
-  ├─▶ Failed to resolve git dependency: git ls-remote failed: fatal: unable
-  │   to access 'https://git.example.invalid/x.git/'"
 )
 # Failures that say something about the lockfile or its manifest.
 NPM_ANSWER=(
@@ -1756,8 +1747,6 @@ npm error notarget No matching version found for left-pad@99.0.0."
   "npm error code ERESOLVE"
   "npm warn retry of https://registry.example.invalid/x failed with ECONNRESET
 $NPM_404"
-  "npm error code 128
-npm error fatal: repository 'https://git.example.invalid/x.git/' not found"
 )
 PNPM_ANSWER=(
   "$PNPM_404"

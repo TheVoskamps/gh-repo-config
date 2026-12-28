@@ -72,7 +72,8 @@
 #     network (a connection that fails, a refused credential, a server
 #     error), the lockfile is UNCHECKED: that says nothing about it. An
 #     answer that a package or version does not exist does say something
-#     about it, so that failure is one of the next kind.
+#     about it, so that failure is one of the next kind. So is git
+#     failing to fetch a dependency, whatever the reason.
 #   - If the replay otherwise fails with something OTHER than the desync
 #     signature (e.g. a genuinely unresolvable manifest), OR the regen
 #     fails or does not make the replay pass, this is NOT a fixable
@@ -290,17 +291,17 @@ PNPM_NO_ANSWER="ERR_PNPM_(FETCH_$HTTP_NO_ANSWER|BROKEN_METADATA_JSON|BAD_TARBALL
 PNPM_FETCH_FAILED='ERR_PNPM_(META_FETCH_FAIL|TARBALL_HTTP_STATUS|RESOLVING_NPM_RESOLVER_NETWORK_ERROR)'
 
 # is_registry_failure <output>: succeed when the npm or pnpm that printed
-# <output> failed because the registry, the network or a git host gave it no
-# answer, a refused credential included; fail when it was told that a
-# package or version does not exist, or failed for any other reason.
+# <output> failed because the registry or the network gave it no answer, a
+# refused credential included; fail when it was told that a package or
+# version does not exist, or failed for any other reason.
 # npm names its code on a line `npm error code <code>`, `npm ERR! code
 # <code>` before npm 10. pnpm starts a line with its code, padded by spaces
 # or in brackets, after `Error: ` from pnpm 12, and prints `ERROR` for an
 # error with no code, such as undici's `fetch failed`. A code anywhere else
 # is ignored: a retry that went on to succeed is logged with one. pnpm 12
-# wraps its messages and draws a tree beside them, so an HTTP status and
-# git's own message are matched in the output with each run of bytes that
-# are not printable ASCII made a space.
+# wraps its messages and draws a tree beside them, so an HTTP status is
+# matched in the output with each run of bytes that are not printable ASCII
+# made a space.
 is_registry_failure() {
   local out="$1" text
   local pnpm_line='^(Error: |[^[:alnum:]]*)'
@@ -310,13 +311,8 @@ is_registry_failure() {
     return 0
   fi
   text="$(printf '%s' "$out" | LC_ALL=C tr -cs '!-~' ' ')"
-  if grep -qE "$pnpm_line$PNPM_FETCH_FAILED([^[:alnum:]_]|\$)" < <(printf '%s\n' "$out"); then
+  grep -qE "$pnpm_line$PNPM_FETCH_FAILED([^[:alnum:]_]|\$)" < <(printf '%s\n' "$out") &&
     ! grep -qE '(HTTP |\()(404|410) ' < <(printf '%s\n' "$text")
-    return
-  fi
-  # git's own message, for a git dependency.
-  grep -qE 'fatal: (unable to access|Authentication failed for|could not read Username for) |ssh: (connect to host|Could not resolve hostname) |Permission denied \(publickey|Host key verification failed' \
-    < <(printf '%s\n' "$text")
 }
 
 MODE_NPM_CI=(npm ci --ignore-scripts)
