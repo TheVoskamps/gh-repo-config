@@ -56,8 +56,9 @@ on:
     # merges whatever can merge: the REST-merge pass merges a Dependabot
     # PR that is green, current and not taken over, and a human PR
     # brought current merges through auto-enable-automerge.yml's native
-    # auto-merge. And it closes the Dependabot PRs that cannot merge, as
-    # "Dependabot PRs" below says.
+    # auto-merge. And it closes a PR whose rebase leaves no commit, and a
+    # red or conflicting Dependabot PR built from a group, as rule 6 and
+    # "Dependabot PRs" below say.
     #
     # What a tick catches: work the event-driven triggers above missed.
     # mergeStateStatus is computed lazily, so right after a push to
@@ -266,8 +267,9 @@ on:
 #   release and returns only with a newer version. So the REST-merge pass
 #   closes a red or conflicting PR only when its description opens with
 #   `Bumps the <group name> group`, which Dependabot writes on a grouped
-#   one alone. Any other stays open for a person, with no comment, its
-#   branch kept, and one line in the run's log naming it.
+#   one alone. Any other red or conflicting one stays open for a person,
+#   with no comment, its branch kept, and one line in the run's log
+#   naming it.
 #   Closing deletes the head branch, under a lease on the commit judged,
 #   comments why, and closes the PR. If the branch moved, one log line
 #   says so and nothing else is done; the next run judges the PR afresh.
@@ -307,8 +309,9 @@ on:
 #   unsatisfiable manifest, a pip pin conflict), nothing is committed. For
 #   each head it finds nothing to regenerate on, or a lockfile it cannot
 #   regenerate, the pass reports the PR and that head to the REST-merge
-#   pass, which closes a red Dependabot PR on it, as "Dependabot PRs"
-#   above says. A PR by anyone else is left for its author.
+#   pass, which on it closes a red Dependabot PR built from a group and
+#   leaves one built outside a group open, as "Dependabot PRs" above
+#   says. A PR by anyone else is left for its author.
 #
 #   This pass is EXEMPT from the Dependabot-author exclusion above: it
 #   acts on ANY author INCLUDING Dependabot, because Dependabot caused
@@ -1978,7 +1981,7 @@ jobs:
               echo "PR #$number: $head_ref moved during this run, from $sha to ${current:-no commit (deleted)}; not deleting it"
             fi
           }
-          # The end of the comment on a red or conflicting PR.
+          # The end of the comment on a PR closed as red or conflicting.
           CLOSED_NOTE="Dependabot opens a new pull request for an update that is still needed. The \`__DO_NOT_MERGE_LABEL__\` label keeps this job from closing a pull request."
 
           # ---------------------------------------------------------------

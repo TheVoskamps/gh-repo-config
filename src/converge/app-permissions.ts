@@ -94,7 +94,8 @@ export const PR_AUTOMATION_REQUIRED_PERMISSIONS: Readonly<Record<string, "read" 
   metadata: "read",
   /**
    * Enabling auto-merge on a PR, merging it, and commenting on and closing
-   * one a rebase leaves empty or a Dependabot one that cannot merge.
+   * one a rebase leaves empty or a red or conflicting Dependabot one built
+   * from a group.
    */
   pull_requests: "write",
   /**
