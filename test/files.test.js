@@ -2324,7 +2324,6 @@ const assertEmptyRebaseHandling = ({ name, author, commitAuthor, pushed }) => {
         INSTALL_GATE_WORKFLOW: "gate",
         INSTALL_GATE_CHECK: "gate-check",
         NOT_REGENERABLE: "",
-        REGENERATED: "",
       },
     },
   );
@@ -2620,7 +2619,6 @@ const runPassOver = (rebase, name, prs, behind, { env = {}, gh = "" } = {}) => {
         INSTALL_GATE_WORKFLOW: "gate",
         INSTALL_GATE_CHECK: "gate-check",
         NOT_REGENERABLE: "",
-        REGENERATED: "",
         ...env,
       },
     },
@@ -2767,8 +2765,7 @@ test("the REST-merge pass closes a red group-built Dependabot PR only once a loc
   const lint = { __typename: "CheckRun", name: "lint", conclusion: "NEUTRAL" };
   const status = (context, state) => ({ __typename: "StatusContext", context, state });
   // Each case's `regen` is the head the lockfile-regen pass reported in
-  // `not_regenerable`: `same` for the PR's own. Its `regenerated` is
-  // whether that pass reported the PR in `regenerated`.
+  // `not_regenerable`: `same` for the PR's own.
   const close = [
     ...["SUCCESS", "NEUTRAL", "SKIPPED"].map((c) => ({ gate: [c] })),
     { gate: ["SUCCESS"], state: "ERROR" },
@@ -2777,11 +2774,9 @@ test("the REST-merge pass closes a red group-built Dependabot PR only once a loc
     { gate: ["SUCCESS"], body: "Bumps the codeql-action group with 1 update: [x](y)" },
   ];
   const keep = [
-    // The regen pass was skipped or reached no answer.
+    // The regen pass was skipped, reached no answer or regenerated a lockfile.
     ...["FAILURE", "CANCELLED", "TIMED_OUT"].map((c) => ({ gate: [c] })),
     { gate: ["CANCELLED", "SUCCESS"] },
-    // It regenerated the lockfile, and the check has passed or failed since.
-    ...["SUCCESS", "FAILURE"].map((c) => ({ gate: [c], regenerated: true })),
     // It examined another head.
     { gate: ["FAILURE"], regen: "oid-old" },
     // The check has not completed, or no run of it is on the head.
@@ -2815,10 +2810,9 @@ test("the REST-merge pass closes a red group-built Dependabot PR only once a loc
   const regens = cases.flatMap(({ regen }, i) =>
     regen ? [`${i + 1}@${regen === "same" ? `oid-${i + 1}` : regen}`] : [],
   );
-  const regenerated = cases.flatMap((c, i) => (c.regenerated ? [i + 1] : []));
   // `gh` fails to comment on PR #1 and to close PR #2.
   const out = runPassOver(rebase, "REST-merge green Dependabot PRs", prs, true, {
-    env: { NOT_REGENERABLE: regens.join(" "), REGENERATED: regenerated.join(" ") },
+    env: { NOT_REGENERABLE: regens.join(" ") },
     gh: '  "pr comment") echo "gh $*"; [ "$3" != 1 ]; exit ;;\n  "pr close") echo "gh $*"; [ "$3" != 2 ]; exit ;;\n',
   });
   const expected = close.map((_, i) => i + 1);
@@ -2827,10 +2821,6 @@ test("the REST-merge pass closes a red group-built Dependabot PR only once a loc
   assert.deepEqual(numbersIn(out, /^gh pr comment (\d+) /gm), expected);
   assert.deepEqual(numbersIn(out, /^gh pr close (\d+) /gm), expected);
   assert.deepEqual(numbersIn(out, mergeCalls), []);
-  assert.deepEqual(
-    numbersIn(out, /^PR #(\d+): red, but this run regenerated its lockfile; leaving /gm),
-    regenerated,
-  );
   assert.match(out, /^::warning::PR #1: could not comment that its branch was deleted$/m);
   assert.match(out, /^::warning::PR #2: could not close it after deleting its branch$/m);
 
@@ -2992,7 +2982,6 @@ test("the REST-merge pass closes a group-built Dependabot PR whose rebase confli
         INSTALL_GATE_WORKFLOW: "gate",
         INSTALL_GATE_CHECK: "gate-check",
         NOT_REGENERABLE: "",
-        REGENERATED: "",
       },
     },
   );
@@ -3174,7 +3163,7 @@ test("a sweep's lockfile-regen pass takes every PR whose install gate check fail
   assert.deepEqual(numbersIn(onComment.stdout, regenRuns), [1]);
 });
 
-test("the lockfile-regen pass reports to the REST-merge pass the heads it found no stale lockfile or an unfixable one on, and the PRs it regenerated a lockfile of", () => {
+test("the lockfile-regen pass reports to the REST-merge pass only the heads it found no stale lockfile or an unfixable one on", () => {
   const files = buildDesiredFiles(CTX);
   const rebase = files.find((f) => f.path === ".github/workflows/auto-rebase-prs.yml").content;
   const [commits] = dependabotCommitLists(rebase).admitted;
@@ -3182,25 +3171,18 @@ test("the lockfile-regen pass reports to the REST-merge pass the heads it found 
   const run = runRegenOver(rebase, prs);
   assert.deepEqual(numbersIn(run.stdout, regenRuns), [1, 2, 3, 4, 5, 6]);
   assert.equal(run.outputs.not_regenerable, "2@oid-2 4@oid-4");
-  assert.equal(run.outputs.regenerated, "1");
   // Only the regenerated lockfile is committed and pushed.
   assert.deepEqual(numbersIn(run.stdout, /^git commit on #(\d+)$/gm), [1]);
   assert.deepEqual(numbersIn(run.stdout, forcePushes), [1]);
-  // A PR is reported as regenerated though its push did not land.
+  // Nor is a head reported whose regenerated lockfile did not land.
   const rejected = runRegenOver(rebase, [{ commits, exit: 0 }], { PUSH_FAILS: "1" });
   assert.match(rejected.stdout, /^PR #1: push rejected /m);
   assert.equal(rejected.outputs.not_regenerable, "");
-  assert.equal(rejected.outputs.regenerated, "1");
 
-  const restMerge = stepBlock(rebase, "REST-merge green Dependabot PRs");
-  for (const output of ["not_regenerable", "regenerated"]) {
-    assert.match(
-      restMerge,
-      new RegExp(
-        `\\n {10}${output.toUpperCase()}: \\$\\{\\{ steps\\.lockfile-regen\\.outputs\\.${output} \\}\\}\\n`,
-      ),
-    );
-  }
+  assert.match(
+    stepBlock(rebase, "REST-merge green Dependabot PRs"),
+    /\n {10}NOT_REGENERABLE: \$\{\{ steps\.lockfile-regen\.outputs\.not_regenerable \}\}\n/,
+  );
   assert.match(
     stepBlock(rebase, "Regenerate desynced lockfiles on gate-red PRs"),
     /\n {8}id: lockfile-regen\n/,

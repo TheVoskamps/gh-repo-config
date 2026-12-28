@@ -244,13 +244,11 @@ on:
 #        - Not known yet: the PR stays open for a later run to judge. That
 #          is so while the check has not completed on the head, and when
 #          it failed but the lockfile-regen pass was skipped, did not
-#          examine that head, or stopped on an error, a dasel or pinned
-#          pnpm that did not install, a registry or network that gave
-#          npm or pnpm no answer and a regenerated lockfile that could not
-#          be written into the checkout included. It is so too, whatever the
-#          check says, when that pass, in the same run, regenerated a
-#          lockfile of the PR's, pushed or not, and neither found one it
-#          cannot regenerate nor stopped on an error.
+#          examine that head, stopped on an error, a dasel or pinned pnpm
+#          that did not install, a registry or network that gave npm or
+#          pnpm no answer and a regenerated lockfile that could not be
+#          written into the checkout included, or regenerated the
+#          lockfile, pushed or not.
 #      The check has passed when every run of it on the head completed
 #      with SUCCESS, NEUTRAL or SKIPPED, and has failed when one completed
 #      with any other conclusion, CANCELLED and TIMED_OUT included. While
@@ -1588,11 +1586,6 @@ jobs:
           # space-separated: the step's `not_regenerable` output, which the
           # REST-merge pass reads.
           NOT_REGENERABLE=""
-          # Each PR the regen script exited 0 on, having regenerated a
-          # lockfile and found none unfixable or unchecked, whether or not
-          # the push landed, by number, space-separated: the step's
-          # `regenerated` output, which the REST-merge pass reads.
-          REGENERATED=""
 
           for line in "${CANDIDATES[@]}"; do
             PR_NUMBER=$(echo "$line" | cut -f1)
@@ -1710,7 +1703,6 @@ jobs:
             fi
 
             if [ "$REGEN_RC" -eq 0 ]; then
-              REGENERATED="${REGENERATED:+$REGENERATED }$PR_NUMBER"
               # The regen only rewrites tracked lockfiles, but stage any
               # changed package.json too so the pair is committed together
               # (in practice the manifest is always unchanged here). The
@@ -1800,7 +1792,6 @@ jobs:
             remove_pr_copies
           done
           echo "not_regenerable=$NOT_REGENERABLE" >> "$GITHUB_OUTPUT"
-          echo "regenerated=$REGENERATED" >> "$GITHUB_OUTPUT"
 
       # ---------------------------------------------------------------
       # Dependabot REST-merge pass. Moved here from
@@ -1929,9 +1920,6 @@ jobs:
           # this run and found no stale lockfile on, or at least one it
           # cannot regenerate; empty where that pass was skipped.
           NOT_REGENERABLE: ${{ steps.lockfile-regen.outputs.not_regenerable }}
-          # The number of each PR that pass regenerated a lockfile of in this
-          # run, pushed or not, where it found none unfixable or unchecked.
-          REGENERATED: ${{ steps.lockfile-regen.outputs.regenerated }}
         run: |
           set -euo pipefail
 
@@ -2207,19 +2195,10 @@ jobs:
             # this run and found no stale lockfile, or at least one it cannot
             # regenerate, in which case it commits none. Until then the PR
             # stays open for a later run, since the regen may yet turn it
-            # green. So does one that pass regenerated a lockfile of in this
-            # run and found no unfixable or unchecked one on, whatever the
-            # gate says now: a gate that failed when that pass read it may
-            # have been re-run since. A red PR built outside a group is never
-            # closed here: once a regen is known not to repair it, it is left
-            # for a person.
+            # green. A red PR built outside a group is never closed here:
+            # once a regen is known not to repair it, it is left for a
+            # person.
             if [ "$ROLLUP" != SUCCESS ]; then
-              case " $REGENERATED " in
-                *" $PR_NUMBER "*)
-                  echo "PR #$PR_NUMBER: red, but this run regenerated its lockfile; leaving for a later run."
-                  continue
-                  ;;
-              esac
               if [ "$INSTALL_GATE" = failed ]; then
                 case " $NOT_REGENERABLE " in
                   *" $PR_NUMBER@$HEAD_OID "*) ;;
