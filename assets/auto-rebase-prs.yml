@@ -1649,7 +1649,8 @@ jobs:
             #        replay red, each for a reason other than the registry
             #        or network failure of 5, no pnpm can be run and nothing
             #        pins one for it, a nested `packageManager` field cannot
-            #        be read or carries a malformed sha512 hash,
+            #        be read or pins a pnpm with a suffix that holds
+            #        `sha512.` but is not `+sha512.<hex>`,
             #        toolchain-versions.sh rejected the PR head's root pnpm
             #        pin or failed, its pin is not a pnpm release version or
             #        names one whose tarball does not match the pin's hash,
@@ -1669,10 +1670,11 @@ jobs:
             #        exit after which the step's own kill leaves a process
             #        REGEN_USER owns, or cannot count them.
             #   5 -- dasel or a pinned pnpm could not be installed, npm or
-            #        pnpm got no answer from the registry or the network, a
-            #        refused credential included, or a regenerated lockfile
-            #        that is no symlink could not be written into the
-            #        checkout, and no lockfile is unfixable; commit nothing.
+            #        pnpm failed because the registry or the network gave no
+            #        answer, a refused credential included, or a regenerated
+            #        lockfile that is no symlink could not be written into
+            #        the checkout, and no lockfile is unfixable; commit
+            #        nothing.
             #        None of these shows a lockfile a regen cannot fix, so
             #        the head is not reported, and a later run asks again.
             #

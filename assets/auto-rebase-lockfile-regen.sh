@@ -68,11 +68,12 @@
 #     lockfile is UNCHECKED: the runner failed, not the lockfile. One that
 #     is a symlink in the checkout is UNFIXABLE, since none is written
 #     through a symlink.
-#   - If the replay or the regen gets no answer from the registry or the
-#     network (a connection that fails, a refused credential, a server
-#     error), the lockfile is UNCHECKED: that says nothing about it. An
-#     answer that a package or version does not exist does say something
-#     about it, so that failure is one of the next kind.
+#   - If the replay or the regen fails because the registry or the network
+#     gave no answer (a connection that fails, a refused credential, a
+#     server error), the lockfile is UNCHECKED: that says nothing about it.
+#     An answer that a package or version does not exist does say something
+#     about it, so that failure is one of the next kind. So is a failure
+#     with another cause, even where a warning reports a network failure.
 #   - If the replay otherwise fails with something OTHER than the desync
 #     signature (e.g. a genuinely unresolvable manifest), OR the regen
 #     fails or does not make the replay pass, this is NOT a fixable
@@ -107,9 +108,10 @@
 #     package.json, and no pnpm install runs. Where no dasel is on PATH
 #     for the TOOLCHAIN_VERSIONS script and the INSTALL_DASEL script fails
 #     to install one, every pnpm lockfile is UNCHECKED, with an error
-#     saying dasel could not be installed, but for one whose nearest
-#     `packageManager` below the root cannot be read, carries a sha512
-#     hash that is not `+sha512.<hex>` or pins a pnpm by something other
+#     saying dasel could not be installed, but for one whose directory
+#     also tracks a package-lock.json, or whose nearest `packageManager`
+#     below the root cannot be read, pins a pnpm with a suffix that holds
+#     `sha512.` but is not `+sha512.<hex>`, or pins one by something other
 #     than a release version, which is UNFIXABLE. No pnpm install runs
 #     for either.
 #   - A directory tracking both package-lock.json and pnpm-lock.yaml is
@@ -164,8 +166,9 @@
 #        not make the replay pass, each for a reason other than the
 #        registry or network failure of 5, no pnpm can be run and nothing
 #        pins one for it, a nested `packageManager` field cannot be read or
-#        carries a sha512 hash that is not `+sha512.<hex>`, the
-#        TOOLCHAIN_VERSIONS script rejects the root's pnpm pin or fails,
+#        pins a pnpm with a suffix that holds `sha512.` but is not
+#        `+sha512.<hex>`, the TOOLCHAIN_VERSIONS script rejects the
+#        root's pnpm pin or fails,
 #        its pin is not a pnpm release version or names one whose tarball
 #        does not match the pin's hash, it is a symlink in the checkout
 #        and its regenerated copy replays cleanly, or its directory tracks
@@ -185,12 +188,12 @@
 #   5 -- at least one lockfile is UNCHECKED, and none is unfixable: dasel
 #        could not be installed for the TOOLCHAIN_VERSIONS script, the
 #        pnpm the lockfile's pin names could not be installed, npm or
-#        pnpm got no answer from the registry or the network, a refused
-#        credential included, while replaying or regenerating the lockfile,
-#        or the regenerated lockfile replayed cleanly but could not be
-#        written into the checkout, where it is no symlink. None of these
-#        shows a lockfile a regen cannot fix. The caller MUST NOT push,
-#        even where another lockfile was regenerated.
+#        pnpm failed to replay or regenerate the lockfile because the
+#        registry or the network gave no answer, a refused credential
+#        included, or the regenerated lockfile replayed cleanly but could
+#        not be written into the checkout, where it is no symlink. None of
+#        these shows a lockfile a regen cannot fix. The caller MUST NOT
+#        push, even where another lockfile was regenerated.
 #
 # Used by .github/workflows/auto-rebase-prs.yml. Self-tested by
 # .github/scripts/test-auto-rebase-lockfile-regen.sh.
@@ -284,13 +287,20 @@ is_pnpm_desync() {
 # before 12 prints too. PNPM_NO_ANSWER holds pnpm's codes for an
 # HTTP_NO_ANSWER status, a failed fetch, and an answer cut short or
 # unreadable. PNPM_FETCH_FAILED holds the pnpm codes that cover any HTTP
-# status, 404 included.
+# status, 404 included. PNPM_GIT_FAILED holds pnpm 12's codes for a git
+# command that failed, whatever git said. GIT_NO_ANSWER holds what git, ssh
+# and npm print where a git host gave no answer; the quote it excludes is
+# that of pnpm 12's advice on every failed fetch over ssh.
 HTTP_NO_ANSWER='(400|401|402|403|407|408|425|429|5[0-9][0-9])'
 NETWORK_CODES='EAI_AGAIN|EAI_FAIL|ECONNABORTED|ECONNREFUSED|ECONNRESET|EHOSTDOWN|EHOSTUNREACH|ENETDOWN|ENETRESET|ENETUNREACH|ENOTFOUND|EPIPE|EPROTO|ETIMEDOUT'
 NETWORK_CODES="$NETWORK_CODES|E(CONNECTION|IDLE|RESPONSE|TRANSFER)TIMEOUT|ERR_SOCKET_TIMEOUT|ERR_STREAM_PREMATURE_CLOSE|FETCH_ERROR|UND_ERR_[A-Z_]+"
 NETWORK_CODES="$NETWORK_CODES|ERR_(SSL|TLS)_[A-Z0-9_]+|CERT_[A-Z_]+|DEPTH_ZERO_SELF_SIGNED_CERT|SELF_SIGNED_CERT_IN_CHAIN|UNABLE_TO_[A-Z_]+|ENEEDAUTH|EAUTHUNKNOWN"
 PNPM_NO_ANSWER="ERR_PNPM_(FETCH_$HTTP_NO_ANSWER|BROKEN_METADATA_JSON|BAD_TARBALL_SIZE|TARBALL_FETCH_TARBALL|RESOLVING_NPM_RESOLVER_(DECODE|BODY_READ)_ERROR)"
 PNPM_FETCH_FAILED='ERR_PNPM_(META_FETCH_FAIL|TARBALL_HTTP_STATUS|RESOLVING_NPM_RESOLVER_NETWORK_ERROR)'
+PNPM_GIT_FAILED='ERR_PNPM_GIT_(FETCH_FAILED|FETCHER_GIT_EXEC_FAILED|LS_REMOTE_FAILED|RESOLVE_FAILED)'
+GIT_NO_ANSWER='fatal: (unable to access|Authentication failed for|could not read (Username|Password) for|[Tt]he remote end hung up) |A git connection error occurred'
+GIT_NO_ANSWER="$GIT_NO_ANSWER|ssh: (connect to host|Could not resolve hostname) |kex_exchange_identification: |Connection (closed|reset) by "
+GIT_NO_ANSWER="$GIT_NO_ANSWER|[^\"]Permission denied \(publickey|Host key verification failed"
 
 # is_registry_failure <output>: succeed when the npm or pnpm that printed
 # <output> failed because the registry, the network or a git host gave it no
@@ -300,26 +310,37 @@ PNPM_FETCH_FAILED='ERR_PNPM_(META_FETCH_FAIL|TARBALL_HTTP_STATUS|RESOLVING_NPM_R
 # <code>` before npm 10. pnpm starts a line with its code, padded by spaces
 # or in brackets, after `Error: ` from pnpm 12, and prints `ERROR` for an
 # error with no code, such as undici's `fetch failed`. A code anywhere else
-# is ignored: a retry that went on to succeed is logged with one. pnpm 12
-# wraps its messages and draws a tree beside them, so an HTTP status and
-# git's own message are matched in the output with each run of bytes that
-# are not printable ASCII made a space.
+# is ignored: a retry that went on to succeed is logged with one. An HTTP
+# status and git's own message are matched only from the first error line
+# on, so never in a warning before it, or in the whole output where no line
+# is an error line. pnpm 12 wraps its messages and draws a tree beside them,
+# so they are matched with each run of bytes that are not printable ASCII
+# made a space. git's message counts only where the error can be git's: npm
+# then names git's exit status as its code, not a word, and pnpm names a
+# PNPM_GIT_FAILED code or none.
 is_registry_failure() {
-  local out="$1" text
+  local out="$1" error text
   local pnpm_line='^(Error: |[^[:alnum:]]*)'
   if grep -qE "^npm (error|ERR!) code (E$HTTP_NO_ANSWER|$NETWORK_CODES)\$" < <(printf '%s\n' "$out") ||
     grep -qE "$pnpm_line($PNPM_NO_ANSWER|$NETWORK_CODES)([^[:alnum:]_]|\$)" < <(printf '%s\n' "$out") ||
     grep -qE '^[^[:alnum:]]*ERROR[^[:alnum:]]+fetch failed' < <(printf '%s\n' "$out"); then
     return 0
   fi
-  text="$(printf '%s' "$out" | LC_ALL=C tr -cs '!-~' ' ')"
+  error="$(LC_ALL=C sed -nE '/^(npm (error|ERR!) |Error: |[^[:alnum:]]*(ERR_PNPM_|ERROR[^[:alnum:]]))/,$p' \
+    < <(printf '%s\n' "$out"))"
+  text="$(printf '%s' "${error:-$out}" | LC_ALL=C tr -cs '!-~' ' ')"
   if grep -qE "$pnpm_line$PNPM_FETCH_FAILED([^[:alnum:]_]|\$)" < <(printf '%s\n' "$out"); then
     ! grep -qE '(HTTP |\()(404|410) ' < <(printf '%s\n' "$text")
     return
   fi
-  # git's own message, for a git dependency.
-  grep -qE 'fatal: (unable to access|Authentication failed for|could not read Username for) |ssh: (connect to host|Could not resolve hostname) |Permission denied \(publickey|Host key verification failed' \
-    < <(printf '%s\n' "$text")
+  if grep -qE '^npm (error|ERR!) code [A-Z]' < <(printf '%s\n' "$out"); then
+    return 1
+  fi
+  if grep -qE "${pnpm_line}ERR_PNPM_" < <(printf '%s\n' "$out") &&
+    ! grep -qE "$pnpm_line$PNPM_GIT_FAILED([^[:alnum:]_]|\$)" < <(printf '%s\n' "$out"); then
+    return 1
+  fi
+  grep -qE "$GIT_NO_ANSWER" < <(printf '%s\n' "$text")
 }
 
 MODE_NPM_CI=(npm ci --ignore-scripts)
@@ -673,10 +694,10 @@ install_pinned_pnpm() {
 # version or names no pnpm, and the pinned version, which
 # install_pinned_pnpm installs, when it names another or no pnpm can be
 # run. When the root's pnpm could not be read, a nested field cannot be
-# read or carries a sha512 hash that is not `+sha512.<hex>`, no pnpm can
-# be run and nothing pins one, or the pinned pnpm cannot be installed,
-# print an error naming <lockfile>, or the root package.json for the
-# first, and fail: with install_pinned_pnpm's status where that failed, 2
+# read or pins a pnpm with a suffix that holds `sha512.` but is not
+# `+sha512.<hex>`, no pnpm can be run and nothing pins one, or the pinned
+# pnpm cannot be installed, print an error naming <lockfile>, or the root
+# package.json for the first, and fail: with install_pinned_pnpm's status where that failed, 2
 # where dasel did not install, and 1 otherwise. Where dasel did not
 # install, a nested pin is still read and checked first, and one that
 # cannot be read, or is refused for its hash or by check_release_pin,
@@ -760,10 +781,10 @@ record_registry_failure() {
 # passes, or where is_mixed_dir holds for the lockfile's directory.
 # Otherwise record the lockfile in `changed` once it is copied back into
 # the checkout; in `unchecked` where select_pnpm returned 2, a replay or the
-# regen got no answer from the registry or the network, or the copy back
-# failed; and in `unfixable` in every other case. The copy is read as
-# REGEN_USER, so it holds nothing that user could not write there, and is
-# never written through a symlink in the checkout.
+# regen failed because the registry or the network gave no answer, or the
+# copy back failed; and in `unfixable` in every other case. The copy is
+# read as REGEN_USER, so it holds nothing that user could not write there,
+# and is never written through a symlink in the checkout.
 check_lockfile() {
   local pm="$1" lockfile="$2"
   local dir ci_out ci_rc regen_desc regen_out select_rc
