@@ -2410,7 +2410,8 @@ jobs:
             # path. The commit subject follows the same
             # "Merge PR: <title> (#<num>)" convention as
             # auto-enable-automerge.yml's native path. Title/body
-            # come from REST (not fetched in the GraphQL enumeration above)
+            # come from this REST read (the GraphQL enumeration above
+            # fetches no title, and its body only tells a group-built PR)
             # and only shape the merge-commit message. Fail-safe: a transient
             # error on this single read skips just this PR rather than
             # aborting the whole sweep under set -e.

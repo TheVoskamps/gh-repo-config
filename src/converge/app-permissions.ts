@@ -72,7 +72,7 @@ export function findMissingPermissions(
  * `tag-on-version-merge.yml`) need of the App they run as.
  */
 export const PR_AUTOMATION_REQUIRED_PERMISSIONS: Readonly<Record<string, "read" | "write">> = {
-  /** Resolving a check run's workflow when judging which required checks are green. */
+  /** Resolving a check run's workflow when telling the install gate's check from others. */
   actions: "read",
   /** Reading a PR's check runs before merging it, closing it or regenerating its lockfiles. */
   checks: "read",
