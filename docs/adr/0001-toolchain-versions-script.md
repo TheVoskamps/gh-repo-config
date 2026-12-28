@@ -117,13 +117,19 @@ pass for a missing pin, because a missing pin says nothing. An earlier
 candidate that specifies a tool has already decided it, so a later file
 the script cannot read changes nothing for that tool.
 
+A file is unreadable only where `dasel` fails on it. The script holds
+no validity check of its own, so invalid TOML or JSON that `dasel`
+reads without failing is read as `dasel` reads it, with no rejection
+and no warning. A check for those files would be the second parser this
+choice rules out.
+
 A file the script cannot read gets one warning, and it covers every
 tool the file rejects: Node and pnpm for a `package.json`, Node and
 Python for a mise file, whose warning gives the accepted form for each.
 Rejecting the second tool writes no warning of its own, since a second
 line would report the same file and the same cause twice. A mise file
-that parses and pins both Node and Python in a rejected form has two
-causes, and gets a warning for each.
+the script reads that pins both Node and Python in a rejected form has
+two causes, and gets a warning for each.
 
 ## A bash read loop for `.tool-versions`
 
