@@ -292,8 +292,9 @@ export const COMMUNITY_FILE_PATHS: readonly string[] = COMMUNITY_FILES.map((f) =
 /**
  * Community-file seed content by target path (issue #90): the org's own
  * copy of each {@link COMMUNITY_FILE_PATHS} entry, as found in its
- * `.github` repo. A path with no entry is one the org does not carry,
- * and produces no payload — the "nothing to seed" case.
+ * `.github` repo. A path with no entry produces no payload — the "nothing
+ * to seed" case: the org does not carry the file, or the map is the empty
+ * one passed for a repo that is not public.
  */
 export type CommunityFileContent = Readonly<Record<string, string>>;
 
@@ -346,9 +347,9 @@ export interface DesiredFilesOptions extends OrgRenderOptions, SweeperOptions {
    */
   readonly communityFiles?: CommunityFileContent;
   /**
-   * The converging repo's own settings, the one input here that differs
-   * between repos of an org. Absent, or with a key absent, the files that
-   * key governs are the standard payload. `requiredChecks` governs none.
+   * The converging repo's own settings, so they differ between repos of an
+   * org. Absent, or with a key absent, the files that key governs are the
+   * standard payload. `requiredChecks` governs none.
    */
   readonly repoConfig?: RepoConfig;
 }
