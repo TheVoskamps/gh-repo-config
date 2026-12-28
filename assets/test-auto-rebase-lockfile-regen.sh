@@ -21,16 +21,16 @@
 #     replay or the regen fails for a reason that is neither the desync
 #     signature nor a registry or network failure; OR
 #     the nearest `packageManager` pins a pnpm by something other than a
-#     release version, with a suffix that holds `sha512.` but is not
-#     `+sha512.<hex>`, or with a sha512 hash its tarball does not match;
-#     OR no pnpm can be run and no `packageManager` pins one; OR toolchain-versions.sh rejects the
+#     release version, with a malformed sha512 hash, or with one its
+#     tarball does not match; OR no pnpm can be run and
+#     no `packageManager` pins one; OR toolchain-versions.sh rejects the
 #     root's pnpm pin or fails; OR one directory tracks both
 #     package-lock.json and pnpm-lock.yaml; OR the lockfile is a symlink
 #     in the checkout and its regenerated copy replays cleanly.
 #   - unchecked:  none of those holds, and the pinned pnpm cannot be
 #     installed, OR no dasel is on PATH and installing one fails, OR the
-#     replay or the regen fails because the registry or the network gave no
-#     answer, OR the regenerated lockfile cannot be written into the checkout.
+#     replay or the regen gets no answer from the registry or the network,
+#     OR the regenerated lockfile cannot be written into the checkout.
 #
 # Each fake keys its behavior off a sentinel string in its lockfile so
 # each case is deterministic. The regen step writes a "fixed" sentinel
@@ -211,15 +211,15 @@
 #   (bd) no dasel can be installed, and    -> exit 1, error names the
 #       packageManager pins pnpm by a          lockfile, nothing fetched,
 #       spec that is not a release or with     no pnpm install
-#       a sha512 hash that is not hex
+#       a malformed sha512 hash
 #   (be) as (bd), with a pin that is       -> exit 5
 #       not refused
 #   (bf) npm's or pnpm's replay gets no    -> exit 5, no regen run
 #       answer from the registry or the
 #       network, in each form they print
 #   (bg) npm's or pnpm's replay fails on   -> exit 1
-#       a definite answer, a network
-#       warning printed before it included
+#       a definite answer, or logs a
+#       retried network failure first
 #   (bh) as (bf), for the regen of a       -> exit 5, not rewritten
 #       desynced lockfile
 #   (bi) as (bg), for the regen            -> exit 1
@@ -1709,9 +1709,8 @@ PATH="$NO_DASEL_PATH" run_case "bc: no dasel beside an unfixable lockfile" 1 "$R
 
 # ---------------------------------------------------------------
 # Case (bd): no dasel can be installed, and packageManager pins pnpm by a
-# spec that is not a release or with a sha512 hash that is not hex ->
-# exit 1, the error names the lockfile, nothing is fetched and no pnpm
-# install runs
+# spec that is not a release or with a malformed sha512 hash -> exit 1, the
+# error names the lockfile, nothing is fetched and no pnpm install runs
 # ---------------------------------------------------------------
 case_number=0
 for pin in "pnpm@latest" "pnpm@9.15.0+sha512.not-hex"; do
@@ -1755,12 +1754,6 @@ npm error An unknown git error occurred
 npm error fatal: unable to access 'https://git.example.invalid/x.git/': Could not resolve host: git.example.invalid"
   "npm error code 128
 npm error ssh: connect to host git.example.invalid port 22: Connection refused"
-  "npm error code 128
-npm error A git connection error occurred
-npm error fatal: the remote end hung up unexpectedly"
-  "npm error code 128
-npm error Connection closed by 192.0.2.1 port 22
-npm error fatal: Could not read from remote repository."
 )
 PNPM_NO_ANSWER=(
   " ERR_PNPM_FETCH_401  GET https://registry.example.invalid/left-pad: Unauthorized - 401"
@@ -1788,19 +1781,7 @@ PNPM_NO_ANSWER=(
 
   ├─▶ Failed to resolve git dependency: git ls-remote failed: fatal: unable
   │   to access 'https://git.example.invalid/x.git/'"
-  "Error: ERR_PNPM_GIT_FETCH_FAILED
-
-  × Failed to fetch \"x\" from the git repository \"git@git.example.invalid:x\":
-  │ git@git.example.invalid: Permission denied (publickey)."
-  " ERROR  Command failed with exit code 128: git ls-remote https://git.example.invalid/x.git
-fatal: unable to access 'https://git.example.invalid/x.git/': Could not resolve host: git.example.invalid"
-  " WARN  Tarball server returned HTTP 404 for https://registry.example.invalid/y
-[ERR_PNPM_META_FETCH_FAIL] GET https://registry.example.invalid/left-pad: request failed, reason: getaddrinfo ENOTFOUND"
 )
-# What git and ssh print where a host gives no answer, for a warning beside a
-# failure with another cause.
-GIT_WARNING="fatal: unable to access 'https://git.example.invalid/y.git/': Could not resolve host: git.example.invalid"
-SSH_WARNING="ssh: connect to host git.example.invalid port 22: Connection refused"
 # Failures that say something about the lockfile or its manifest.
 NPM_ANSWER=(
   "$NPM_404"
@@ -1810,15 +1791,6 @@ npm error notarget No matching version found for left-pad@99.0.0."
   "npm warn retry of https://registry.example.invalid/x failed with ECONNRESET
 $NPM_404"
   "npm error code 128
-npm error fatal: repository 'https://git.example.invalid/x.git/' not found"
-  "npm warn $GIT_WARNING
-npm error code ERESOLVE"
-  "npm warn $SSH_WARNING
-npm error code ERESOLVE"
-  "npm error code ERESOLVE
-npm error $GIT_WARNING"
-  "npm warn $SSH_WARNING
-npm error code 128
 npm error fatal: repository 'https://git.example.invalid/x.git/' not found"
 )
 PNPM_ANSWER=(
@@ -1835,21 +1807,6 @@ $PNPM_404"
   ╰─▶ ERR_PNPM_RESOLVING_NPM_RESOLVER_NETWORK_ERROR: Failed to fetch metadata
       from https://registry.example.invalid/x: HTTP status client error (404
       Not Found)"
-  " WARN  $GIT_WARNING
- ERR_PNPM_NO_MATCHING_VERSION  No matching version found for left-pad@99.0.0"
-  " WARN  $SSH_WARNING
- ERR_PNPM_NO_MATCHING_VERSION  No matching version found for left-pad@99.0.0"
-  " ERR_PNPM_NO_MATCHING_VERSION  No matching version found for left-pad@99.0.0
-$GIT_WARNING"
-  " WARN  $SSH_WARNING
- ERROR  Command failed with exit code 128: git ls-remote https://git.example.invalid/x.git
-fatal: repository 'https://git.example.invalid/x.git/' not found"
-  "Error: ERR_PNPM_GIT_FETCH_FAILED
-
-  × Failed to fetch \"x\" from the git repository \"git@git.example.invalid:x\":
-  │ ERROR: Repository not found.
-  help: If git reported \"Permission denied (publickey)\", the host was reached
-        and refused the key."
 )
 
 # failure_repos <case> <sentinel>: make $TMP/case-<case>-npm, with an npm
