@@ -105,9 +105,9 @@
 # separate, standalone violation, save for the roots a repo lists under
 # `allowed-nested-pnpm-roots`. See the script header for the full list.
 #
-# Pin-check ONLY -- there is NO install / build step. The discovery +
-# run-all-then-fail + classifier logic lives in the sibling script
-# .github/scripts/dependency-pinned-gate.sh.
+# Pin-check ONLY -- none of the repo's dependencies is installed and
+# nothing is built. The discovery + run-all-then-fail + classifier logic
+# lives in the sibling script .github/scripts/dependency-pinned-gate.sh.
 #
 # Hardening invariants (mirror the dependency-install-gate):
 #   - Every action is SHA-pinned (a floating @v4/@v5 tag is a supply-
