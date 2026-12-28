@@ -35,8 +35,8 @@ The script cannot read:
 
 | File | When |
 | --- | --- |
-| `.mise.toml` or `mise.toml` | a `dasel` query that reads it as TOML fails, or prints anything but a result that query can yield, nothing included |
-| `package.json` | a `dasel` query that reads it as JSON fails, or prints anything but a result that query can yield, nothing included, or `dasel` reads its root as anything other than an object |
+| `.mise.toml` or `mise.toml` | a `dasel` query that reads it as TOML fails, or prints nothing or output the script does not recognize |
+| `package.json` | a `dasel` query that reads it as JSON fails, or prints nothing or output the script does not recognize, or `dasel` reads its root as anything other than an object |
 | `.tool-versions` | never: the script reads its lines itself, and a line it does not accept rejects that tool's pin, not the file |
 
 A file that is missing, is not a regular file, or that the script has

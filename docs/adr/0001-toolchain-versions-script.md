@@ -123,11 +123,10 @@ nothing for that tool.
 The script cannot read each kind of file in these cases and no others:
 
 - **A mise file**, when a `dasel` query that reads it as TOML fails, or
-  prints anything but a result that query can yield, nothing included.
+  prints nothing or output the script does not recognize.
 - **`package.json`**, when a `dasel` query that reads it as JSON fails,
-  or prints anything but a result that query can yield, nothing
-  included, or when `dasel` reads its root as anything other than an
-  object.
+  or prints nothing or output the script does not recognize, or when
+  `dasel` reads its root as anything other than an object.
 - **`.tool-versions`**, never. The script reads its lines itself, and a
   line it does not accept rejects that tool's pin, not the file.
 
