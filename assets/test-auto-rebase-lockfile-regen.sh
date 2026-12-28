@@ -19,13 +19,14 @@
 #   - unfixable:  the replay fails with the desync signature, but even
 #     after a regen it still fails (an unsatisfiable manifest); OR the
 #     replay fails for a reason that is NOT the desync signature; OR
-#     the nearest `packageManager` pins a pnpm version other than the
-#     installed one that cannot be installed, or whose tarball does not
-#     match the pin's sha512 hash; OR no pnpm can be run and
+#     the nearest `packageManager` pins a pnpm by something other than a
+#     release version, or one whose tarball does not match the pin's
+#     sha512 hash; OR no pnpm can be run and
 #     no `packageManager` pins one; OR toolchain-versions.sh rejects the
-#     root's pnpm pin or fails; OR no dasel is on PATH and installing one
-#     fails; OR one directory tracks both package-lock.json and
-#     pnpm-lock.yaml.
+#     root's pnpm pin or fails; OR one directory tracks both
+#     package-lock.json and pnpm-lock.yaml.
+#   - unchecked:  the pinned pnpm cannot be installed, OR no dasel is on
+#     PATH and installing one fails.
 #
 # Each fake keys its behavior off a sentinel string in its lockfile so
 # each case is deterministic. The regen step writes a "fixed" sentinel
@@ -68,7 +69,7 @@
 #   (d) gate-red but NOT a desync signature-> exit 1 (unfixable)
 #   (e) no lockfiles at all                -> exit 3 (nothing to do)
 #   (f) two manifests: one fixable, one    -> exit 1 (any unfixable =>
-#       unfixable                              leave PR for human)
+#       unfixable                              nothing to commit)
 #   (g) pnpm lockfile already in sync      -> exit 3
 #   (h) fixable pnpm desync                -> exit 0, lockfile rewritten
 #   (i) pnpm replay fails WITHOUT          -> exit 1
@@ -93,7 +94,7 @@
 #   (r) no pnpm can be run, and no         -> exit 1, error names the
 #       packageManager pins one                lockfile and says to pin
 #                                              pnpm, no pnpm installed
-#   (s) the pinned pnpm cannot be          -> exit 1, error names the
+#   (s) the pinned pnpm cannot be          -> exit 5, error names the
 #       installed                              lockfile and the pinned
 #                                              version, no pnpm install
 #   (t) packageManager pins pnpm by a      -> exit 1, nothing installed,
@@ -135,7 +136,7 @@
 #                                              regen
 #   (ah) as (ag), with dasel already       -> exit 0, no dasel installed
 #       installed by (ag)
-#   (ai) no dasel on PATH, and installing  -> exit 1, error says dasel
+#   (ai) no dasel on PATH, and installing  -> exit 5, error says dasel
 #       it fails                               could not be installed, no
 #                                              pnpm installed or run
 #   (aj) no dasel on PATH, npm lockfiles   -> exit 0, no dasel installed
@@ -192,6 +193,16 @@
 #       RUNNER_TEMP and the runner's files     background process is
 #       by their real path, and starts a       killed before the regen
 #       background process                     exits
+#   (az) the pinned pnpm cannot be         -> exit 5, though the other
+#       installed, and another lockfile        lockfile is regenerated
+#       is a fixable desync
+#   (ba) as (az), and a third lockfile is  -> exit 1
+#       unfixable
+#   (bb) the pinned pnpm cannot be         -> exit 5
+#       installed, by its sha512-pinned
+#       tarball
+#   (bc) no dasel can be installed, and    -> exit 1
+#       another lockfile is unfixable
 #
 # Exit codes:
 #   0 -- all cases pass
@@ -803,13 +814,13 @@ check "r: pnpm lockfile not regenerated" \
   grep -q '^sentinel: desync$' "$REPO_R/apps/web/pnpm-lock.yaml"
 
 # ---------------------------------------------------------------
-# Case (s): the pinned pnpm cannot be installed -> exit 1, the error
+# Case (s): the pinned pnpm cannot be installed -> exit 5, the error
 # names the lockfile and the pinned version, no pnpm install run
 # ---------------------------------------------------------------
 REPO_S="$TMP/case-s"
 git_init_repo "$REPO_S"
 make_pnpm_manifest "$REPO_S" "apps/web" "desync" "pnpm@9.15.0"
-FAKE_NPM_INSTALL_FAILS=1 run_case "s: the pinned pnpm cannot be installed" 1 "$REPO_S"
+FAKE_NPM_INSTALL_FAILS=1 run_case "s: the pinned pnpm cannot be installed" 5 "$REPO_S"
 check "s: the error names the lockfile and the pinned version" \
   grep -qF '::error file=apps/web/pnpm-lock.yaml::Could not install pnpm 9.15.0, which packageManager pins for apps/web/pnpm-lock.yaml' \
   <<< "$LAST_OUT"
@@ -1100,12 +1111,12 @@ check "ah: the regen ran with the root's pin" \
 rm -f "$DASEL_BIN/dasel"
 
 # ---------------------------------------------------------------
-# Case (ai): no dasel on PATH, and installing it fails -> exit 1, the error
+# Case (ai): no dasel on PATH, and installing it fails -> exit 5, the error
 # says dasel could not be installed, no pnpm installed or run
 # ---------------------------------------------------------------
 REPO_AI="$TMP/case-ai"
 make_root_pnpm_repo "$REPO_AI" "pnpm@9.15.0"
-PATH="$NO_DASEL_PATH" run_case "ai: dasel cannot be installed" 1 "$REPO_AI"
+PATH="$NO_DASEL_PATH" run_case "ai: dasel cannot be installed" 5 "$REPO_AI"
 check "ai: the installer ran" grep -q '^install-dasel$' "$FAKE_CALL_LOG"
 check "ai: the error says dasel could not be installed" \
   grep -qF '::error file=package.json::dasel could not be installed' <<< "$LAST_OUT"
@@ -1590,6 +1601,50 @@ else
   sudo -n userdel "$REAL_USER"
   chmod 644 "$FAKE_CALL_LOG"
 fi
+
+# ---------------------------------------------------------------
+# Case (az): the pinned pnpm cannot be installed, and an npm lockfile is a
+# fixable desync -> exit 5, since the only lockfile left alone is so for
+# want of a tool
+# ---------------------------------------------------------------
+REPO_AZ="$TMP/case-az"
+git_init_repo "$REPO_AZ"
+make_manifest "$REPO_AZ" "apps/frontend" "desync"
+make_pnpm_manifest "$REPO_AZ" "apps/web" "desync" "pnpm@9.15.0"
+FAKE_NPM_INSTALL_FAILS=1 run_case "az: an uninstallable pnpm beside a fixable desync" 5 "$REPO_AZ"
+check "az: the npm lockfile was regenerated" \
+  grep -q '"sentinel": "fixed"' "$REPO_AZ/apps/frontend/package-lock.json"
+check "az: pnpm lockfile not regenerated" \
+  grep -q '^sentinel: desync$' "$REPO_AZ/apps/web/pnpm-lock.yaml"
+
+# ---------------------------------------------------------------
+# Case (ba): as (az), and a third lockfile is unfixable -> exit 1
+# ---------------------------------------------------------------
+REPO_BA="$TMP/case-ba"
+git_init_repo "$REPO_BA"
+make_manifest "$REPO_BA" "apps/frontend" "desync"
+make_manifest "$REPO_BA" "apps/backend" "hard-desync"
+make_pnpm_manifest "$REPO_BA" "apps/web" "desync" "pnpm@9.15.0"
+FAKE_NPM_INSTALL_FAILS=1 run_case "ba: an uninstallable pnpm beside an unfixable lockfile" 1 "$REPO_BA"
+
+# ---------------------------------------------------------------
+# Case (bb): the tarball of a pnpm pinned with a sha512 hash cannot be
+# fetched -> exit 5, no pnpm install run
+# ---------------------------------------------------------------
+REPO_BB="$TMP/case-bb"
+git_init_repo "$REPO_BB"
+make_pnpm_manifest "$REPO_BB" "apps/web" "desync" "pnpm@9.15.0+sha512.$TARBALL_SHA512"
+FAKE_NPM_INSTALL_FAILS=1 run_case "bb: a hash-pinned pnpm cannot be fetched" 5 "$REPO_BB"
+check_lacks "bb: no pnpm install ran" ' pnpm install' "$FAKE_CALL_LOG"
+
+# ---------------------------------------------------------------
+# Case (bc): no dasel can be installed, and an npm lockfile is unfixable ->
+# exit 1
+# ---------------------------------------------------------------
+REPO_BC="$TMP/case-bc"
+make_root_pnpm_repo "$REPO_BC" "pnpm@9.15.0"
+make_manifest "$REPO_BC" "apps/backend" "hard-desync"
+PATH="$NO_DASEL_PATH" run_case "bc: no dasel beside an unfixable lockfile" 1 "$REPO_BC"
 
 # ---------------------------------------------------------------
 # Summary
