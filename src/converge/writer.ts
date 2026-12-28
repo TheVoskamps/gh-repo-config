@@ -248,10 +248,12 @@ function hasOwnCopy(desired: DesiredFile, existingPaths: ReadonlySet<string>): b
  * @param repo the target repo's name (without owner).
  * @param dryRun when `true`, decide and report diffs without writing.
  * @param options the per-org inputs and the repo's own settings, as
- *   {@link buildDesiredFiles} takes them, and the converger App's slug. When `communityFiles` is absent it is read
- *   here from the owner's `.github` repo ({@link readOrgCommunityFiles});
- *   a sweep converging many repos of one org passes it in, read once,
- *   instead.
+ *   {@link buildDesiredFiles} takes them, and the converger App's slug.
+ *   When `communityFiles` is absent it is read here from the owner's
+ *   `.github` repo ({@link readOrgCommunityFiles}); a sweep converging many
+ *   repos of one org passes it in, read once, instead. Pass the org's
+ *   content whatever the repo's visibility: on a repo that is not public,
+ *   none of it is seeded.
  */
 export async function convergeRepoFiles(
   client: ContentsClient,
