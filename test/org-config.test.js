@@ -425,6 +425,21 @@ test("an additional-dependabot-groups name another rendered group uses is a hard
   }
 });
 
+test("a named-dependabot-groups name the converger renders itself is a hard error naming both", () => {
+  for (const name of ["github-actions-major", "docker-minor-and-patch", "npm-security"]) {
+    assert.throws(
+      () => parseOrgConfig(configText({ "named-dependabot-groups": { ok: ["p"], [name]: ["q"] } })),
+      (err) => err.message.includes(`"named-dependabot-groups": group name "${name}"`),
+    );
+  }
+  // A built-in named group's name is the org's to reuse.
+  const groups = { "aws-cdk": ["p"] };
+  assert.deepEqual(
+    parseOrgConfig(configText({ "named-dependabot-groups": groups })).namedDependabotGroups,
+    groups,
+  );
+});
+
 test("a dependabot-ignore pattern in an additional group is a hard error naming both keys", () => {
   assert.throws(
     () =>

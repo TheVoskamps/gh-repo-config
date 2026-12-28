@@ -907,11 +907,61 @@ export function assertDependabotCooldownExclude(patterns: readonly string[]): vo
  */
 const ACTIONS_MAJOR_GROUP = "github-actions-major";
 
+/** The name of every catch-all group the converger renders itself. */
+const CATCH_ALL_GROUPS: readonly string[] = [
+  ...DEPENDABOT_ECOSYSTEMS.flatMap((eco) => [`${eco}-minor-and-patch`, `${eco}-security`]),
+  ACTIONS_MAJOR_GROUP,
+];
+
+/**
+ * Check that no name in `groups`, the map under `key`, renders as one in
+ * `taken`, adding each to it.
+ *
+ * @throws naming `key` and the group, by its configured name.
+ */
+function assertGroupNamesFree(
+  key: "named-dependabot-groups" | "additional-dependabot-groups",
+  groups: NamedDependabotGroups,
+  taken: Set<string>,
+  resolveName: (name: string) => string,
+): void {
+  for (const name of Object.keys(groups)) {
+    const rendered = resolveName(name);
+    if (taken.has(rendered)) {
+      throw new Error(
+        `org config "${key}": group name ${JSON.stringify(name)} is already used by another rendered group`,
+      );
+    }
+    taken.add(rendered);
+  }
+}
+
+/**
+ * Check that no `named-dependabot-groups` name is one another rendered
+ * group uses: one of {@link CATCH_ALL_GROUPS}, or another named group. A
+ * repeated name would be a duplicate key in the `groups:` map. Both
+ * `parseOrgConfig` and {@link renderDependabotYml} run this.
+ *
+ * @param resolveName as in {@link assertAdditionalDependabotGroups}.
+ * @throws naming `named-dependabot-groups` and the group, by its
+ *   configured name.
+ */
+export function assertNamedDependabotGroups(
+  namedGroups: NamedDependabotGroups,
+  resolveName: (name: string) => string = (name) => name,
+): void {
+  assertGroupNamesFree(
+    "named-dependabot-groups",
+    namedGroups,
+    new Set(CATCH_ALL_GROUPS),
+    resolveName,
+  );
+}
+
 /**
  * Check that no `additional-dependabot-groups` name is one another
- * rendered group uses: an effective named group, any armed ecosystem's
- * `-minor-and-patch` or `-security` catch-all,
- * {@link ACTIONS_MAJOR_GROUP}, or another additional group. A repeated
+ * rendered group uses: an effective named group, one of
+ * {@link CATCH_ALL_GROUPS}, or another additional group. A repeated
  * name would be a duplicate key in the `groups:` map.
  * Both `parseOrgConfig` and {@link renderDependabotYml} run this.
  *
@@ -929,20 +979,12 @@ export function assertAdditionalDependabotGroups(
   namedGroups: NamedDependabotGroups,
   resolveName: (name: string) => string = (name) => name,
 ): void {
-  const taken = new Set([
-    ...Object.keys(namedGroups).map(resolveName),
-    ...DEPENDABOT_ECOSYSTEMS.flatMap((eco) => [`${eco}-minor-and-patch`, `${eco}-security`]),
-    ACTIONS_MAJOR_GROUP,
-  ]);
-  for (const name of Object.keys(additionalGroups)) {
-    const rendered = resolveName(name);
-    if (taken.has(rendered)) {
-      throw new Error(
-        `org config "additional-dependabot-groups": group name ${JSON.stringify(name)} is already used by another rendered group`,
-      );
-    }
-    taken.add(rendered);
-  }
+  assertGroupNamesFree(
+    "additional-dependabot-groups",
+    additionalGroups,
+    new Set([...Object.keys(namedGroups).map(resolveName), ...CATCH_ALL_GROUPS]),
+    resolveName,
+  );
 }
 
 /**
@@ -1218,7 +1260,8 @@ function substituteBlockLine(placeholderLine: string, value: string): string {
  *   place of the recursive default. Absent keeps that default.
  * @throws when `dependabotIgnore` fails {@link assertDependabotIgnore},
  *   `dependabotCooldownExclude` fails
- *   {@link assertDependabotCooldownExclude}, or
+ *   {@link assertDependabotCooldownExclude}, `namedDependabotGroups`
+ *   fails {@link assertNamedDependabotGroups}, or
  *   `additionalDependabotGroups` fails
  *   {@link assertAdditionalDependabotGroups}; when a
  *   `dependabotRegistries` entry's `type` is not one
@@ -1257,9 +1300,9 @@ export function renderDependabotYml(
   const quote: QuoteScalar = (value) => holdOut(JSON.stringify(value));
   const directories = npmDirectories?.map((directory) => holdOut(quoteScalar(directory)));
   const ignorePatterns = options.dependabotIgnore ?? [];
-  assertAdditionalDependabotGroups(additionalGroups, namedGroups, (name) =>
-    renderTemplate(name, ctx),
-  );
+  const resolveName = (name: string): string => renderTemplate(name, ctx);
+  assertNamedDependabotGroups(namedGroups, resolveName);
+  assertAdditionalDependabotGroups(additionalGroups, namedGroups, resolveName);
   assertDependabotIgnore(ignorePatterns, namedGroups, additionalGroups);
   if (options.dependabotCooldownExclude !== undefined) {
     assertDependabotCooldownExclude(options.dependabotCooldownExclude);

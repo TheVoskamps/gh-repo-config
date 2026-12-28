@@ -1280,6 +1280,31 @@ test("renderDependabotYml rejects an additional group name in use, or an ignored
   );
 });
 
+test("renderDependabotYml rejects a named group whose name is a catch-all's, with parseOrgConfig's message, or renders as one on the repo", () => {
+  const catchAlls = [
+    ...DEPENDABOT_ECOSYSTEMS.flatMap((eco) => [`${eco}-minor-and-patch`, `${eco}-security`]),
+    "github-actions-major",
+  ];
+  for (const name of catchAlls) {
+    const groups = { [name]: ["p"] };
+    const message = messageOf(() => renderWith({ namedDependabotGroups: groups }));
+    assert.equal(
+      message,
+      `org config "named-dependabot-groups": group name "${name}" is already used by another rendered group`,
+    );
+    assert.equal(
+      messageOf(() => parseOrgConfig(JSON.stringify({ "named-dependabot-groups": groups }))),
+      message,
+    );
+  }
+  const options = { namedDependabotGroups: { "__GH_REPO__-security": ["p"] } };
+  assert.throws(
+    () => renderWith(options, { ...CTX, repo: "npm" }),
+    /"named-dependabot-groups": group name "__GH_REPO__-security" is already used/,
+  );
+  assert.doesNotThrow(() => renderWith(options, { ...CTX, repo: "else" }));
+});
+
 test("a dependabot-ignore pattern in both an additional and a named group is rejected naming the additional one", () => {
   const mine = { mine: ["vite"] };
   const config = { "additional-dependabot-groups": mine, "dependabot-ignore": ["vite"] };
