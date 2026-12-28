@@ -477,9 +477,23 @@ unfinished, with a warning that names the analysis and its category.
 The community and governance files the converger places in a repo are
 read from the org's own `.github` repo at sweep time, not shipped from
 this repo, since another org's license and contributor policy are its
-own. Each is seeded only where the repo has no copy of its own at any
-location GitHub honors for that file, and an existing copy is never
-overwritten.
+own.
+
+They are seeded on public repos only, since an open-source license and
+a contributor policy written for a public repo do not belong on the
+default branch of one that is not. A private or internal repo, and one
+whose visibility GitHub reports as any other value or not at all, gets
+none of them and still receives every other payload file.
+
+On a public repo, each is seeded only where the repo has no copy of its
+own at any location GitHub honors for that file. An existing copy is
+never overwritten or deleted, whatever the repo's visibility, so
+community files already seeded into a private repo are not removed:
+taking them out is a commit of the repo's own.
+
+Visibility is not part of what makes a repo due. A repo made public
+gets the community files at its next converge, not at the moment its
+visibility changes.
 
 ### dasel ships as a pinned installer a repo runs itself
 

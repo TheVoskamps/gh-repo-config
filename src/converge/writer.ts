@@ -32,12 +32,13 @@
  *   commit, and an open PR left on the work branch is closed: it was
  *   rendered from an earlier config, repo settings file or release, and
  *   merging it would undo the state this tick found converged.
- * - **Seed-if-absent, never overwrite (issue #18).** A community/
- *   governance {@link DesiredFile} (one carrying `honoredLocations`) is
- *   written only when the target has no copy at its own path nor at any
- *   honored basename-location; when the target already has its own
- *   (byte-identical or not) the file is skipped entirely, not compared
- *   for drift. Its seed content is the org's own, read from the org's
+ * - **Seed-if-absent, on a public repo only, never overwrite.** A
+ *   community/governance {@link DesiredFile} (one carrying
+ *   `honoredLocations`) is written only when the target is public and has
+ *   no copy at its own path nor at any honored basename-location; when
+ *   the target already has its own (byte-identical or not) the file is
+ *   skipped entirely, not compared for drift. Its seed content is the
+ *   org's own, read from the org's
  *   `.github` repo (issue #90, `community.ts`) — supplied by the caller
  *   or, failing that, looked up here.
  * - **A PR touching a human-approval path is a draft (issue #92).** On
@@ -147,7 +148,8 @@ export interface ConvergeResult {
  * sweep passes the same values for each repo it converges. `repoConfig` is the
  * repo's own, passed in rather than read here so that the hash the repo is
  * stamped with is that of the content these files were rendered from. Whatever
- * else differs per repo, such as its default branch, the writer reads itself.
+ * else differs per repo, such as its default branch and visibility, the
+ * writer reads itself.
  */
 export interface ConvergeOptions extends DesiredFilesOptions {
   /**
@@ -246,10 +248,12 @@ function hasOwnCopy(desired: DesiredFile, existingPaths: ReadonlySet<string>): b
  * @param repo the target repo's name (without owner).
  * @param dryRun when `true`, decide and report diffs without writing.
  * @param options the per-org inputs and the repo's own settings, as
- *   {@link buildDesiredFiles} takes them, and the converger App's slug. When `communityFiles` is absent it is read
- *   here from the owner's `.github` repo ({@link readOrgCommunityFiles});
- *   a sweep converging many repos of one org passes it in, read once,
- *   instead.
+ *   {@link buildDesiredFiles} takes them, and the converger App's slug.
+ *   When `communityFiles` is absent it is read here from the owner's
+ *   `.github` repo ({@link readOrgCommunityFiles}); a sweep converging many
+ *   repos of one org passes it in, read once, instead. Pass the org's
+ *   content whatever the repo's visibility: on a repo that is not public,
+ *   none of it is seeded.
  */
 export async function convergeRepoFiles(
   client: ContentsClient,
@@ -289,9 +293,11 @@ async function attemptConverge(
   dryRun: boolean,
   options: ConvergeOptions,
 ): Promise<ConvergeResult | { readonly gonePullRequest: number }> {
-  const defaultBranch = await client.getDefaultBranch(owner, repo);
+  const { defaultBranch, isPublic } = await client.getRepo(owner, repo);
   const ctx: RepoContext = { org: owner, repo, defaultBranch };
-  const desired = buildDesiredFiles(ctx, options);
+  // The community files, such as an open-source license, are for public
+  // repos only.
+  const desired = buildDesiredFiles(ctx, isPublic ? options : { ...options, communityFiles: {} });
 
   // The open PR is read before the default branch. GitHub's native
   // auto-merge can merge it at any moment, and in the other order a merge

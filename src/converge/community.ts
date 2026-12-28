@@ -10,7 +10,7 @@
  * static copies from `assets/`, the sweep looks each file up at the root
  * of the org's `.github` repo — the repo GitHub itself treats as the
  * org-wide default for community health files — and seeds whatever it
- * finds there.
+ * finds there into the org's public repos.
  *
  * These are the only files whose whole content comes from outside this
  * repo. Every other payload, and each ruleset, is canonical in `assets/`,

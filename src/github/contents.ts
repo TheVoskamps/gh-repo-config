@@ -16,7 +16,7 @@
  * the tree entry carry an explicit mode, so scripts land executable.
  *
  * REST surface used:
- * - Repo metadata (default branch): `GET /repos/{o}/{r}`.
+ * - Repo metadata (default branch, visibility): `GET /repos/{o}/{r}`.
  * - Branch head SHA, or whether the branch exists:
  *   `GET /repos/{o}/{r}/git/ref/heads/{branch}`.
  * - A tag's commit in an action repository, peeling an annotated tag:
@@ -83,6 +83,23 @@ export interface ExistingEntry {
 
 interface RawRepo {
   readonly default_branch: string;
+  readonly visibility?: string;
+}
+
+/**
+ * The facts about a repo that decide what the converger writes to it and
+ * where. They travel together because GitHub reports both on the one repo
+ * object, so a caller needing both makes one request.
+ */
+export interface RepoInfo {
+  readonly defaultBranch: string;
+  /**
+   * `true` only when GitHub reports the visibility `public`. A private or
+   * internal repo, and one whose visibility is missing or not recognized,
+   * all read as `false`, so what is meant for public repos alone never
+   * reaches a repo not known to be one.
+   */
+  readonly isPublic: boolean;
 }
 
 interface RawRef {
@@ -274,13 +291,18 @@ export class ContentsClient {
     return (await res.json()) as T;
   }
 
-  /** Read the repo's default branch name. */
-  async getDefaultBranch(owner: string, repo: string): Promise<string> {
+  /**
+   * Read the repo's {@link RepoInfo} from GitHub on every call, uncached,
+   * since a repo's default branch and visibility can change between
+   * converges. Any failed read throws, a 404 included: without a default
+   * branch there is nothing to converge against.
+   */
+  async getRepo(owner: string, repo: string): Promise<RepoInfo> {
     const res = await this.doFetch(`${this.apiBase}/repos/${owner}/${repo}`, {
       headers: this.headers(),
     });
     const body = await this.json<RawRepo>(res, `Failed to read repo ${owner}/${repo}`);
-    return body.default_branch;
+    return { defaultBranch: body.default_branch, isPublic: body.visibility === "public" };
   }
 
   /** Read a branch's head commit SHA. */

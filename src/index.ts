@@ -117,6 +117,7 @@ export {
   type ContentsClientOptions,
   type TreeFile,
   type ExistingEntry,
+  type RepoInfo,
   type CommitInfo,
   type BranchCommit,
   type PullRequestResult,

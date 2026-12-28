@@ -14,9 +14,9 @@
  * (`writer.ts`) and the render pipeline (`render.ts`) are shared, so a
  * slice only adds entries here, not a new PR-per-concern. Issue #18 adds
  * the community/governance-files payload set — literal, verbatim
- * copies (never rendered) that seed **only when the target repo has no
- * copy of its own** anywhere GitHub honors that file kind (see
- * {@link COMMUNITY_FILES} and `writer.ts`'s seed-if-absent branch);
+ * copies (never rendered) that seed **only when the target repo is
+ * public and has no copy of its own** anywhere GitHub honors that file
+ * kind (see {@link COMMUNITY_FILES} and `writer.ts`'s seed-if-absent branch);
  * issue #90 moves their content out of `assets/` and into the target
  * org's own `.github` repo, read at sweep time (see
  * {@link DesiredFilesOptions.communityFiles} and `community.ts`).
@@ -53,10 +53,10 @@
  *   token-asserted (a shell script may legitimately contain `__`-words).
  * - **verbatim community/governance files** — shipped byte-for-byte,
  *   non-executable, and — unlike every other payload above — never
- *   overwritten: they seed only when the target repo has no copy of
- *   its own (see {@link DesiredFile.honoredLocations}). Also unlike
- *   every other payload, their content is not an asset of this repo:
- *   it is the target org's own, looked up in the org's `.github` repo at
+ *   overwritten: they seed only when the target repo is public and has
+ *   no copy of its own (see {@link DesiredFile.honoredLocations}). Also
+ *   unlike every other payload, their content is not an asset of this
+ *   repo: it is the target org's own, looked up in the org's `.github` repo at
  *   sweep time and passed in via
  *   {@link DesiredFilesOptions.communityFiles}. The org config and a
  *   repo's own settings only fill in parts of the other payloads.
@@ -91,9 +91,9 @@ export interface DesiredFile {
   /**
    * When set, this file is a **seed-if-absent** community/governance
    * file (issue #18): the converger writes it only when the target
-   * repo has no copy of its own at {@link DesiredFile.path} **or** at
-   * any of these other basenames-locations GitHub honors for the same
-   * file kind. A target's existing copy is never overwritten, byte-
+   * repo is public and has no copy of its own at
+   * {@link DesiredFile.path} **or** at any of these other
+   * basenames-locations GitHub honors for the same file kind. A target's existing copy is never overwritten, byte-
    * different or not. Every other `DesiredFile` (this field absent) is
    * converge-and-overwrite: written whenever its content/mode differs
    * from the target, per {@link DesiredFile.path} only.
@@ -243,12 +243,12 @@ const VERBATIM_AT_PATH: readonly { asset: string; path: string }[] = [
 
 /**
  * One community/governance file the converger seeds when the target repo
- * has none of its own (issue #18): its target path (a basename, landing
+ * is public and has none of its own: its target path (a basename, landing
  * at repo root — also the path it is looked up under in the org's
- * `.github` repo, issue #90), plus every other basename-location GitHub
- * honors for that file kind. `writer.ts`'s seed-if-absent branch skips
- * the file entirely — never overwrites — when the target already has a
- * copy at `path` **or** at any of `honoredLocations`.
+ * `.github` repo), plus every other basename-location GitHub honors for
+ * that file kind. `writer.ts`'s seed-if-absent branch skips the file
+ * entirely — never overwrites — when the target already has a copy at
+ * `path` **or** at any of `honoredLocations`.
  *
  * Adding a further community file (e.g. `CODE_OF_CONDUCT.md`,
  * `CONTRIBUTING.md`, `SECURITY.md`, `SUPPORT.md`, `GOVERNANCE.md`,
@@ -292,8 +292,9 @@ export const COMMUNITY_FILE_PATHS: readonly string[] = COMMUNITY_FILES.map((f) =
 /**
  * Community-file seed content by target path (issue #90): the org's own
  * copy of each {@link COMMUNITY_FILE_PATHS} entry, as found in its
- * `.github` repo. A path with no entry is one the org does not carry,
- * and produces no payload — the "nothing to seed" case.
+ * `.github` repo. A path with no entry produces no payload — the "nothing
+ * to seed" case: the org does not carry the file, or the map is the empty
+ * one passed for a repo that is not public.
  */
 export type CommunityFileContent = Readonly<Record<string, string>>;
 
@@ -340,13 +341,15 @@ export interface DesiredFilesOptions extends OrgRenderOptions, SweeperOptions {
    * The org's community-file content by path (issue #90). Only the
    * paths in {@link COMMUNITY_FILE_PATHS} are consulted; a path absent
    * from the map yields no `DesiredFile`. Absent altogether means no
-   * community file is seeded on this pass.
+   * community file is seeded on this pass. {@link buildDesiredFiles} does
+   * not know the repo's visibility, so for a repo that is not public the
+   * caller passes an empty map.
    */
   readonly communityFiles?: CommunityFileContent;
   /**
-   * The converging repo's own settings, the one input here that differs
-   * between repos of an org. Absent, or with a key absent, the files that
-   * key governs are the standard payload. `requiredChecks` governs none.
+   * The converging repo's own settings, so they differ between repos of an
+   * org. Absent, or with a key absent, the files that key governs are the
+   * standard payload. `requiredChecks` governs none.
    */
   readonly repoConfig?: RepoConfig;
 }
