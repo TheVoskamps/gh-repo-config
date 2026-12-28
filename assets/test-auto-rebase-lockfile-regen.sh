@@ -25,10 +25,12 @@
 #     sha512 hash; OR no pnpm can be run and
 #     no `packageManager` pins one; OR toolchain-versions.sh rejects the
 #     root's pnpm pin or fails; OR one directory tracks both
-#     package-lock.json and pnpm-lock.yaml.
+#     package-lock.json and pnpm-lock.yaml; OR the lockfile is a symlink
+#     in the checkout and its regenerated copy replays cleanly.
 #   - unchecked:  the pinned pnpm cannot be installed, OR no dasel is on
 #     PATH and installing one fails, OR the replay or the regen gets no
-#     answer from the registry or the network.
+#     answer from the registry or the network, OR the regenerated lockfile
+#     cannot be written into the checkout.
 #
 # Each fake keys its behavior off a sentinel string in its lockfile so
 # each case is deterministic. The regen step writes a "fixed" sentinel
@@ -44,7 +46,8 @@
 # the fake pnpm as <version>; both fail when $FAKE_NPM_INSTALL_FAILS is
 # set. The fake `sudo` logs each call to $FAKE_SUDO_LOG and runs the
 # command after its `--` as the current user, but for `chown`, which does
-# nothing, and the shell's `kill -9 -1` and `pgrep`, which do nothing and
+# nothing, or makes the file $FAKE_CHOWN_LOCKS names read-only when that is
+# set, and the shell's `kill -9 -1` and `pgrep`, which do nothing and
 # find no process; `pgrep` finds one when $FAKE_PGREP_FINDS is set. Every
 # case runs with
 # REGEN_USER set to a user no case creates, but one, which runs only on
@@ -224,6 +227,12 @@
 #       regenerated lockfile
 #   (bk) as (bf), and another lockfile is  -> exit 1
 #       unfixable
+#   (bl) the regenerated lockfile cannot   -> exit 5, not rewritten
+#       be written into the checkout
+#   (bm) as (bl), and another lockfile is  -> exit 1
+#       unfixable
+#   (bn) a desynced lockfile is a symlink  -> exit 1, its target not
+#       in the checkout                        rewritten
 #
 # Exit codes:
 #   0 -- all cases pass
@@ -498,7 +507,10 @@ FAKE
 
 # Write a fake `sudo` into $1/bin. The fake appends `sudo <args>` to
 # $FAKE_SUDO_LOG and drops its options up to the first `--`. `chown` then
-# does nothing and succeeds; the shell's `kill -9 -1` does nothing and
+# does nothing and succeeds, but for making the file $FAKE_CHOWN_LOCKS
+# names, when set, read-only: the regen script calls it once it has copied
+# the tracked tree, so the copy stays writable and a checkout's lockfile
+# does not. The shell's `kill -9 -1` does nothing and
 # fails, as a kill of no process does; `pgrep -c` counts no process, or
 # one when $FAKE_PGREP_FINDS is set, and fails printing no count, as a
 # failed sudo does, when $FAKE_PGREP_FAILS is set. Any other command runs
@@ -518,7 +530,10 @@ if [ "$*" = "/bin/sh -c kill -9 -1" ]; then
   exit 1
 fi
 case "${1:-}" in
-  chown) exit 0 ;;
+  chown)
+    [ -n "${FAKE_CHOWN_LOCKS:-}" ] && chmod 444 "$FAKE_CHOWN_LOCKS"
+    exit 0
+    ;;
   pgrep)
     [ -n "${FAKE_PGREP_FAILS:-}" ] && exit 1
     [ -n "${FAKE_PGREP_FINDS:-}" ] && { echo 1; exit 0; }
@@ -1872,6 +1887,52 @@ git_init_repo "$REPO_BK"
 make_manifest "$REPO_BK" "apps/frontend" "replay-fails"
 make_manifest "$REPO_BK" "apps/backend" "hard-desync"
 FAKE_FAILURE="${NPM_NO_ANSWER[0]}" run_case "bk: no answer beside an unfixable lockfile" 1 "$REPO_BK"
+
+# ---------------------------------------------------------------
+# Case (bl): the regenerated lockfile replays cleanly but cannot be written
+# into the checkout -> exit 5, the lockfile not rewritten
+# ---------------------------------------------------------------
+failure_repos bl desync
+BL_NPM_LOCK="$TMP/case-bl-npm/apps/frontend/package-lock.json"
+BL_PNPM_LOCK="$TMP/case-bl-pnpm/apps/web/pnpm-lock.yaml"
+FAKE_CHOWN_LOCKS="$BL_NPM_LOCK" run_case "bl: the npm lockfile cannot be written" 5 "$TMP/case-bl-npm"
+check "bl: the error names the npm lockfile" \
+  grep -qF '::error file=apps/frontend/package-lock.json::Could not copy the regenerated lockfile back into the checkout.' <<< "$LAST_OUT"
+check "bl: npm lockfile not rewritten" grep -q '"sentinel": "desync"' "$BL_NPM_LOCK"
+FAKE_CHOWN_LOCKS="$BL_PNPM_LOCK" run_case "bl: the pnpm lockfile cannot be written" 5 "$TMP/case-bl-pnpm"
+check "bl: the error names the pnpm lockfile" \
+  grep -qF '::error file=apps/web/pnpm-lock.yaml::Could not copy the regenerated lockfile back into the checkout.' <<< "$LAST_OUT"
+check "bl: pnpm lockfile not rewritten" grep -q '^sentinel: desync$' "$BL_PNPM_LOCK"
+
+# ---------------------------------------------------------------
+# Case (bm): a regenerated lockfile cannot be written into the checkout, and
+# another lockfile is unfixable -> exit 1
+# ---------------------------------------------------------------
+REPO_BM="$TMP/case-bm"
+git_init_repo "$REPO_BM"
+make_manifest "$REPO_BM" "apps/frontend" "desync"
+make_manifest "$REPO_BM" "apps/backend" "hard-desync"
+FAKE_CHOWN_LOCKS="$REPO_BM/apps/frontend/package-lock.json" \
+  run_case "bm: a failed write beside an unfixable lockfile" 1 "$REPO_BM"
+check "bm: the write failed" \
+  grep -qF '::error file=apps/frontend/package-lock.json::Could not copy the regenerated lockfile back into the checkout.' <<< "$LAST_OUT"
+
+# ---------------------------------------------------------------
+# Case (bn): a desynced lockfile is a symlink in the checkout -> exit 1, the
+# file it names not rewritten
+# ---------------------------------------------------------------
+REPO_BN="$TMP/case-bn"
+git_init_repo "$REPO_BN"
+make_manifest "$REPO_BN" "apps/frontend" "desync"
+mv "$REPO_BN/apps/frontend/package-lock.json" "$REPO_BN/apps/frontend/linked-lock.json"
+ln -s linked-lock.json "$REPO_BN/apps/frontend/package-lock.json"
+git -C "$REPO_BN" add -A
+git -C "$REPO_BN" commit -q -m "make the lockfile a symlink"
+run_case "bn: the lockfile is a symlink" 1 "$REPO_BN"
+check "bn: the error says the lockfile is a symlink" \
+  grep -qF '::error file=apps/frontend/package-lock.json::apps/frontend/package-lock.json is a symlink in the checkout' <<< "$LAST_OUT"
+check "bn: the symlink's target not rewritten" \
+  grep -q '"sentinel": "desync"' "$REPO_BN/apps/frontend/linked-lock.json"
 
 # ---------------------------------------------------------------
 # Summary

@@ -244,8 +244,9 @@ on:
 #          is so while the check has not completed on the head, and when
 #          it failed but the lockfile-regen pass was skipped, did not
 #          examine that head, or stopped on an error, a dasel or pinned
-#          pnpm that did not install and a registry or network that gave
-#          npm or pnpm no answer included. It is so too, whatever the
+#          pnpm that did not install, a registry or network that gave
+#          npm or pnpm no answer and a regenerated lockfile that could not
+#          be written into the checkout included. It is so too, whatever the
 #          check says, when that pass regenerated the PR's lockfile in the
 #          same run, pushed or not.
 #      The check has passed when every run of it on the head completed
@@ -1645,8 +1646,8 @@ jobs:
             #        toolchain-versions.sh rejected the PR head's root pnpm
             #        pin or failed, its pin is not a pnpm release version or
             #        names one whose tarball does not match the pin's hash,
-            #        its regenerated lockfile cannot be copied
-            #        back or is a symlink, or its directory tracks both
+            #        it is a symlink in the checkout and its regenerated
+            #        copy replays cleanly, or its directory tracks both
             #        package-lock.json and pnpm-lock.yaml; commit nothing
             #        and report the head in `not_regenerable`.
             #   2 -- it ran no npm or pnpm: an input is missing, the
@@ -1660,12 +1661,13 @@ jobs:
             #        fails, which skips the REST-merge pass. So does any
             #        exit after which the step's own kill leaves a process
             #        REGEN_USER owns, or cannot count them.
-            #   5 -- dasel or a pinned pnpm could not be installed, or npm
-            #        or pnpm got no answer from the registry or the network,
-            #        a refused credential included, and no lockfile is
-            #        unfixable; commit nothing. That says nothing about the
-            #        lockfile, so the head is not reported, and a later run
-            #        asks again.
+            #   5 -- dasel or a pinned pnpm could not be installed, npm or
+            #        pnpm got no answer from the registry or the network, a
+            #        refused credential included, or a regenerated lockfile
+            #        that is no symlink could not be written into the
+            #        checkout, and no lockfile is unfixable; commit nothing.
+            #        None of these shows a lockfile a regen cannot fix, so
+            #        the head is not reported, and a later run asks again.
             #
             # The script takes the PR's root pnpm from TOOLCHAIN_VERSIONS,
             # run against the PR head checkout, first running INSTALL_DASEL
@@ -1764,7 +1766,7 @@ jobs:
               echo "PR #$PR_NUMBER: a lockfile is unfixable by regeneration (the regen output above names each one and why); committing nothing"
               NOT_REGENERABLE="${NOT_REGENERABLE:+$NOT_REGENERABLE }$PR_NUMBER@$EXPECTED_SHA"
             elif [ "$REGEN_RC" -eq 5 ]; then
-              echo "PR #$PR_NUMBER: dasel or a pinned pnpm could not be installed, or the registry or the network gave no answer (the regen output above says which); committing nothing and leaving the PR to a later run"
+              echo "PR #$PR_NUMBER: dasel or a pinned pnpm could not be installed, the registry or the network gave no answer, or a regenerated lockfile could not be written into the checkout (the regen output above says which); committing nothing and leaving the PR to a later run"
             elif [ "$REGEN_RC" -eq 4 ]; then
               # actions/checkout's post-job cleanup runs git only where the
               # checkout's .git/config exists, so with .git deleted no git

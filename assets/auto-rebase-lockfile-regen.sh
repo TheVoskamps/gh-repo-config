@@ -64,6 +64,10 @@
 #     ERR_PNPM_LOCKFILE_CONFIG_MISMATCH.
 #   - If the regenerated lockfile then replays cleanly, the desync was
 #     lockfile-only and the regen fixed it: record CHANGED.
+#   - If it replays cleanly but cannot be written into the checkout, the
+#     lockfile is UNCHECKED: the runner failed, not the lockfile. One that
+#     is a symlink in the checkout is UNFIXABLE, since none is written
+#     through a symlink.
 #   - If the replay or the regen gets no answer from the registry or the
 #     network (a connection that fails, a refused credential, a server
 #     error), the lockfile is UNCHECKED: that says nothing about it. An
@@ -162,10 +166,10 @@
 #        carries a sha512 hash that is not `+sha512.<hex>`, the
 #        TOOLCHAIN_VERSIONS script rejects the root's pnpm pin or fails,
 #        its pin is not a pnpm release version or names one whose tarball
-#        does not match the pin's hash, its regenerated lockfile cannot be
-#        copied back or is a symlink in the checkout, or its directory
-#        tracks both package-lock.json and pnpm-lock.yaml. It wins over
-#        5 where both apply.
+#        does not match the pin's hash, it is a symlink in the checkout
+#        and its regenerated copy replays cleanly, or its directory tracks
+#        both package-lock.json and pnpm-lock.yaml. It wins over 5 where
+#        both apply.
 #        The caller MUST NOT push.
 #   3 -- nothing to do: every npm and pnpm manifest already replays
 #        cleanly (no desync). The caller should not commit or push.
@@ -179,11 +183,13 @@
 #        written back. The caller MUST run no further git command.
 #   5 -- at least one lockfile is UNCHECKED, and none is unfixable: dasel
 #        could not be installed for the TOOLCHAIN_VERSIONS script, the
-#        pnpm the lockfile's pin names could not be installed, or npm or
+#        pnpm the lockfile's pin names could not be installed, npm or
 #        pnpm got no answer from the registry or the network, a refused
-#        credential included, while replaying or regenerating the lockfile.
-#        Whether a regen would fix the lockfile is unknown. The caller MUST
-#        NOT push, even where another lockfile was regenerated.
+#        credential included, while replaying or regenerating the lockfile,
+#        or the regenerated lockfile replayed cleanly but could not be
+#        written into the checkout, where it is no symlink. None of these
+#        shows a lockfile a regen cannot fix. The caller MUST NOT push,
+#        even where another lockfile was regenerated.
 #
 # Used by .github/workflows/auto-rebase-prs.yml. Self-tested by
 # .github/scripts/test-auto-rebase-lockfile-regen.sh.
@@ -522,7 +528,7 @@ fi
 
 changed=()      # lockfiles regenerated and now replaying cleanly
 unfixable=()    # lockfiles a regen cannot fix: not a fixable lockfile-only desync
-unchecked=()    # lockfiles no answer was reached on: a tool did not install, or the registry or network failed
+unchecked=()    # lockfiles left for a later run: a tool did not install, the registry or network failed, or the write back failed
 
 # Directories tracking both an npm and a pnpm lockfile, newline-joined.
 MIXED_DIRS=""
@@ -748,10 +754,10 @@ record_registry_failure() {
 # check_lockfile <pm> <lockfile>: replay in TREE as REGEN_USER, and on a
 # desync regenerate and replay again, recording the lockfile in `changed`,
 # once copied back into the checkout, `unfixable`, or, where dasel or its
-# pinned pnpm did not install or a replay or the regen got no answer from
-# the registry or the network, `unchecked`. The copy is read as
-# REGEN_USER, so it holds nothing that user could not write there, and is
-# never written through a symlink in the checkout.
+# pinned pnpm did not install, a replay or the regen got no answer from
+# the registry or the network, or the copy back failed, `unchecked`. The
+# copy is read as REGEN_USER, so it holds nothing that user could not
+# write there, and is never written through a symlink in the checkout.
 check_lockfile() {
   local pm="$1" lockfile="$2"
   local dir ci_out ci_rc regen_desc regen_out select_rc
@@ -848,7 +854,7 @@ check_lockfile() {
       changed+=("$lockfile")
     else
       echo "::error file=$lockfile::Could not copy the regenerated lockfile back into the checkout."
-      unfixable+=("$lockfile")
+      unchecked+=("$lockfile")
     fi
   else
     echo "$ci_out"
@@ -885,11 +891,11 @@ if [ "${#unfixable[@]}" -gt 0 ]; then
   exit 1
 fi
 
-# A lockfile no answer was reached on also has the caller commit nothing:
-# a later run, with the tool installed and the registry answering,
-# regenerates them all.
+# An unchecked lockfile also has the caller commit nothing: a later run,
+# with the tool installed, the registry answering and the checkout
+# writable, regenerates them all.
 if [ "${#unchecked[@]}" -gt 0 ]; then
-  echo "FAILED: nothing to commit (for these, dasel or a pinned pnpm could not be installed, or the registry or the network gave no answer):"
+  echo "FAILED: nothing to commit (for these, dasel or a pinned pnpm could not be installed, the registry or the network gave no answer, or the regenerated lockfile could not be copied back):"
   printf '  %s\n' "${unchecked[@]}"
   exit 5
 fi
