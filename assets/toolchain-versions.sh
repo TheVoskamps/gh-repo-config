@@ -229,10 +229,13 @@ mise_result() {
 }
 
 # tool_versions_result <path> <word> [<alias>] -- `none`, `ok <version>` or
-# `rejected`, for the lines starting <word> or <alias>.
+# `rejected`, for the lines starting <word> or <alias>, past any UTF-8 BOM.
 tool_versions_result() {
-  local LC_ALL=C line word version extra lines=0 found='' bad=''
+  local LC_ALL=C line word version extra lines=0 found='' bad='' mark=$'\xef\xbb\xbf'
   while IFS= read -r line || [ -n "$line" ]; do
+    # Those bytes are a BOM only at the start of the first line.
+    line=${line#"$mark"}
+    mark=
     line=${line%%#*}
     line=${line//[[:space:]]/ }
     line=${line#"${line%%[! ]*}"}

@@ -591,12 +591,12 @@ expect "package.json starting with a byte-order mark that is not JSON" 1 \
 # =====================================================================
 # a UTF-8 byte-order mark is read as if it were absent
 # =====================================================================
-# The cases run under a stand-in dasel that fails on input starting with
-# the mark and otherwise runs the dasel on PATH; `dasel version` it passes
-# straight through. The pinned dasel 3.12.1 accepts a leading mark, so run
-# on it directly no case here would show whether the script removes the
-# mark. Under the stand-in, each case passes only when the script removes
-# it.
+# The package.json and mise cases run under a stand-in dasel that fails on
+# input starting with the mark and otherwise runs the dasel on PATH;
+# `dasel version` it passes straight through. The pinned dasel 3.12.1
+# accepts a leading mark, so run on it directly none of these cases would
+# show whether the script removes the mark. Under the stand-in, each
+# passes only when the script removes it.
 REAL_DASEL=$(command -v dasel)
 mkdir -p "$TMP/dasel-rejects-bom"
 printf '%s\n' '#!/bin/sh' \
@@ -620,6 +620,21 @@ put .tool-versions 'node 20'
 expect ".mise.toml starting with a byte-order mark" 0 "" node=22 node_source=.mise.toml
 
 TV_PATH=
+
+# The script reads .tool-versions itself, so no case of it needs the
+# stand-in.
+fixture bom-tool-versions-python
+printf '\357\273\277%s\n' 'python 3.13' > "$F/.tool-versions"
+expect "a .tool-versions python line after a byte-order mark" 0 "" python=3.13 python_source=.tool-versions
+
+fixture bom-tool-versions-node
+printf '\357\273\277%s\n%s\n' 'node 22' 'python 3.13' > "$F/.tool-versions"
+expect "a .tool-versions node line after a byte-order mark, then a python line" 0 "" \
+  node=22 node_source=.tool-versions python=3.13 python_source=.tool-versions
+
+fixture bom-tool-versions-rejected
+printf '\357\273\277%s\n' 'python latest' > "$F/.tool-versions"
+expect "a rejected .tool-versions python line after a byte-order mark" 1 ".tool-versions: Python" python_rejected=true
 
 # =====================================================================
 # pnpm
