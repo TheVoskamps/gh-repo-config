@@ -1572,9 +1572,10 @@ jobs:
           INSTALL_DASEL=""
           trap 'remove_pr_copies; remove_regen_root' EXIT
 
-          # Each PR examined whose lockfiles a regen does not repair, as
-          # `<number>@<head commit examined>`, space-separated: the step's
-          # `not_regenerable` output, which the REST-merge pass reads.
+          # Each PR examined that has no stale lockfile, or at least one a
+          # regen cannot repair, as `<number>@<head commit examined>`,
+          # space-separated: the step's `not_regenerable` output, which the
+          # REST-merge pass reads.
           NOT_REGENERABLE=""
 
           for line in "${CANDIDATES[@]}"; do
@@ -1898,8 +1899,8 @@ jobs:
           INSTALL_GATE_WORKFLOW: __INSTALL_GATE_WORKFLOW__
           INSTALL_GATE_CHECK: __INSTALL_GATE_CHECK__
           # Each `<number>@<commit>` the lockfile-regen pass examined in
-          # this run and found no regenerable lockfile on; empty where that
-          # pass was skipped.
+          # this run and found no stale lockfile on, or at least one it
+          # cannot regenerate; empty where that pass was skipped.
           NOT_REGENERABLE: ${{ steps.lockfile-regen.outputs.not_regenerable }}
         run: |
           set -euo pipefail
@@ -2166,11 +2167,12 @@ jobs:
               continue
             fi
 
-            # A red PR is closed once its lockfile is known not to be the
-            # reason: the install gate passed, or it failed and the
-            # lockfile-regen pass examined this very commit in this run and
-            # found nothing it can regenerate. Until then it stays open for
-            # a later run, since the regen may yet turn it green.
+            # A red PR is closed once the lockfile-regen pass is known not to
+            # repair it: the install gate passed, or it failed and that pass
+            # examined this very commit in this run and found no stale
+            # lockfile, or at least one it cannot regenerate, in which case
+            # it commits none. Until then the PR stays open for a later run,
+            # since the regen may yet turn it green.
             if [ "$ROLLUP" != SUCCESS ]; then
               if [ "$INSTALL_GATE" = failed ]; then
                 case " $NOT_REGENERABLE " in

@@ -2757,15 +2757,15 @@ test("a /rebase comment rebases a Dependabot PR with a person's commit, and neit
   }
 });
 
-test("the REST-merge pass closes a red group-built Dependabot PR only once its lockfile is known not to be the reason", () => {
+test("the REST-merge pass closes a red group-built Dependabot PR only once a lockfile regen is known not to repair it", () => {
   const files = buildDesiredFiles(CTX);
   const rebase = files.find((f) => f.path === ".github/workflows/auto-rebase-prs.yml").content;
   const [commits] = dependabotCommitLists(rebase).admitted;
   const build = { __typename: "CheckRun", name: "build", conclusion: "TIMED_OUT" };
   const lint = { __typename: "CheckRun", name: "lint", conclusion: "NEUTRAL" };
   const status = (context, state) => ({ __typename: "StatusContext", context, state });
-  // Each case's `regen` is the head the lockfile-regen pass reported having
-  // examined and found nothing regenerable on: `same` for the PR's own.
+  // Each case's `regen` is the head the lockfile-regen pass reported in
+  // `not_regenerable`: `same` for the PR's own.
   const close = [
     ...["SUCCESS", "NEUTRAL", "SKIPPED"].map((c) => ({ gate: [c] })),
     { gate: ["SUCCESS"], state: "ERROR" },
@@ -3163,7 +3163,7 @@ test("a sweep's lockfile-regen pass takes every PR whose install gate check fail
   assert.deepEqual(numbersIn(onComment.stdout, regenRuns), [1]);
 });
 
-test("the lockfile-regen pass reports to the REST-merge pass only the heads it found no regenerable lockfile on", () => {
+test("the lockfile-regen pass reports to the REST-merge pass only the heads it found no stale lockfile or an unfixable one on", () => {
   const files = buildDesiredFiles(CTX);
   const rebase = files.find((f) => f.path === ".github/workflows/auto-rebase-prs.yml").content;
   const [commits] = dependabotCommitLists(rebase).admitted;
