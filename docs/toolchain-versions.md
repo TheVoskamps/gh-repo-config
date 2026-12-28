@@ -15,21 +15,39 @@ order of this table, and nothing else:
 
 | Key | Printed when | Value |
 | --- | --- | --- |
-| `node` | the first of `.mise.toml`, `mise.toml`, `.tool-versions` and `package.json`'s `devEngines.runtime` that specifies Node pins one exact version, and the script reaches no mise file it cannot read as TOML before that file | that version |
+| `node` | the first of `.mise.toml`, `mise.toml`, `.tool-versions` and `package.json`'s `devEngines.runtime` that specifies Node pins one exact version, and Node's search reaches no file the script cannot read | that version |
 | `node_source` | `node` is printed | the file `node` came from, relative to the directory read |
-| `node_rejected` | that first file does not pin one exact version, or no file specifies Node before the script reaches a mise file it cannot read as TOML or a `package.json` that does not parse as a JSON object | `true` |
-| `pnpm` | the root `package.json`'s `devEngines.packageManager`, or else its `packageManager`, holds a pnpm pin | that pin's release version, without its suffix |
+| `node_rejected` | that first file does not pin one exact version, or Node's search reaches a file the script cannot read | `true` |
+| `pnpm` | the root `package.json`'s `devEngines.packageManager`, or else its `packageManager`, holds a pnpm pin, and the script can read `package.json` | that pin's release version, without its suffix |
 | `pnpm_sha512` | `pnpm` is printed and its pin's suffix is `+sha512.<hex>` | that hex, in lowercase |
-| `pnpm_rejected` | the one of those fields that decides pnpm does not hold a pin, or `package.json` does not parse as a JSON object | `true` |
-| `python` | the first of `.mise.toml`, `mise.toml` and `.tool-versions` that specifies Python pins one exact version that is 3.11 or later, and the script reaches no mise file it cannot read as TOML before that file | that version |
+| `pnpm_rejected` | the one of those fields that decides pnpm does not hold a pin, or the script cannot read `package.json` | `true` |
+| `python` | the first of `.mise.toml`, `mise.toml` and `.tool-versions` that specifies Python pins one exact version that is 3.11 or later, and Python's search reaches no file the script cannot read | that version |
 | `python_source` | `python` is printed | the file `python` came from, relative to the directory read |
-| `python_rejected` | that first file does not pin one exact version, or pins one below 3.11, or no file specifies Python before the script reaches a mise file it cannot read as TOML | `true` |
+| `python_rejected` | that first file does not pin one exact version, or pins one below 3.11, or Python's search reaches a file the script cannot read | `true` |
 
-The script cannot read a mise file as TOML when `dasel` fails on it,
-and `dasel` does not fail on every file that is invalid TOML. A mise
-file that repeats a key or a table is read, not rejected: under `dasel`
-3.12.1 a repeated key holds the value given last, and a repeated table
-holds the keys of every copy.
+A file the script cannot read is rejected: every tool whose search
+reaches it gets its `_rejected` key, and the file gets one warning. A
+tool's search reads its files in the order its row gives and ends at
+the first that specifies the tool or that the script cannot read. pnpm
+is read from `package.json` whatever the other searches reach.
+
+The script cannot read:
+
+| File | When |
+| --- | --- |
+| `.mise.toml` or `mise.toml` | a `dasel` query that reads it as TOML fails, or prints anything but a result that query can yield, nothing included |
+| `package.json` | a `dasel` query that reads it as JSON fails, or prints anything but a result that query can yield, nothing included, or `dasel` reads its root as anything other than an object |
+| `.tool-versions` | never: the script reads its lines itself, and a line it does not accept rejects that tool's pin, not the file |
+
+A file that is missing, is not a regular file, or that the script has
+no permission to open is absent, not one it cannot read: a search moves
+past it to the next file.
+
+What `dasel` does with a file decides whether the script can read it,
+not whether the file is valid, and `dasel` does not fail on every file
+that is invalid TOML. A mise file that repeats a key or a table is
+read, not rejected: under `dasel` 3.12.1 a repeated key holds the value
+given last, and a repeated table holds the keys of every copy.
 
 A mise file specifies Python with a `python` or `core:python` key in its
 `tools` table, and `.tool-versions` with a `python` line. `package.json`

@@ -109,19 +109,37 @@ NUL the read meets, and the mark's bytes with a NUL before or between
 them would then pass for a mark. Such bytes do not start the file with
 a mark, so the script leaves them where they are.
 
-A `dasel` run that fails on a file that exists is never read as a file
-that pins nothing: a mise file rejects Node and Python, each unless an
-earlier file specified it, and a `package.json` rejects pnpm, and Node
-too when no earlier candidate specified it. A broken parser must not
-pass for a missing pin, because a missing pin says nothing. An earlier
-candidate that specifies a tool has already decided it, so a later file
-the script cannot read changes nothing for that tool.
+A file the script cannot read is rejected, never read as a file that
+pins nothing: every tool whose search reaches it gets its `_rejected`
+key. A tool's search reads its candidates in order and ends at the
+first that specifies the tool or that the script cannot read. So a mise
+file rejects Node and Python, each unless an earlier file specified it,
+and `package.json` rejects pnpm, and Node too when no earlier candidate
+specified it. A broken parse must not pass for a missing pin, because a
+missing pin says nothing. An earlier candidate that specifies a tool
+has already decided it, so a later file the script cannot read changes
+nothing for that tool.
 
-A file is unreadable only where `dasel` fails on it. The script holds
-no validity check of its own, so invalid TOML or JSON that `dasel`
-reads without failing is read as `dasel` reads it, with no rejection
-and no warning. A check for those files would be the second parser this
-choice rules out.
+The script cannot read each kind of file in these cases and no others:
+
+- **A mise file**, when a `dasel` query that reads it as TOML fails, or
+  prints anything but a result that query can yield, nothing included.
+- **`package.json`**, when a `dasel` query that reads it as JSON fails,
+  or prints anything but a result that query can yield, nothing
+  included, or when `dasel` reads its root as anything other than an
+  object.
+- **`.tool-versions`**, never. The script reads its lines itself, and a
+  line it does not accept rejects that tool's pin, not the file.
+
+A candidate that is missing, is not a regular file, or that the script
+has no permission to open is absent rather than rejected, and a search
+moves past it to the next candidate.
+
+The script checks no TOML or JSON syntax of its own, so a file `dasel`
+reads without failing is read as `dasel` reads it, valid or not, with
+no rejection and no warning. A syntax check would be the second parser
+this choice rules out. The check on `package.json`'s root is not one:
+it asks `dasel` for the type of the document `dasel` parsed.
 
 A file the script cannot read gets one warning, and it covers every
 tool the file rejects: Node and pnpm for a `package.json`, Node and
