@@ -2768,7 +2768,7 @@ test("the REST-merge pass closes a red group-built Dependabot PR only once a loc
   const status = (context, state) => ({ __typename: "StatusContext", context, state });
   // Each case's `regen` is the head the lockfile-regen pass reported in
   // `not_regenerable`: `same` for the PR's own. Its `regenerated` is
-  // whether that pass regenerated the PR's lockfile.
+  // whether that pass reported the PR in `regenerated`.
   const close = [
     ...["SUCCESS", "NEUTRAL", "SKIPPED"].map((c) => ({ gate: [c] })),
     { gate: ["SUCCESS"], state: "ERROR" },
