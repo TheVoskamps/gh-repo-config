@@ -636,6 +636,22 @@ fixture bom-tool-versions-rejected
 printf '\357\273\277%s\n' 'python latest' > "$F/.tool-versions"
 expect "a rejected .tool-versions python line after a byte-order mark" 1 ".tool-versions: Python" python_rejected=true
 
+# Bytes a NUL precedes or splits are not a mark at the start of the file, so
+# they stay part of the line's first word. bash 5 drops a NUL that `read`
+# meets inside a line, which leaves the line starting with the mark.
+fixture nul-before-bom-tool-versions
+printf '\0\357\273\277%s\n' 'python 3.13' > "$F/.tool-versions"
+expect "a .tool-versions python line after a NUL and a byte-order mark" 0 ""
+
+i=0
+for bytes in '\357\0\273\277' '\357\273\0\277'; do
+  i=$((i + 1))
+  fixture "nul-in-bom-tool-versions-$i"
+  { printf '%b' "$bytes" && printf '%s\n' 'node 22' 'python 3.13'; } > "$F/.tool-versions"
+  expect "a .tool-versions node line after a byte-order mark a NUL splits, $i" 0 "" \
+    python=3.13 python_source=.tool-versions
+done
+
 # =====================================================================
 # pnpm
 # =====================================================================

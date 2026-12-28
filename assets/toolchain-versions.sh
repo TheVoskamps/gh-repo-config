@@ -127,12 +127,23 @@ readable() {
   [ -f "$dir/$1" ] && [ -r "$dir/$1" ]
 }
 
+BOM=$'\xef\xbb\xbf'
+
+# starts_with_bom <path> -- whether DIR/<path> starts with a UTF-8 BOM.
+# LC_ALL=C makes `read -n 3` count bytes. `-d ''` makes a NUL end the read;
+# without it bash 5 drops the NUL, and a BOM one precedes or splits would
+# match.
+starts_with_bom() {
+  local LC_ALL=C start=''
+  IFS= read -r -d '' -n 3 start < "$dir/$1" || true
+  [ "$start" = "$BOM" ]
+}
+
 # query <format> <path> <query> -- dasel's JSON result, past any UTF-8 BOM.
 # LC_ALL=C makes `read -n 3` count bytes.
 query() {
-  local LC_ALL=C mark=''
-  IFS= read -r -d '' -n 3 mark < "$dir/$2" || true
-  if [ "$mark" = $'\xef\xbb\xbf' ]; then
+  local LC_ALL=C mark
+  if starts_with_bom "$2"; then
     { IFS= read -r -d '' -n 3 mark && dasel -c /dev/null -i "$1" -o json --compact "$3"; } < "$dir/$2" 2>/dev/null
   else
     dasel -c /dev/null -i "$1" -o json --compact "$3" < "$dir/$2" 2>/dev/null
@@ -231,9 +242,12 @@ mise_result() {
 # tool_versions_result <path> <word> [<alias>] -- `none`, `ok <version>` or
 # `rejected`, for the lines starting <word> or <alias>, past any UTF-8 BOM.
 tool_versions_result() {
-  local LC_ALL=C line word version extra lines=0 found='' bad='' mark=$'\xef\xbb\xbf'
+  local LC_ALL=C line word version extra lines=0 found='' bad='' mark=''
+  if starts_with_bom "$1"; then
+    mark=$BOM
+  fi
   while IFS= read -r line || [ -n "$line" ]; do
-    # Those bytes are a BOM only at the start of the first line.
+    # The BOM is on the first line alone.
     line=${line#"$mark"}
     mark=
     line=${line%%#*}
