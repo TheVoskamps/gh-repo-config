@@ -12,9 +12,15 @@ that install a repo's dependencies set up Node with a hardcoded
 another Node major had its lockfile checked under a Node its developers
 do not run.
 
+Python had the same fault. On 2026-12-27 the dependency gates set up a
+hardcoded Python 3.11, and pip refuses a package whose
+`Requires-Python` excludes the running version, so a repo pinning a
+package that needs Python 3.12 failed its install gate on a manifest
+that installs on the repo's own Python.
+
 `toolchain-versions.sh` reads the repo's own version files and prints
-the Node and pnpm versions to set up. This record gives the reason for
-each choice that shaped it.
+the Node, pnpm and Python versions to set up. This record gives the
+reason for each choice that shaped it.
 
 ## One script for every environment
 
@@ -84,28 +90,40 @@ These properties of `dasel` shaped how the script runs it:
 
 npm and mise accept a `package.json` or a mise file that starts with a
 UTF-8 byte-order mark, so a repo can carry one and build. The script
-removes the mark itself before `dasel` reads the rest, so such a file
-is read the same way whatever the `dasel` on `PATH` does with a leading
-mark.
+skips the mark itself before `dasel` reads the rest, so such a file is
+read the same way whatever the `dasel` on `PATH` does with a leading
+mark. It strips the mark from `.tool-versions` too, which `dasel` never
+reads: left in place, the mark is part of the first line's tool name,
+and a pin on that line is silently missed.
 
-The mark is three bytes, and the script finds it with `read -n 3`,
-which bash documents as counting characters, not bytes. The function
-that runs `dasel` therefore sets `LC_ALL=C`, where a character is a
-byte, so the read takes exactly the mark's bytes whatever locale the
-caller runs in.
+The mark is three bytes, and the script looks for it with `read -n 3`,
+which bash documents as counting characters, not bytes. One function
+decides whether a file starts with the mark, for every file the script
+reads, and it sets `LC_ALL=C`, where a character is a byte, so the read
+takes exactly three bytes whatever locale the caller runs in. The
+function that runs `dasel` sets it as well, for the read that skips
+those bytes.
+
+That look reads with a NUL as its delimiter. bash 5 otherwise drops a
+NUL the read meets, and the mark's bytes with a NUL before or between
+them would then pass for a mark. Such bytes do not start the file with
+a mark, so the script leaves them where they are.
 
 A `dasel` run that fails on a file that exists is never read as a file
-that pins nothing: a mise file is rejected, and a `package.json`
-rejects pnpm, and Node too when no earlier candidate specified it. A
-broken parser must not pass for a missing pin, because a missing pin
-installs nothing and says nothing. An earlier candidate that specifies
-Node has already decided it, so a `package.json` the script cannot read
-changes nothing there.
+that pins nothing: a mise file rejects Node and Python, each unless an
+earlier file specified it, and a `package.json` rejects pnpm, and Node
+too when no earlier candidate specified it. A broken parser must not
+pass for a missing pin, because a missing pin says nothing. An earlier
+candidate that specifies a tool has already decided it, so a later file
+the script cannot read changes nothing for that tool.
 
-A `package.json` the script cannot read gets one warning, written where
-the file is read, and it covers both tools. Rejecting Node for that
-file writes no warning of its own: a second line would report the same
-file and the same cause twice.
+A file the script cannot read gets one warning, and it covers every
+tool the file rejects: Node and pnpm for a `package.json`, Node and
+Python for a mise file, whose warning gives the accepted form for each.
+Rejecting the second tool writes no warning of its own, since a second
+line would report the same file and the same cause twice. A mise file
+that parses and pins both Node and Python in a rejected form has two
+causes, and gets a warning for each.
 
 ## A bash read loop for `.tool-versions`
 
@@ -157,54 +175,91 @@ own:
   only for repos that used none of them. `.mise.toml` and `mise.toml`
   need one precedence rule, the one above.
 
+## The Python candidate order
+
+Python comes from the first of `.mise.toml`, `mise.toml` and
+`.tool-versions` that specifies it, the order those files have for Node
+and for the same reason: it is the Python the developer's shell
+activates.
+
+`package.json` is not a candidate, whatever its `devEngines` or
+`engines` name.
+
+Node and Python are searched separately. A file that specifies one and
+not the other decides the one and lets a later file answer for the
+other.
+
 ## Exact pins only
 
 The script accepts one exact version, `MAJOR`, `MAJOR.MINOR` or
-`MAJOR.MINOR.PATCH` for Node and one release for pnpm, and rejects
-everything else.
+`MAJOR.MINOR.PATCH`, for Node and for Python, and one release for pnpm,
+and rejects everything else.
 
 A range, an alias or a list of versions is not a pin: different
 consumers would resolve it to different versions, which is the drift
 the script exists to remove.
 
-A candidate that specifies Node in a rejected form stops the search with
-`node_rejected=true` rather than letting a later candidate answer. That
-candidate is the one the developer's tools obey, so a later one would
-report a version the repo does not run on. The rejection is a key on
-stdout with exit 0, which leaves the decision to fail with the caller.
+A candidate that specifies Node or Python in a rejected form stops that
+tool's search with its `_rejected` key rather than letting a later
+candidate answer. That candidate is the one the developer's tools obey,
+so a later one would report a version the repo does not run on. The
+rejection is a key on stdout with exit 0, which leaves the decision to
+fail with the caller.
 
 ## No minimum Node version
 
-An accepted version is printed whatever its major, with no warning.
+An accepted Node version is printed whatever its major, with no
+warning.
 
 The script reports what the repo pins. A floor is policy, and it differs
 by caller, so a caller that needs a minimum Node checks `node` itself.
 
+## A minimum Python version of 3.11
+
+A Python version below 3.11 is rejected like a range or an alias, with
+`python_rejected=true` and a warning that names the minimum. A bare `3`
+is accepted: it names no minor, so it does not ask for one below 3.11.
+
+Python gets the floor Node does without because of what the reported
+version is used for. The dependency gates set up the reported Python
+and run their own scripts on it, and those scripts parse
+`pyproject.toml` with `tomllib`, which Python 3.11 added. A lower pin is
+therefore a version the gates cannot run on at all, not one a caller
+might prefer to refuse. Reported as a version, it would be set up and
+then fail inside a gate script on a missing module. Rejected, it fails
+a gate that needs Python before anything is set up, with a warning that
+names the file and the accepted form.
+
 ## Reading only the mise `tools` table
 
 A mise file specifies Node only through a `node`, `nodejs` or
-`core:node` key of its `tools` table, in any TOML spelling of that
-table. Node named anywhere else in the file is ignored.
+`core:node` key of its `tools` table, and Python only through a
+`python` or `core:python` key, in any TOML spelling of that table. A
+tool named anywhere else in the file is ignored.
 
 mise ignores keys outside `tools` when it picks a tool's version, so a
 `node` key under `[settings]`, a task named for Node or a `run` string
 that calls `node` pins nothing. Reading the parsed table makes the
 script agree with mise on those files, which the line reader could not.
 
-Within `tools` the script accepts one Node key holding a version string.
-An array, an inline table or a number there is rejected, like any other
-form that is not one exact version.
+Within `tools` the script accepts, for each tool, one of its keys
+holding a version string. An array, an inline table or a number there
+is rejected, like any other form that is not one exact version.
 
 ## Consequences
 
 - Every environment that runs the script installs `dasel` first, with
   `install-dasel.sh`, and a `dasel` upgrade is a change to that
   installer's pinned version and checksums and to nothing else.
-- A repo that pins Node or pnpm as a range or an alias is reported as
-  rejected, so a caller that fails on a rejection fails that repo's
-  build until it pins one version.
-- A repo that pins nothing gets nothing installed, so the environment's
-  own Node runs as it did before.
+- A repo that pins Node, pnpm or Python as a range or an alias is
+  reported as rejected, so a caller that fails on a rejection fails
+  that repo's build until it pins one version.
+- A repo that pins a Python below 3.11 in a file the script reads is
+  reported as rejected for every caller, whether or not that caller
+  runs a script that needs `tomllib`.
+- A repo that pins nothing has nothing reported, so a caller that
+  installs only what is reported leaves the environment's own Node
+  running as it did before.
 - A workflow that passes `pnpm` to `pnpm/action-setup` fails in a repo
   whose `devEngines.packageManager` pins one pnpm version and whose
   `packageManager` names another. The script prints the first, and the
