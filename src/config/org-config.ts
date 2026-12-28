@@ -97,8 +97,9 @@ export interface OrgConfig {
    * A **full replacement** of `DEFAULT_NAMED_DEPENDABOT_GROUPS`, never a
    * merge: an org that sets `named-dependabot-groups` gets exactly that
    * map, and `{}` renders no named groups at all. No name, as configured,
-   * is one a catch-all group uses. A per-repo token in a name can still
-   * render as another group's name, which the render rejects.
+   * is one a catch-all group uses, since a repeated name would be a
+   * duplicate key in the rendered `groups:` map. A per-repo token in a name
+   * can still render as another group's name, which the render rejects.
    */
   readonly namedDependabotGroups?: NamedDependabotGroups;
   /**
