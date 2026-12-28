@@ -314,8 +314,8 @@ step order.
 A lockfile regen resolves packages as the install gate's replay does, so
 in a repo whose packages come from CodeArtifact it needs the same
 credential. Without it the gate goes red on a stale lockfile, the regen
-cannot resolve the private packages, and the PR is left for a human,
-which is the case the regen exists to handle.
+cannot resolve the private packages, and the lockfile stays stale, which
+is the case the regen exists to handle.
 
 The `rebase` job of `auto-rebase-prs.yml` calls the action once, before
 its first pass, and differs from the install gate in where it reads
@@ -368,7 +368,7 @@ run.
 Where the default branch tracks none of those lockfiles, the job skips
 the action and the lockfile-regen pass still runs. A PR that adds the
 repo's first lockfile is therefore regenerated without the CodeArtifact
-credential, and a private package in it leaves the PR for a human.
+credential, and cannot resolve a private package in it.
 
 ### A pnpm the regen or the gate installs resolves through CodeArtifact
 
@@ -389,10 +389,10 @@ A pin that carries a `+sha512.<hex>` hash, the root's or a nested
 SHA-512 is that hex, so with an unscoped `CODEARTIFACT_ROLE` the
 tarball CodeArtifact serves is the one the hash is compared with. On a
 mismatch nothing is installed: the gate fails the manifest and the
-regen leaves the lockfile for a human.
+regen leaves the lockfile as it is.
 
 Where no pnpm can be run and nothing pins one, neither installs any: the
-gate fails the manifest and the regen leaves the lockfile for a human.
+gate fails the manifest and the regen leaves the lockfile as it is.
 
 ### What the regen and gate processes start without
 

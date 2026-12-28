@@ -620,7 +620,7 @@ root, or failing that the root's pin, names another pnpm version than
 the one set up, or names one where no pnpm can be run, gets the pinned
 version, which the install gate or the regen installs with npm. Where
 no pnpm can be run and nothing pins one, the install gate fails the
-manifest and the regen leaves the lockfile for a human, each with an
+manifest and the regen leaves the lockfile as it is, each with an
 error saying to pin pnpm in the root `package.json`'s `packageManager`.
 
 A pin can carry a `+sha512.<hex>` hash, and that npm install checks
@@ -628,10 +628,10 @@ it, for the root's pin and a nested one alike. The install gate and the
 regen fetch the pinned version's tarball with `npm pack`, which runs
 nothing, and install that tarball only where its SHA-512 is the pin's
 hex. On a mismatch they install nothing: the install gate fails the
-manifest and the regen leaves the lockfile for a human, each with an
+manifest and the regen leaves the lockfile as it is, each with an
 error naming the file, the version and the mismatch. A nested pin whose suffix holds
 `sha512.` in any other form also fails its manifest or leaves its
-lockfile for a human. A pin with no hash is installed by version alone,
+lockfile as it is. A pin with no hash is installed by version alone,
 and the pnpm `pnpm/action-setup` installs is not checked against the
 root pin's hash.
 
