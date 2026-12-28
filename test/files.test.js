@@ -14,6 +14,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { runInNewContext } from "node:vm";
 import {
   buildDesiredFiles,
   assertNoUnresolvedTokens,
@@ -322,10 +323,11 @@ test("with no repo settings, scripts ship byte-for-byte verbatim (no token subst
   }
 });
 
-test("the only rendered steps calling the dasel installer are the two `Install dasel` steps, each immediately before the toolchain read", () => {
+test("the only rendered steps calling the dasel installer are the three `Install dasel` steps, each immediately before the toolchain read", () => {
   const files = buildDesiredFiles(CTX, SWEEPER_OPTIONS);
   const callers = [
     ".github/workflows/dependency-install-gate.yml",
+    ".github/workflows/dependency-pinned-gate.yml",
     ".github/workflows/auto-rebase-prs.yml",
   ];
   for (const f of files) {
@@ -345,13 +347,21 @@ test("the only rendered steps calling the dasel installer are the two `Install d
     const install = stepBlock(wf, "Install dasel");
     assert.match(
       install,
-      /^ {6}- name: Install dasel\n {8}if: .+\n(?: {8}continue-on-error: true\n)? {8}run: bash \.github\/scripts\/install-dasel\.sh\n/,
+      /^ {6}- name: Install dasel\n(?: {8}if: .+\n)?(?: {8}continue-on-error: true\n)? {8}run: bash \.github\/scripts\/install-dasel\.sh\n/,
       path,
     );
     // It runs under the toolchain read's own condition, as the step right
-    // before it.
-    const guard = (block) => /\n {8}if: (.+)\n/.exec(block)[1];
-    assert.equal(guard(install), guard(stepBlock(wf, "Read the toolchain versions")), path);
+    // before it. The pinned gate's two run on every run.
+    assert.equal(
+      stepCondition(wf, "Install dasel"),
+      stepCondition(wf, "Read the toolchain versions"),
+      path,
+    );
+    assert.equal(
+      stepCondition(wf, "Install dasel") === undefined,
+      path === ".github/workflows/dependency-pinned-gate.yml",
+      path,
+    );
     const names = wf
       .split(/\n(?= {6}- name: )/)
       .slice(1)
@@ -360,7 +370,7 @@ test("the only rendered steps calling the dasel installer are the two `Install d
   }
   // The regen job installs dasel from the default-branch checkout, before
   // any pass checks out a PR head.
-  const rebase = files.find((f) => f.path === callers[1]).content;
+  const rebase = files.find((f) => f.path === callers[2]).content;
   const at = (name) => rebase.indexOf(`      - name: ${name}\n`);
   assert.ok(at("Checkout") < at("Install dasel"));
   assert.ok(at("Install dasel") < at("Rebase eligible PRs"));
@@ -589,12 +599,18 @@ test("the install gate and the lockfile regen take Node from toolchain-versions.
   const gate = content(".github/workflows/dependency-install-gate.yml");
   const rebase = content(".github/workflows/auto-rebase-prs.yml");
 
-  for (const [wf, guard, continues] of [
-    [gate, "steps\\.detect\\.outputs\\.node == 'true'", ""],
+  for (const [wf, guard, continues, needed] of [
+    [
+      gate,
+      "steps\\.detect\\.outputs\\.pm_csv != ''",
+      "",
+      "steps\\.detect\\.outputs\\.node == 'true' && ",
+    ],
     [
       rebase,
       "steps\\.node-lockfile\\.outputs\\.present == 'true'",
       " {8}continue-on-error: true\\n",
+      "",
     ],
   ]) {
     // One step reads the versions, appending the script's stdout to
@@ -613,7 +629,7 @@ test("the install gate and the lockfile regen take Node from toolchain-versions.
       stepBlock(wf, "Set up Node"),
       new RegExp(
         "^ {6}- name: Set up Node\\n(?: {8}id: setup-node\\n)?" +
-          " {8}if: \\$\\{\\{ steps\\.toolchain\\.outputs\\.node != '' \\}\\}\\n" +
+          ` {8}if: \\$\\{\\{ ${needed}steps\\.toolchain\\.outputs\\.node != '' \\}\\}\\n` +
           "(?: {8}continue-on-error: true\\n)?" +
           " {8}uses: actions/setup-node@[0-9a-f]{40} # v\\S+\\n {8}with:\\n" +
           " {10}node-version: \\$\\{\\{ steps\\.toolchain\\.outputs\\.node \\}\\}\\n",
@@ -672,7 +688,7 @@ test("the install gate and the lockfile regen take Node from toolchain-versions.
   assert.deepEqual(workflowJobIds(gate), ["install-gate-required"]);
 });
 
-test("the install gate fails on a rejected version pin before any install, and reads no version unless a Node package manager is present", () => {
+test("the install gate fails on a rejected version pin before any install, and reads no version unless a package manager is present", () => {
   const files = buildDesiredFiles(CTX);
   const gate = files.find(
     (f) => f.path === ".github/workflows/dependency-install-gate.yml",
@@ -680,14 +696,6 @@ test("the install gate fails on a rejected version pin before any install, and r
   const at = (name) => gate.indexOf(`      - name: ${name}\n`);
   const fail = "Fail on a rejected version pin";
 
-  assert.match(
-    stepBlock(gate, fail),
-    new RegExp(
-      `^ {6}- name: ${fail}\\n` +
-        " {8}if: \\$\\{\\{ steps\\.toolchain\\.outputs\\.node_rejected == 'true' \\|\\| steps\\.toolchain\\.outputs\\.pnpm_rejected == 'true' \\}\\}\\n" +
-        " {8}run: \\|\\n",
-    ),
-  );
   const run = runStep(stepScript(gate, fail));
   assert.equal(run.status, 1, run.stdout + run.stderr);
   assert.equal(
@@ -710,8 +718,9 @@ test("the install gate fails on a rejected version pin before any install, and r
   assert.doesNotMatch(gate, /continue-on-error/);
 
   // The detect step's script, run in a checkout whose `--present` reports
-  // `present`: it sets `node`, which arms the read, exactly when a Node
-  // package manager is present.
+  // `present`: `pm_csv`, which arms the read, is empty exactly when no
+  // package manager is present, and `node` is set exactly when a Node
+  // package manager is.
   const detect = (present) => {
     const outputs = runStep(stepScript(gate, "Detect present package managers"), {
       ".github/scripts/dependency-install-gate.sh": `printf '%s\\n' '${JSON.stringify(present)}'\n`,
@@ -719,12 +728,170 @@ test("the install gate fails on a rejected version pin before any install, and r
     assert.equal(outputs.status, 0, outputs.stdout + outputs.stderr);
     return outputs.outputs;
   };
+  assert.equal(detect([]).pm_csv, "");
   assert.equal(detect([]).node, "false");
+  assert.equal(detect(["pip"]).pm_csv, "pip");
   assert.equal(detect(["pip"]).node, "false");
   for (const pm of ["npm", "pnpm", "yarn"]) {
-    assert.equal(detect([pm, "pip"]).node, "true", pm);
+    const outputs = detect([pm, "pip"]);
+    assert.equal(outputs.pm_csv, `${pm},pip`);
+    assert.equal(outputs.node, "true", pm);
+    assert.equal(outputs.pnpm, String(pm === "pnpm"), pm);
   }
-  assert.deepEqual(Object.keys(detect(["pnpm"])).sort(), ["node", "pip", "pm_csv", "yarn"]);
+  assert.deepEqual(Object.keys(detect(["pnpm"])).sort(), ["node", "pip", "pm_csv", "pnpm", "yarn"]);
+});
+
+const INSTALL_GATE_PATH = ".github/workflows/dependency-install-gate.yml";
+const PINNED_GATE_PATH = ".github/workflows/dependency-pinned-gate.yml";
+const REJECTED_PIN_STEP = "Fail on a rejected version pin";
+
+// Runs the toolchain steps of the gate at `path` over a checkout holding
+// `tree`, where the install gate's `--present` reports `present`, and
+// returns whether the gate reads the versions, whether a rejected pin fails
+// it, the toolchains it then sets up, the `python-version` it passes
+// setup-python, and the read's stderr.
+const gateToolchains = (path, { tree = {}, present = [] } = {}) => {
+  const wf = buildDesiredFiles(CTX).find((f) => f.path === path).content;
+  const outputs = {};
+  if (path === INSTALL_GATE_PATH) {
+    const detect = runStep(stepScript(wf, "Detect present package managers"), {
+      ".github/scripts/dependency-install-gate.sh": `printf '%s\\n' '${JSON.stringify(present)}'\n`,
+    });
+    assert.equal(detect.status, 0, detect.stdout + detect.stderr);
+    outputs.detect = detect.outputs;
+  }
+  const runs = (name) => {
+    const condition = stepCondition(wf, name);
+    return condition === undefined || evaluateExpression(condition, outputs) === true;
+  };
+
+  const reads = runs("Read the toolchain versions");
+  let stderr = "";
+  if (reads) {
+    const command = /\n {8}run: (bash .+)\n/.exec(stepBlock(wf, "Read the toolchain versions"))[1];
+    const read = runStep(command, {
+      ...tree,
+      ".github/scripts/toolchain-versions.sh": readAssetText("toolchain-versions.sh"),
+    });
+    assert.equal(read.status, 0, read.stdout + read.stderr);
+    outputs.toolchain = read.outputs;
+    stderr = read.stderr;
+  }
+  if (runs(REJECTED_PIN_STEP)) return { reads, fails: true, setUp: [], stderr };
+  const setUp = ["Set up Node", "Set up pnpm", "Set up Python"].filter(
+    (name) => wf.includes(`      - name: ${name}\n`) && runs(name),
+  );
+  const python = setUp.includes("Set up Python")
+    ? evaluateExpression(stepInputs(wf, "Set up Python")["python-version"], outputs)
+    : undefined;
+  return { reads, fails: false, setUp, python, stderr };
+};
+
+test("both gates set up the Python the PR head pins, 3.11 only where no file specifies one, and fail where it cannot be set up", () => {
+  const files = buildDesiredFiles(CTX);
+  for (const path of [INSTALL_GATE_PATH, PINNED_GATE_PATH]) {
+    const gate = (tree) => gateToolchains(path, { tree, present: ["pip"] });
+    for (const [tree, python] of [
+      [{ "mise.toml": '[tools]\npython = "3.13"\n' }, "3.13"],
+      [{ ".tool-versions": "python 3.12.4\n" }, "3.12.4"],
+      [{ "mise.toml": '[tools]\npython = "3"\n' }, "3"],
+      [{}, "3.11"],
+      [{ ".tool-versions": "node 22\n" }, "3.11"],
+    ]) {
+      const run = gate(tree);
+      assert.deepEqual(
+        [run.fails, run.setUp, run.python, run.stderr],
+        [false, ["Set up Python"], python, ""],
+        `${path} ${JSON.stringify(tree)}`,
+      );
+    }
+
+    const wf = files.find((f) => f.path === path).content;
+    // No failure is set aside, so a Python that cannot be set up fails the
+    // job.
+    assert.doesNotMatch(wf, /continue-on-error/, path);
+    // The script is the one source of the version: the gate has one Python
+    // setup, given only the version, and reads no version file itself.
+    assert.equal((wf.match(/uses: actions\/setup-python@/g) ?? []).length, 1, path);
+    assert.deepEqual(Object.keys(stepInputs(wf, "Set up Python")), ["python-version"], path);
+    assert.doesNotMatch(wf, /python-version-file/, path);
+    assert.doesNotMatch(
+      wf.replace(/^\s*#.*$/gm, ""),
+      /\.python-version|\.tool-versions|\bmise\b/,
+      path,
+    );
+    // The versions are read from the PR head, and a rejected pin fails the
+    // job before Python is set up.
+    assert.equal(stepInputs(wf, "Checkout").ref, "${{ github.event.pull_request.head.sha }}", path);
+    const at = (name) => wf.indexOf(`      - name: ${name}\n`);
+    assert.ok(at("Checkout") < at("Install dasel"), path);
+    assert.ok(at("Read the toolchain versions") < at(REJECTED_PIN_STEP), path);
+    assert.ok(at(REJECTED_PIN_STEP) < at("Set up Python"), path);
+  }
+
+  const pinned = files.find((f) => f.path === PINNED_GATE_PATH).content;
+  assert.ok(
+    pinned.indexOf("- name: Set up Python\n") <
+      pinned.indexOf("- name: Exact-version pin check over every present ecosystem\n"),
+  );
+  assert.doesNotMatch(pinned, /uses: (?:actions\/setup-node|pnpm\/action-setup)@/);
+  const failed = runStep(stepScript(pinned, REJECTED_PIN_STEP));
+  assert.equal(failed.status, 1, failed.stdout + failed.stderr);
+  assert.match(failed.stdout, /^::error::/);
+});
+
+test("a rejected pin fails a gate only where the gate needs that tool", () => {
+  const rejected = {
+    Node: { ".tool-versions": "node lts\n" },
+    pnpm: { "package.json": '{"packageManager": "pnpm@latest"}' },
+    Python: { ".tool-versions": "python 3.10\n" },
+  };
+  // The tools whose rejected pin fails the install gate, for each package
+  // manager present.
+  for (const [present, needs] of [
+    [["npm"], ["Node"]],
+    [["yarn"], ["Node"]],
+    [["pnpm"], ["Node", "pnpm"]],
+    [["pip"], ["Python"]],
+    [
+      ["npm", "pip"],
+      ["Node", "Python"],
+    ],
+    [
+      ["npm", "pnpm", "yarn", "pip"],
+      ["Node", "pnpm", "Python"],
+    ],
+    [[], []],
+  ]) {
+    for (const [tool, tree] of Object.entries(rejected)) {
+      const run = gateToolchains(INSTALL_GATE_PATH, { tree, present });
+      assert.equal(run.fails, needs.includes(tool), `${tool} rejected, ${present} present`);
+      assert.equal(run.reads, present.length > 0, `${present} present`);
+    }
+  }
+  for (const [tool, tree] of Object.entries(rejected)) {
+    const run = gateToolchains(PINNED_GATE_PATH, { tree });
+    assert.equal(run.reads, true);
+    assert.equal(run.fails, tool === "Python", `${tool} rejected, pinned gate`);
+  }
+
+  // With every tool pinned, the install gate sets up only the ones the
+  // present package managers need.
+  const tree = {
+    ".tool-versions": "node 22\npython 3.13\n",
+    "package.json": '{"packageManager": "pnpm@10.4.1"}',
+  };
+  for (const [present, setUp] of [
+    [[], []],
+    [["pip"], ["Set up Python"]],
+    [["npm"], ["Set up Node"]],
+    [
+      ["pnpm", "pip"],
+      ["Set up Node", "Set up pnpm", "Set up Python"],
+    ],
+  ]) {
+    assert.deepEqual(gateToolchains(INSTALL_GATE_PATH, { tree, present }).setUp, setUp);
+  }
 });
 
 test("the regen job reads the toolchain only where the default branch tracks a Node lockfile, and a rejected pin or failed setup skips only the regen", () => {
@@ -844,6 +1011,25 @@ const stepScript = (wf, name) => {
     .join("\n");
 };
 
+// The `if:` expression of the step `- name: <name>` in a rendered workflow,
+// a folded one on one line, or undefined when it has none.
+const stepCondition = (wf, name) => {
+  const found = /\n {8}if: (?:>-\n((?: {10}.+\n)+)|(.+)\n)/.exec(stepBlock(wf, name));
+  return found?.[1]?.trim().replace(/\n\s+/g, " ") ?? found?.[2];
+};
+
+// The value of an Actions expression over step outputs and quoted strings,
+// joined by `==`, `!=`, `&&`, `||` and parentheses, with `outputs` holding
+// each step id's outputs.
+const evaluateExpression = (expression, outputs) =>
+  runInNewContext(
+    expression
+      .replace(/^\$\{\{ (.+) \}\}$/, "$1")
+      .replace(/steps\.([\w-]+)\.outputs\.(\w+)/g, (_, id, key) =>
+        JSON.stringify(outputs[id]?.[key] ?? ""),
+      ),
+  );
+
 // The `with:` inputs of the step `- name: <name>` in a rendered workflow,
 // as an object of their one-line values; `{}` when it has none.
 const stepInputs = (wf, name) => {
@@ -904,15 +1090,15 @@ test("the install gate and the lockfile regen set up the root's pnpm with a SHA-
 
   // In the regen job the step carries an id and continues on error, so a
   // failure skips only the regen pass.
-  for (const [wf, id] of [
-    [gate, ""],
-    [rebase, "setup-pnpm"],
+  for (const [wf, id, needed] of [
+    [gate, "", "steps\\.detect\\.outputs\\.pnpm == 'true' && "],
+    [rebase, "setup-pnpm", ""],
   ]) {
     assert.match(
       stepBlock(wf, "Set up pnpm"),
       new RegExp(
         `^ {6}- name: Set up pnpm\\n${id ? ` {8}id: ${id}\\n` : ""}` +
-          " {8}if: \\$\\{\\{ steps\\.toolchain\\.outputs\\.pnpm != '' \\}\\}\\n" +
+          ` {8}if: \\$\\{\\{ ${needed}steps\\.toolchain\\.outputs\\.pnpm != '' \\}\\}\\n` +
           (id ? " {8}continue-on-error: true\\n" : "") +
           " {8}uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6\\.1\\.1\\n",
       ),
@@ -1014,7 +1200,7 @@ test("`Set up pnpm` installs the pnpm toolchain-versions.sh reports for a root w
     // the one the script reports and the gate passes as the root's pnpm.
     assert.match(
       stepBlock(wf, "Set up pnpm"),
-      /if: \$\{\{ steps\.toolchain\.outputs\.pnpm != '' \}\}/,
+      /if: \$\{\{ .*steps\.toolchain\.outputs\.pnpm != '' \}\}/,
     );
     const inputs = stepInputs(wf, "Set up pnpm");
     assert.equal(actionTarget(evaluate(inputs.version), manifest), outputs.pnpm);
