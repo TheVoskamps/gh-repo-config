@@ -27,10 +27,10 @@
 #     root's pnpm pin or fails; OR one directory tracks both
 #     package-lock.json and pnpm-lock.yaml; OR the lockfile is a symlink
 #     in the checkout and its regenerated copy replays cleanly.
-#   - unchecked:  none of those holds, and the pinned pnpm cannot be
-#     installed, OR no dasel is on PATH and installing one fails, OR the
-#     replay or the regen gets no answer from the registry or the network,
-#     OR the regenerated lockfile cannot be written into the checkout.
+#   - unchecked:  the pinned pnpm cannot be installed, OR no dasel is on
+#     PATH and installing one fails, OR the replay or the regen gets no
+#     answer from the registry or the network, OR the regenerated lockfile
+#     cannot be written into the checkout.
 #
 # Each fake keys its behavior off a sentinel string in its lockfile so
 # each case is deterministic. The regen step writes a "fixed" sentinel
@@ -208,12 +208,6 @@
 #       tarball
 #   (bc) no dasel can be installed, and    -> exit 1
 #       another lockfile is unfixable
-#   (bd) no dasel can be installed, and    -> exit 1, error names the
-#       packageManager pins pnpm by a          lockfile, nothing fetched,
-#       spec that is not a release or with     no pnpm install
-#       a malformed sha512 hash
-#   (be) as (bd), with a pin that is       -> exit 5
-#       not refused
 #   (bf) npm's or pnpm's replay gets no    -> exit 5, no regen run
 #       answer from the registry or the
 #       network, in each form they print
@@ -1706,34 +1700,6 @@ REPO_BC="$TMP/case-bc"
 make_root_pnpm_repo "$REPO_BC" "pnpm@9.15.0"
 make_manifest "$REPO_BC" "apps/backend" "hard-desync"
 PATH="$NO_DASEL_PATH" run_case "bc: no dasel beside an unfixable lockfile" 1 "$REPO_BC"
-
-# ---------------------------------------------------------------
-# Case (bd): no dasel can be installed, and packageManager pins pnpm by a
-# spec that is not a release or with a malformed sha512 hash -> exit 1, the
-# error names the lockfile, nothing is fetched and no pnpm install runs
-# ---------------------------------------------------------------
-case_number=0
-for pin in "pnpm@latest" "pnpm@9.15.0+sha512.not-hex"; do
-  case_number=$((case_number + 1))
-  REPO_BD="$TMP/case-bd-$case_number"
-  git_init_repo "$REPO_BD"
-  make_pnpm_manifest "$REPO_BD" "apps/web" "desync" "$pin"
-  PATH="$NO_DASEL_PATH" run_case "bd: no dasel, and a refused pin of $pin" 1 "$REPO_BD"
-  check "bd: the error for $pin names the lockfile" \
-    grep -qF '::error file=apps/web/pnpm-lock.yaml::' <<< "$LAST_OUT"
-  check_lacks "bd: nothing was fetched for $pin" ' npm ' "$FAKE_CALL_LOG"
-  check_lacks "bd: no pnpm install ran for $pin" ' pnpm install' "$FAKE_CALL_LOG"
-done
-
-# ---------------------------------------------------------------
-# Case (be): as (bd), with a pin that is not refused -> exit 5
-# ---------------------------------------------------------------
-REPO_BE="$TMP/case-be"
-git_init_repo "$REPO_BE"
-make_pnpm_manifest "$REPO_BE" "apps/web" "desync" "pnpm@9.15.0+sha512.$TARBALL_SHA512"
-PATH="$NO_DASEL_PATH" run_case "be: no dasel, and a sound nested pin" 5 "$REPO_BE"
-check "be: the error says dasel could not be installed" \
-  grep -qF '::error file=package.json::dasel could not be installed' <<< "$LAST_OUT"
 
 # Failures in which npm and pnpm got no answer: npm's from npm 10 on and
 # before, and pnpm's from pnpm 12 on, which wraps its message, and before.

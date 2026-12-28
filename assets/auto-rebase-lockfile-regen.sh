@@ -106,12 +106,9 @@
 #     every pnpm lockfile is UNFIXABLE, with an error naming the root
 #     package.json, and no pnpm install runs. Where no dasel is on PATH
 #     for the TOOLCHAIN_VERSIONS script and the INSTALL_DASEL script fails
-#     to install one, every pnpm lockfile is UNCHECKED, with an error
-#     saying dasel could not be installed, but for one whose nearest
-#     `packageManager` below the root cannot be read, carries a sha512
-#     hash that is not `+sha512.<hex>` or pins a pnpm by something other
-#     than a release version, which is UNFIXABLE. No pnpm install runs
-#     for either.
+#     to install one, every pnpm lockfile is UNCHECKED, whatever its
+#     `packageManager` pins, with an error saying dasel could not be
+#     installed, and no pnpm install runs.
 #   - A directory tracking both package-lock.json and pnpm-lock.yaml is
 #     UNFIXABLE and neither lockfile is regenerated: which one the
 #     project means is not this script's call.
@@ -585,18 +582,6 @@ sha512_hex() {
   ' "$1"
 }
 
-# check_release_pin <lockfile> <version> <source>: succeed when <version>,
-# which <source> pins, is a release version: MAJOR.MINOR.PATCH, no component
-# with a leading zero, with an optional prerelease. Otherwise print an error
-# naming <lockfile>, <version> and <source>, and fail.
-check_release_pin() {
-  local release='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.]+)?$'
-  if ! [[ "$2" =~ $release ]]; then
-    echo "::error file=$1::Could not install pnpm $2, which $3 pins for $1; running no pnpm install for it."
-    return 1
-  fi
-}
-
 # install_pinned_pnpm <lockfile> <version> <source> <sha512>: set PNPM_CMD
 # to a pnpm at <version>, which <source> pins, installed with npm under
 # PINNED_PNPM_ROOT, by this script's own user, so REGEN_USER can run it
@@ -605,8 +590,9 @@ check_release_pin() {
 # level, with its config files pinned: the project's to that directory or
 # ignored, the global one to a file that does not exist, and the user one
 # to NPM_CONFIG_USERCONFIG's, or a file that does not exist. So no file
-# another user wrote chooses the registry. Only a version
-# check_release_pin admits is installed, so a pin naming a URL, a path or a
+# another user wrote chooses the registry. Only a release
+# version (MAJOR.MINOR.PATCH, no component with a leading zero, with an
+# optional prerelease) is installed, so a pin naming a URL, a path or a
 # dist-tag never fetches anything but a pnpm release, and the tarball
 # `npm pack` writes is named by <version> as given. With no <sha512>,
 # `pnpm@<version>` is installed the first time a lockfile pins it. With
@@ -616,12 +602,16 @@ check_release_pin() {
 # error naming <lockfile>, <version> and the mismatch, install nothing and
 # return 1. On any other failure, or when the installed pnpm reports another
 # version, print an error naming <lockfile>, <version> and <source>, and
-# return 1 where check_release_pin refused <version> and 2 otherwise.
+# return 1 where <version> is not a release version and 2 otherwise.
 install_pinned_pnpm() {
   local lockfile="$1" version="$2" source="$3" sha512="$4" prefix reported pack actual
+  local release='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.]+)?$'
   local failed="::error file=$lockfile::Could not install pnpm $version, which $source pins for $lockfile; running no pnpm install for it."
   local -a config
-  check_release_pin "$lockfile" "$version" "$source" || return 1
+  if ! [[ "$version" =~ $release ]]; then
+    echo "$failed"
+    return 1
+  fi
   if [ -z "$PINNED_PNPM_ROOT" ]; then
     if ! PINNED_PNPM_ROOT="$(mktemp -d "$REGEN_WORK_DIR/pnpm.XXXXXX")" || ! chmod 755 "$PINNED_PNPM_ROOT"; then
       PINNED_PNPM_ROOT=""
@@ -677,18 +667,17 @@ install_pinned_pnpm() {
 # be run and nothing pins one, or the pinned pnpm cannot be installed,
 # print an error naming <lockfile>, or the root package.json for the
 # first, and fail: with install_pinned_pnpm's status where that failed, 2
-# where dasel did not install, and 1 otherwise. Where dasel did not
-# install, a nested pin is still read and checked first, and one that
-# cannot be read, or is refused for its hash or by check_release_pin,
-# fails with 1.
-# REGEN_TOOLCHAIN's version is read outside the repo, so no project's
-# `packageManager` can change which pnpm answers, and from stdout alone, so
-# a warning pnpm or Node writes to stderr is never part of it.
+# where dasel did not install, and 1 otherwise. REGEN_TOOLCHAIN's version
+# is read outside the repo, so
+# no project's `packageManager` can change which pnpm answers, and from
+# stdout alone, so a warning pnpm or Node writes to stderr is never part
+# of it.
 select_pnpm() {
   local lockfile="$1" dir="$2" pm pinned="" sha512="" source="" installed
   PNPM_CMD=pnpm
-  if [ -n "$ROOT_PNPM_FAILURE" ] && [ "$DASEL_MISSING" != true ]; then
+  if [ -n "$ROOT_PNPM_FAILURE" ]; then
     echo "::error file=package.json::$ROOT_PNPM_FAILURE. Running no pnpm install for $lockfile."
+    [ "$DASEL_MISSING" = true ] && return 2
     return 1
   fi
   if ! pm="$(nested_package_manager "$dir")"; then
@@ -721,13 +710,6 @@ select_pnpm() {
     pinned="$ROOT_PNPM"
     sha512="$ROOT_PNPM_SHA512"
     source="the root package.json"
-  fi
-  if [ "$DASEL_MISSING" = true ]; then
-    if [ -n "$source" ]; then
-      check_release_pin "$lockfile" "$pinned" "$source" || return 1
-    fi
-    echo "::error file=package.json::$ROOT_PNPM_FAILURE. Running no pnpm install for $lockfile."
-    return 2
   fi
   installed="$( cd / && PATH="$REGEN_TOOLCHAIN" pnpm --version )" || installed=""
   if [ -z "$source" ]; then
