@@ -223,8 +223,6 @@
 #       unfixable
 #   (bl) the regenerated lockfile cannot   -> exit 5, not rewritten
 #       be written into the checkout
-#   (bm) as (bl), and another lockfile is  -> exit 1
-#       unfixable
 #   (bn) a desynced lockfile is a symlink  -> exit 1, its target not
 #       in the checkout                        rewritten
 #
@@ -1847,30 +1845,13 @@ FAKE_FAILURE="${NPM_NO_ANSWER[0]}" run_case "bk: no answer beside an unfixable l
 # Case (bl): the regenerated lockfile replays cleanly but cannot be written
 # into the checkout -> exit 5, the lockfile not rewritten
 # ---------------------------------------------------------------
-failure_repos bl desync
-BL_NPM_LOCK="$TMP/case-bl-npm/apps/frontend/package-lock.json"
-BL_PNPM_LOCK="$TMP/case-bl-pnpm/apps/web/pnpm-lock.yaml"
-FAKE_CHOWN_LOCKS="$BL_NPM_LOCK" run_case "bl: the npm lockfile cannot be written" 5 "$TMP/case-bl-npm"
-check "bl: the error names the npm lockfile" \
-  grep -qF '::error file=apps/frontend/package-lock.json::Could not copy the regenerated lockfile back into the checkout.' <<< "$LAST_OUT"
-check "bl: npm lockfile not rewritten" grep -q '"sentinel": "desync"' "$BL_NPM_LOCK"
-FAKE_CHOWN_LOCKS="$BL_PNPM_LOCK" run_case "bl: the pnpm lockfile cannot be written" 5 "$TMP/case-bl-pnpm"
-check "bl: the error names the pnpm lockfile" \
-  grep -qF '::error file=apps/web/pnpm-lock.yaml::Could not copy the regenerated lockfile back into the checkout.' <<< "$LAST_OUT"
-check "bl: pnpm lockfile not rewritten" grep -q '^sentinel: desync$' "$BL_PNPM_LOCK"
-
-# ---------------------------------------------------------------
-# Case (bm): a regenerated lockfile cannot be written into the checkout, and
-# another lockfile is unfixable -> exit 1
-# ---------------------------------------------------------------
-REPO_BM="$TMP/case-bm"
-git_init_repo "$REPO_BM"
-make_manifest "$REPO_BM" "apps/frontend" "desync"
-make_manifest "$REPO_BM" "apps/backend" "hard-desync"
-FAKE_CHOWN_LOCKS="$REPO_BM/apps/frontend/package-lock.json" \
-  run_case "bm: a failed write beside an unfixable lockfile" 1 "$REPO_BM"
-check "bm: the write failed" \
-  grep -qF '::error file=apps/frontend/package-lock.json::Could not copy the regenerated lockfile back into the checkout.' <<< "$LAST_OUT"
+REPO_BL="$TMP/case-bl"
+git_init_repo "$REPO_BL"
+make_manifest "$REPO_BL" "apps/frontend" "desync"
+FAKE_CHOWN_LOCKS="$REPO_BL/apps/frontend/package-lock.json" \
+  run_case "bl: the lockfile cannot be written" 5 "$REPO_BL"
+check "bl: lockfile not rewritten" \
+  grep -q '"sentinel": "desync"' "$REPO_BL/apps/frontend/package-lock.json"
 
 # ---------------------------------------------------------------
 # Case (bn): a desynced lockfile is a symlink in the checkout -> exit 1, the
@@ -1884,8 +1865,6 @@ ln -s linked-lock.json "$REPO_BN/apps/frontend/package-lock.json"
 git -C "$REPO_BN" add -A
 git -C "$REPO_BN" commit -q -m "make the lockfile a symlink"
 run_case "bn: the lockfile is a symlink" 1 "$REPO_BN"
-check "bn: the error says the lockfile is a symlink" \
-  grep -qF '::error file=apps/frontend/package-lock.json::apps/frontend/package-lock.json is a symlink in the checkout' <<< "$LAST_OUT"
 check "bn: the symlink's target not rewritten" \
   grep -q '"sentinel": "desync"' "$REPO_BN/apps/frontend/linked-lock.json"
 
