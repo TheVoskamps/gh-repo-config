@@ -86,7 +86,11 @@ interface RawRepo {
   readonly visibility?: string;
 }
 
-/** What the repo object says about a repo, as the converger needs it. */
+/**
+ * The facts about a repo that decide what the converger writes to it and
+ * where. They travel together because GitHub reports both on the one repo
+ * object, so a caller needing both makes one request.
+ */
 export interface RepoInfo {
   readonly defaultBranch: string;
   /**
@@ -287,7 +291,12 @@ export class ContentsClient {
     return (await res.json()) as T;
   }
 
-  /** Read the repo's default branch name and whether it is public. */
+  /**
+   * Read the repo's {@link RepoInfo} from GitHub on every call, uncached,
+   * since a repo's default branch and visibility can change between
+   * converges. Any failed read throws, a 404 included: without a default
+   * branch there is nothing to converge against.
+   */
   async getRepo(owner: string, repo: string): Promise<RepoInfo> {
     const res = await this.doFetch(`${this.apiBase}/repos/${owner}/${repo}`, {
       headers: this.headers(),

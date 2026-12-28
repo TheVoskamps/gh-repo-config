@@ -32,12 +32,13 @@
  *   commit, and an open PR left on the work branch is closed: it was
  *   rendered from an earlier config, repo settings file or release, and
  *   merging it would undo the state this tick found converged.
- * - **Seed-if-absent, on a public repo only, never overwrite (issue
- *   #18).** A community/governance {@link DesiredFile} (one carrying
+ * - **Seed-if-absent, on a public repo only, never overwrite.** A
+ *   community/governance {@link DesiredFile} (one carrying
  *   `honoredLocations`) is written only when the target is public and has
  *   no copy at its own path nor at any honored basename-location; when
  *   the target already has its own (byte-identical or not) the file is
- *   skipped entirely, not compared for drift. Its seed content is the org's own, read from the org's
+ *   skipped entirely, not compared for drift. Its seed content is the
+ *   org's own, read from the org's
  *   `.github` repo (issue #90, `community.ts`) — supplied by the caller
  *   or, failing that, looked up here.
  * - **A PR touching a human-approval path is a draft (issue #92).** On

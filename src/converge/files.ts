@@ -243,12 +243,12 @@ const VERBATIM_AT_PATH: readonly { asset: string; path: string }[] = [
 
 /**
  * One community/governance file the converger seeds when the target repo
- * is public and has none of its own (issue #18): its target path (a
- * basename, landing at repo root — also the path it is looked up under in
- * the org's `.github` repo, issue #90), plus every other
- * basename-location GitHub honors for that file kind. `writer.ts`'s seed-if-absent branch skips
- * the file entirely — never overwrites — when the target already has a
- * copy at `path` **or** at any of `honoredLocations`.
+ * is public and has none of its own: its target path (a basename, landing
+ * at repo root — also the path it is looked up under in the org's
+ * `.github` repo), plus every other basename-location GitHub honors for
+ * that file kind. `writer.ts`'s seed-if-absent branch skips the file
+ * entirely — never overwrites — when the target already has a copy at
+ * `path` **or** at any of `honoredLocations`.
  *
  * Adding a further community file (e.g. `CODE_OF_CONDUCT.md`,
  * `CONTRIBUTING.md`, `SECURITY.md`, `SUPPORT.md`, `GOVERNANCE.md`,
