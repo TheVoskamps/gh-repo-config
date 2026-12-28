@@ -64,10 +64,16 @@
 #     ERR_PNPM_LOCKFILE_CONFIG_MISMATCH.
 #   - If the regenerated lockfile then replays cleanly, the desync was
 #     lockfile-only and the regen fixed it: record CHANGED.
-#   - If the replay fails with something OTHER than the desync signature
-#     (e.g. a genuinely unresolvable manifest), OR the regen does not
-#     make the replay pass, this is NOT a fixable lockfile-only desync:
-#     record UNFIXABLE and exit non-zero so the caller commits nothing.
+#   - If the replay or the regen gets no answer from the registry or the
+#     network (a connection that fails, a refused credential, a server
+#     error), the lockfile is UNCHECKED: that says nothing about it. An
+#     answer that a package or version does not exist does say something
+#     about it, so that failure is one of the next kind.
+#   - If the replay otherwise fails with something OTHER than the desync
+#     signature (e.g. a genuinely unresolvable manifest), OR the regen
+#     fails or does not make the replay pass, this is NOT a fixable
+#     lockfile-only desync: record UNFIXABLE and exit non-zero so the
+#     caller commits nothing.
 #     Regenerating a lockfile cannot fix an unsatisfiable manifest, and
 #     guessing a manifest resolution is not safe.
 #   - The root's pnpm is the one the checked-out tree's root package.json
@@ -97,7 +103,11 @@
 #     package.json, and no pnpm install runs. Where no dasel is on PATH
 #     for the TOOLCHAIN_VERSIONS script and the INSTALL_DASEL script fails
 #     to install one, every pnpm lockfile is UNCHECKED, with an error
-#     saying dasel could not be installed, and no pnpm install runs.
+#     saying dasel could not be installed, but for one whose nearest
+#     `packageManager` below the root cannot be read, carries a sha512
+#     hash that is not `+sha512.<hex>` or pins a pnpm by something other
+#     than a release version, which is UNFIXABLE. No pnpm install runs
+#     for either.
 #   - A directory tracking both package-lock.json and pnpm-lock.yaml is
 #     UNFIXABLE and neither lockfile is regenerated: which one the
 #     project means is not this script's call.
@@ -145,9 +155,10 @@
 #        and none is unfixable or unchecked. The caller should commit the
 #        changed lockfile(s) and force-push.
 #   1 -- at least one lockfile is UNFIXABLE: its replay failed without
-#        the desync signature, its regen command failed, its regen did
-#        not make the replay pass, no pnpm can be run and nothing pins
-#        one for it, a nested `packageManager` field cannot be read or
+#        the desync signature, its regen command failed or its regen did
+#        not make the replay pass, each for a reason other than the
+#        registry or network failure of 5, no pnpm can be run and nothing
+#        pins one for it, a nested `packageManager` field cannot be read or
 #        carries a sha512 hash that is not `+sha512.<hex>`, the
 #        TOOLCHAIN_VERSIONS script rejects the root's pnpm pin or fails,
 #        its pin is not a pnpm release version or names one whose tarball
@@ -167,10 +178,12 @@
 #        survived being killed, or the checkout's git config could not be
 #        written back. The caller MUST run no further git command.
 #   5 -- at least one lockfile is UNCHECKED, and none is unfixable: dasel
-#        could not be installed for the TOOLCHAIN_VERSIONS script, or the
-#        pnpm the lockfile's pin names could not be installed. Whether a
-#        regen would fix the lockfile is unknown. The caller MUST NOT push,
-#        even where another lockfile was regenerated.
+#        could not be installed for the TOOLCHAIN_VERSIONS script, the
+#        pnpm the lockfile's pin names could not be installed, or npm or
+#        pnpm got no answer from the registry or the network, a refused
+#        credential included, while replaying or regenerating the lockfile.
+#        Whether a regen would fix the lockfile is unknown. The caller MUST
+#        NOT push, even where another lockfile was regenerated.
 #
 # Used by .github/workflows/auto-rebase-prs.yml. Self-tested by
 # .github/scripts/test-auto-rebase-lockfile-regen.sh.
@@ -240,7 +253,8 @@ discover() {
 # Any of these means the lockfile does not match the manifest -- exactly
 # the lockfile-only desync this script is allowed to fix. Other npm
 # failures (a registry 404, an unresolvable manifest, a network error)
-# do NOT match, and no lockfile is regenerated for them.
+# do NOT match, and no lockfile is regenerated for them;
+# is_registry_failure tells which of them say nothing about the lockfile.
 is_npm_desync() {
   local out="$1"
   grep -qE \
@@ -253,6 +267,50 @@ is_npm_desync() {
 is_pnpm_desync() {
   local out="$1"
   grep -q 'ERR_PNPM_OUTDATED_LOCKFILE' < <(printf '%s' "$out")
+}
+
+# The codes npm and pnpm fail with where the registry or the network gave
+# no answer, as EREs. HTTP_NO_ANSWER holds the HTTP statuses that refuse or
+# fail a request without saying whether the package exists, so never 404 or
+# 410. NETWORK_CODES holds Node's and npm's own codes for a failed
+# connection, a timeout, a TLS failure or a missing credential, which pnpm
+# before 12 prints too. PNPM_NO_ANSWER holds pnpm's codes for the same.
+# PNPM_FETCH_FAILED holds the pnpm codes that cover any HTTP status, 404
+# included.
+HTTP_NO_ANSWER='(400|401|402|403|407|408|425|429|5[0-9][0-9])'
+NETWORK_CODES='EAI_AGAIN|EAI_FAIL|ECONNABORTED|ECONNREFUSED|ECONNRESET|EHOSTDOWN|EHOSTUNREACH|ENETDOWN|ENETRESET|ENETUNREACH|ENOTFOUND|EPIPE|EPROTO|ETIMEDOUT'
+NETWORK_CODES="$NETWORK_CODES|E(CONNECTION|IDLE|RESPONSE|TRANSFER)TIMEOUT|ERR_SOCKET_TIMEOUT|ERR_STREAM_PREMATURE_CLOSE|FETCH_ERROR|UND_ERR_[A-Z_]+"
+NETWORK_CODES="$NETWORK_CODES|ERR_(SSL|TLS)_[A-Z0-9_]+|CERT_[A-Z_]+|DEPTH_ZERO_SELF_SIGNED_CERT|SELF_SIGNED_CERT_IN_CHAIN|UNABLE_TO_[A-Z_]+|ENEEDAUTH|EAUTHUNKNOWN"
+PNPM_NO_ANSWER="ERR_PNPM_(FETCH_$HTTP_NO_ANSWER|BROKEN_METADATA_JSON|BAD_TARBALL_SIZE|TARBALL_FETCH_TARBALL|RESOLVING_NPM_RESOLVER_(DECODE|BODY_READ)_ERROR)"
+PNPM_FETCH_FAILED='ERR_PNPM_(META_FETCH_FAIL|TARBALL_HTTP_STATUS|RESOLVING_NPM_RESOLVER_NETWORK_ERROR)'
+
+# is_registry_failure <output>: succeed when the npm or pnpm that printed
+# <output> failed because the registry, the network or a git host gave it no
+# answer, a refused credential included; fail when it was told that a
+# package or version does not exist, or failed for any other reason.
+# npm names its code on a line `npm error code <code>`, `npm ERR! code
+# <code>` before npm 10. pnpm starts a line with its code, padded by spaces
+# or in brackets, after `Error: ` from pnpm 12, and prints `ERROR` for an
+# error with no code, such as undici's `fetch failed`. A code anywhere else
+# is ignored: a retry that went on to succeed is logged with one. pnpm 12
+# wraps its messages and draws a tree beside them, so message text is
+# matched with each run of bytes that are not printable ASCII made a space.
+is_registry_failure() {
+  local out="$1" text
+  local pnpm_line='^(Error: |[^[:alnum:]]*)'
+  if grep -qE "^npm (error|ERR!) code (E$HTTP_NO_ANSWER|$NETWORK_CODES)\$" < <(printf '%s\n' "$out") ||
+    grep -qE "$pnpm_line($PNPM_NO_ANSWER|$NETWORK_CODES)([^[:alnum:]_]|\$)" < <(printf '%s\n' "$out") ||
+    grep -qE '^[^[:alnum:]]*ERROR[^[:alnum:]]+fetch failed' < <(printf '%s\n' "$out"); then
+    return 0
+  fi
+  text="$(printf '%s' "$out" | LC_ALL=C tr -cs '!-~' ' ')"
+  if grep -qE "$pnpm_line$PNPM_FETCH_FAILED([^[:alnum:]_]|\$)" < <(printf '%s\n' "$out"); then
+    ! grep -qE '(HTTP |\()(404|410) ' < <(printf '%s\n' "$text")
+    return
+  fi
+  # git's own message, for a git dependency.
+  grep -qE 'fatal: (unable to access|Authentication failed for|could not read Username for) |ssh: (connect to host|Could not resolve hostname) |Permission denied \(publickey|Host key verification failed' \
+    < <(printf '%s\n' "$text")
 }
 
 MODE_NPM_CI=(npm ci --ignore-scripts)
@@ -464,7 +522,7 @@ fi
 
 changed=()      # lockfiles regenerated and now replaying cleanly
 unfixable=()    # lockfiles a regen cannot fix: not a fixable lockfile-only desync
-unchecked=()    # lockfiles no answer was reached on: dasel or a pinned pnpm did not install
+unchecked=()    # lockfiles no answer was reached on: a tool did not install, or the registry or network failed
 
 # Directories tracking both an npm and a pnpm lockfile, newline-joined.
 MIXED_DIRS=""
@@ -518,6 +576,18 @@ sha512_hex() {
   ' "$1"
 }
 
+# check_release_pin <lockfile> <version> <source>: succeed when <version>,
+# which <source> pins, is a release version: MAJOR.MINOR.PATCH, no component
+# with a leading zero, with an optional prerelease. Otherwise print an error
+# naming <lockfile>, <version> and <source>, and fail.
+check_release_pin() {
+  local release='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.]+)?$'
+  if ! [[ "$2" =~ $release ]]; then
+    echo "::error file=$1::Could not install pnpm $2, which $3 pins for $1; running no pnpm install for it."
+    return 1
+  fi
+}
+
 # install_pinned_pnpm <lockfile> <version> <source> <sha512>: set PNPM_CMD
 # to a pnpm at <version>, which <source> pins, installed with npm under
 # PINNED_PNPM_ROOT, by this script's own user, so REGEN_USER can run it
@@ -526,9 +596,8 @@ sha512_hex() {
 # level, with its config files pinned: the project's to that directory or
 # ignored, the global one to a file that does not exist, and the user one
 # to NPM_CONFIG_USERCONFIG's, or a file that does not exist. So no file
-# another user wrote chooses the registry. Only a release
-# version (MAJOR.MINOR.PATCH, no component with a leading zero, with an
-# optional prerelease) is installed, so a pin naming a URL, a path or a
+# another user wrote chooses the registry. Only a version
+# check_release_pin admits is installed, so a pin naming a URL, a path or a
 # dist-tag never fetches anything but a pnpm release, and the tarball
 # `npm pack` writes is named by <version> as given. With no <sha512>,
 # `pnpm@<version>` is installed the first time a lockfile pins it. With
@@ -538,16 +607,12 @@ sha512_hex() {
 # error naming <lockfile>, <version> and the mismatch, install nothing and
 # return 1. On any other failure, or when the installed pnpm reports another
 # version, print an error naming <lockfile>, <version> and <source>, and
-# return 1 where <version> is not a release version and 2 otherwise.
+# return 1 where check_release_pin refused <version> and 2 otherwise.
 install_pinned_pnpm() {
   local lockfile="$1" version="$2" source="$3" sha512="$4" prefix reported pack actual
-  local release='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.]+)?$'
   local failed="::error file=$lockfile::Could not install pnpm $version, which $source pins for $lockfile; running no pnpm install for it."
   local -a config
-  if ! [[ "$version" =~ $release ]]; then
-    echo "$failed"
-    return 1
-  fi
+  check_release_pin "$lockfile" "$version" "$source" || return 1
   if [ -z "$PINNED_PNPM_ROOT" ]; then
     if ! PINNED_PNPM_ROOT="$(mktemp -d "$REGEN_WORK_DIR/pnpm.XXXXXX")" || ! chmod 755 "$PINNED_PNPM_ROOT"; then
       PINNED_PNPM_ROOT=""
@@ -603,17 +668,17 @@ install_pinned_pnpm() {
 # be run and nothing pins one, or the pinned pnpm cannot be installed,
 # print an error naming <lockfile>, or the root package.json for the
 # first, and fail: with install_pinned_pnpm's status where that failed, 2
-# where dasel did not install, and 1 otherwise. REGEN_TOOLCHAIN's version
-# is read outside the repo, so
-# no project's `packageManager` can change which pnpm answers, and from
-# stdout alone, so a warning pnpm or Node writes to stderr is never part
-# of it.
+# where dasel did not install, and 1 otherwise. Where dasel did not
+# install, a nested pin is still read and checked first, and one that is
+# refused, for its hash or by check_release_pin, fails with 1.
+# REGEN_TOOLCHAIN's version is read outside the repo, so no project's
+# `packageManager` can change which pnpm answers, and from stdout alone, so
+# a warning pnpm or Node writes to stderr is never part of it.
 select_pnpm() {
   local lockfile="$1" dir="$2" pm pinned="" sha512="" source="" installed
   PNPM_CMD=pnpm
-  if [ -n "$ROOT_PNPM_FAILURE" ]; then
+  if [ -n "$ROOT_PNPM_FAILURE" ] && [ "$DASEL_MISSING" != true ]; then
     echo "::error file=package.json::$ROOT_PNPM_FAILURE. Running no pnpm install for $lockfile."
-    [ "$DASEL_MISSING" = true ] && return 2
     return 1
   fi
   if ! pm="$(nested_package_manager "$dir")"; then
@@ -647,6 +712,13 @@ select_pnpm() {
     sha512="$ROOT_PNPM_SHA512"
     source="the root package.json"
   fi
+  if [ "$DASEL_MISSING" = true ]; then
+    if [ -n "$source" ]; then
+      check_release_pin "$lockfile" "$pinned" "$source" || return 1
+    fi
+    echo "::error file=package.json::$ROOT_PNPM_FAILURE. Running no pnpm install for $lockfile."
+    return 2
+  fi
   installed="$( cd / && PATH="$REGEN_TOOLCHAIN" pnpm --version )" || installed=""
   if [ -z "$source" ]; then
     if [ -z "$installed" ]; then
@@ -664,15 +736,25 @@ select_pnpm() {
   fi
 }
 
+# record_registry_failure <lockfile> <output>: where <output> is that of an
+# npm or pnpm is_registry_failure holds for, print an error saying so and
+# record <lockfile> in `unchecked`; otherwise do nothing and fail.
+record_registry_failure() {
+  is_registry_failure "$2" || return 1
+  echo "::error file=$1::The registry or the network gave no answer, which says nothing about $1; leaving it as it is."
+  unchecked+=("$1")
+}
+
 # check_lockfile <pm> <lockfile>: replay in TREE as REGEN_USER, and on a
 # desync regenerate and replay again, recording the lockfile in `changed`,
 # once copied back into the checkout, `unfixable`, or, where dasel or its
-# pinned pnpm did not install, `unchecked`. The copy is read as
+# pinned pnpm did not install or a replay or the regen got no answer from
+# the registry or the network, `unchecked`. The copy is read as
 # REGEN_USER, so it holds nothing that user could not write there, and is
 # never written through a symlink in the checkout.
 check_lockfile() {
   local pm="$1" lockfile="$2"
-  local dir ci_out ci_rc regen_desc select_rc
+  local dir ci_out ci_rc regen_desc regen_out select_rc
   local -a replay regen
   dir="$(dirname "$lockfile")"
 
@@ -725,32 +807,39 @@ check_lockfile() {
     is_pnpm_desync "$ci_out" || desync=0
   fi
   if [ "$desync" -eq 0 ]; then
-    # Gate-red, but not the lockfile-out-of-sync signature. Could be an
-    # unresolvable manifest, a registry error, etc. Not a fixable
-    # lockfile-only desync.
+    # Gate-red, but not the lockfile-out-of-sync signature. Either the
+    # registry or the network failed, or this is not a fixable
+    # lockfile-only desync, such as an unresolvable manifest.
     echo "$ci_out"
-    if [ "$pm" = "npm" ]; then
-      echo "::error file=$lockfile::npm ci failed for a reason that is not a lockfile-only desync."
-    else
-      echo "::error file=$lockfile::pnpm install --frozen-lockfile failed for a reason that is not a lockfile-only desync."
+    if ! record_registry_failure "$lockfile" "$ci_out"; then
+      if [ "$pm" = "npm" ]; then
+        echo "::error file=$lockfile::npm ci failed for a reason that is not a lockfile-only desync."
+      else
+        echo "::error file=$lockfile::pnpm install --frozen-lockfile failed for a reason that is not a lockfile-only desync."
+      fi
+      unfixable+=("$lockfile")
     fi
-    unfixable+=("$lockfile")
     echo "::endgroup::"
     return
   fi
 
   echo "DESYNC DETECTED: $lockfile -- regenerating with '$regen_desc'"
-  if ! ( cd "$TREE/$dir" && as_regen_user "${regen[@]}" ); then
-    echo "::error file=$lockfile::Lockfile regeneration command failed."
-    unfixable+=("$lockfile")
+  if ! regen_out="$( cd "$TREE/$dir" && as_regen_user "${regen[@]}" 2>&1 )"; then
+    echo "$regen_out"
+    if ! record_registry_failure "$lockfile" "$regen_out"; then
+      echo "::error file=$lockfile::Lockfile regeneration command failed."
+      unfixable+=("$lockfile")
+    fi
     echo "::endgroup::"
     return
   fi
+  echo "$regen_out"
 
   # Re-verify: the regenerated lockfile must now replay cleanly. If it
-  # does not, the desync was not lockfile-only (the manifest itself is
-  # unsatisfiable) -- do NOT push a still-broken lockfile.
-  if ( cd "$TREE/$dir" && as_regen_user "${replay[@]}" >/dev/null 2>&1 ); then
+  # does not, and the registry and the network answered, the desync was
+  # not lockfile-only (the manifest itself is unsatisfiable) -- do NOT
+  # push a still-broken lockfile.
+  if ci_out="$( cd "$TREE/$dir" && as_regen_user "${replay[@]}" 2>&1 )"; then
     if [ -L "$lockfile" ]; then
       echo "::error file=$lockfile::$lockfile is a symlink in the checkout; writing no regenerated lockfile through it."
       unfixable+=("$lockfile")
@@ -761,12 +850,16 @@ check_lockfile() {
       echo "::error file=$lockfile::Could not copy the regenerated lockfile back into the checkout."
       unfixable+=("$lockfile")
     fi
-  elif [ "$pm" = "npm" ]; then
-    echo "::error file=$lockfile::Regenerated lockfile still fails npm ci; the manifest is not satisfiable."
-    unfixable+=("$lockfile")
   else
-    echo "::error file=$lockfile::Regenerated lockfile still fails pnpm install --frozen-lockfile; the manifest is not satisfiable."
-    unfixable+=("$lockfile")
+    echo "$ci_out"
+    if ! record_registry_failure "$lockfile" "$ci_out"; then
+      if [ "$pm" = "npm" ]; then
+        echo "::error file=$lockfile::Regenerated lockfile still fails npm ci; the manifest is not satisfiable."
+      else
+        echo "::error file=$lockfile::Regenerated lockfile still fails pnpm install --frozen-lockfile; the manifest is not satisfiable."
+      fi
+      unfixable+=("$lockfile")
+    fi
   fi
   echo "::endgroup::"
 }
@@ -793,9 +886,10 @@ if [ "${#unfixable[@]}" -gt 0 ]; then
 fi
 
 # A lockfile no answer was reached on also has the caller commit nothing:
-# a later run, with the tool installed, regenerates them all.
+# a later run, with the tool installed and the registry answering,
+# regenerates them all.
 if [ "${#unchecked[@]}" -gt 0 ]; then
-  echo "FAILED: nothing to commit (dasel or a pinned pnpm could not be installed for these):"
+  echo "FAILED: nothing to commit (for these, dasel or a pinned pnpm could not be installed, or the registry or the network gave no answer):"
   printf '  %s\n' "${unchecked[@]}"
   exit 5
 fi

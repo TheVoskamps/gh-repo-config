@@ -243,9 +243,11 @@ on:
 #        - Not known yet: the PR stays open for a later run to judge. That
 #          is so while the check has not completed on the head, and when
 #          it failed but the lockfile-regen pass was skipped, did not
-#          examine that head, stopped on an error, a dasel or pinned pnpm
-#          that did not install included, or regenerated the lockfile,
-#          pushed or not.
+#          examine that head, or stopped on an error, a dasel or pinned
+#          pnpm that did not install and a registry or network that gave
+#          npm or pnpm no answer included. It is so too, whatever the
+#          check says, when that pass regenerated the PR's lockfile in the
+#          same run, pushed or not.
 #      The check has passed when every run of it on the head completed
 #      with SUCCESS, NEUTRAL or SKIPPED, and has failed when one completed
 #      with any other conclusion, CANCELLED and TIMED_OUT included. While
@@ -1577,6 +1579,10 @@ jobs:
           # space-separated: the step's `not_regenerable` output, which the
           # REST-merge pass reads.
           NOT_REGENERABLE=""
+          # Each PR whose lockfile the regen script regenerated, whether or
+          # not the push landed, by number, space-separated: the step's
+          # `regenerated` output, which the REST-merge pass reads.
+          REGENERATED=""
 
           for line in "${CANDIDATES[@]}"; do
             PR_NUMBER=$(echo "$line" | cut -f1)
@@ -1631,10 +1637,11 @@ jobs:
             #   0 -- one or more lockfiles regenerated and replay cleanly;
             #        commit + force-push.
             #   1 -- a lockfile is unfixable: its replay failed without
-            #        the desync signature, its regen failed or left the
-            #        replay red, no pnpm can be run and nothing pins one
-            #        for it, a nested `packageManager` field cannot be
-            #        read or carries a malformed sha512 hash,
+            #        the desync signature, or its regen failed or left the
+            #        replay red, each for a reason other than the registry
+            #        or network failure of 5, no pnpm can be run and nothing
+            #        pins one for it, a nested `packageManager` field cannot
+            #        be read or carries a malformed sha512 hash,
             #        toolchain-versions.sh rejected the PR head's root pnpm
             #        pin or failed, its pin is not a pnpm release version or
             #        names one whose tarball does not match the pin's hash,
@@ -1642,8 +1649,9 @@ jobs:
             #        back or is a symlink, or its directory tracks both
             #        package-lock.json and pnpm-lock.yaml; commit nothing
             #        and report the head in `not_regenerable`.
-            #   2 -- it ran no npm or pnpm: an input is missing, or the
-            #        tree could not be copied; commit nothing.
+            #   2 -- it ran no npm or pnpm: an input is missing, the
+            #        checkout's git config could not be read, or the tree
+            #        could not be copied; commit nothing.
             #   3 -- nothing to do (no desync); commit nothing and report
             #        the head in `not_regenerable`.
             #   4 -- a process REGEN_USER owns survived, or the checkout's
@@ -1652,10 +1660,12 @@ jobs:
             #        fails, which skips the REST-merge pass. So does any
             #        exit after which the step's own kill leaves a process
             #        REGEN_USER owns, or cannot count them.
-            #   5 -- dasel or a pinned pnpm could not be installed, and no
-            #        lockfile is unfixable; commit nothing. That says
-            #        nothing about the lockfile, so the head is not
-            #        reported, and a later run asks again.
+            #   5 -- dasel or a pinned pnpm could not be installed, or npm
+            #        or pnpm got no answer from the registry or the network,
+            #        a refused credential included, and no lockfile is
+            #        unfixable; commit nothing. That says nothing about the
+            #        lockfile, so the head is not reported, and a later run
+            #        asks again.
             #
             # The script takes the PR's root pnpm from TOOLCHAIN_VERSIONS,
             # run against the PR head checkout, first running INSTALL_DASEL
@@ -1689,6 +1699,7 @@ jobs:
             fi
 
             if [ "$REGEN_RC" -eq 0 ]; then
+              REGENERATED="${REGENERATED:+$REGENERATED }$PR_NUMBER"
               # The regen only rewrites tracked lockfiles, but stage any
               # changed package.json too so the pair is committed together
               # (in practice the manifest is always unchanged here). The
@@ -1753,7 +1764,7 @@ jobs:
               echo "PR #$PR_NUMBER: a lockfile is unfixable by regeneration (the regen output above names each one and why); committing nothing"
               NOT_REGENERABLE="${NOT_REGENERABLE:+$NOT_REGENERABLE }$PR_NUMBER@$EXPECTED_SHA"
             elif [ "$REGEN_RC" -eq 5 ]; then
-              echo "PR #$PR_NUMBER: dasel or a pinned pnpm could not be installed (the regen output above says which); committing nothing and leaving the PR to a later run"
+              echo "PR #$PR_NUMBER: dasel or a pinned pnpm could not be installed, or the registry or the network gave no answer (the regen output above says which); committing nothing and leaving the PR to a later run"
             elif [ "$REGEN_RC" -eq 4 ]; then
               # actions/checkout's post-job cleanup runs git only where the
               # checkout's .git/config exists, so with .git deleted no git
@@ -1778,6 +1789,7 @@ jobs:
             remove_pr_copies
           done
           echo "not_regenerable=$NOT_REGENERABLE" >> "$GITHUB_OUTPUT"
+          echo "regenerated=$REGENERATED" >> "$GITHUB_OUTPUT"
 
       # ---------------------------------------------------------------
       # Dependabot REST-merge pass. Moved here from
@@ -1902,6 +1914,9 @@ jobs:
           # this run and found no stale lockfile on, or at least one it
           # cannot regenerate; empty where that pass was skipped.
           NOT_REGENERABLE: ${{ steps.lockfile-regen.outputs.not_regenerable }}
+          # The number of each PR whose lockfile that pass regenerated in
+          # this run, pushed or not.
+          REGENERATED: ${{ steps.lockfile-regen.outputs.regenerated }}
         run: |
           set -euo pipefail
 
@@ -2058,9 +2073,9 @@ jobs:
                                   conclusion
                                   status
                                   checkSuite {
-                                  app { databaseId }
-                                  workflowRun { workflow { name } }
-                                }
+                                    app { databaseId }
+                                    workflowRun { workflow { name } }
+                                  }
                                 }
                                 ... on StatusContext { context state }
                               }
@@ -2172,8 +2187,17 @@ jobs:
             # examined this very commit in this run and found no stale
             # lockfile, or at least one it cannot regenerate, in which case
             # it commits none. Until then the PR stays open for a later run,
-            # since the regen may yet turn it green.
+            # since the regen may yet turn it green. So does one whose
+            # lockfile that pass regenerated in this run, whatever the gate
+            # says now: a gate that failed when that pass read it may have
+            # been re-run since.
             if [ "$ROLLUP" != SUCCESS ]; then
+              case " $REGENERATED " in
+                *" $PR_NUMBER "*)
+                  echo "PR #$PR_NUMBER: red, but this run regenerated its lockfile; leaving for a later run."
+                  continue
+                  ;;
+              esac
               if [ "$INSTALL_GATE" = failed ]; then
                 case " $NOT_REGENERABLE " in
                   *" $PR_NUMBER@$HEAD_OID "*) ;;

@@ -18,7 +18,8 @@
 #     `pnpm install --lockfile-only`) makes a subsequent replay pass.
 #   - unfixable:  the replay fails with the desync signature, but even
 #     after a regen it still fails (an unsatisfiable manifest); OR the
-#     replay fails for a reason that is NOT the desync signature; OR
+#     replay or the regen fails for a reason that is neither the desync
+#     signature nor a registry or network failure; OR
 #     the nearest `packageManager` pins a pnpm by something other than a
 #     release version, or one whose tarball does not match the pin's
 #     sha512 hash; OR no pnpm can be run and
@@ -26,7 +27,8 @@
 #     root's pnpm pin or fails; OR one directory tracks both
 #     package-lock.json and pnpm-lock.yaml.
 #   - unchecked:  the pinned pnpm cannot be installed, OR no dasel is on
-#     PATH and installing one fails.
+#     PATH and installing one fails, OR the replay or the regen gets no
+#     answer from the registry or the network.
 #
 # Each fake keys its behavior off a sentinel string in its lockfile so
 # each case is deterministic. The regen step writes a "fixed" sentinel
@@ -66,14 +68,14 @@
 #   (a) lockfile already in sync          -> exit 3 (nothing to do)
 #   (b) fixable lockfile-only desync       -> exit 0, lockfile rewritten
 #   (c) desync that regen cannot fix       -> exit 1 (unfixable)
-#   (d) gate-red but NOT a desync signature-> exit 1 (unfixable)
+#   (d) the registry says a locked package -> exit 1 (unfixable)
+#       does not exist
 #   (e) no lockfiles at all                -> exit 3 (nothing to do)
 #   (f) two manifests: one fixable, one    -> exit 1 (any unfixable =>
 #       unfixable                              nothing to commit)
 #   (g) pnpm lockfile already in sync      -> exit 3
 #   (h) fixable pnpm desync                -> exit 0, lockfile rewritten
-#   (i) pnpm replay fails WITHOUT          -> exit 1
-#       ERR_PNPM_OUTDATED_LOCKFILE
+#   (i) as (d), for pnpm                   -> exit 1
 #   (j) pnpm desync that regen cannot fix  -> exit 1
 #   (k) fixable npm + unfixable pnpm       -> exit 1
 #   (l) one directory tracking both        -> exit 1, neither rewritten
@@ -203,6 +205,25 @@
 #       tarball
 #   (bc) no dasel can be installed, and    -> exit 1
 #       another lockfile is unfixable
+#   (bd) no dasel can be installed, and    -> exit 1, error names the
+#       packageManager pins pnpm by a          lockfile, nothing fetched,
+#       spec that is not a release or with     no pnpm install
+#       a malformed sha512 hash
+#   (be) as (bd), with a pin that is       -> exit 5
+#       not refused
+#   (bf) npm's or pnpm's replay gets no    -> exit 5, no regen run
+#       answer from the registry or the
+#       network, in each form they print
+#   (bg) npm's or pnpm's replay fails on   -> exit 1
+#       a definite answer, or logs a
+#       retried network failure first
+#   (bh) as (bf), for the regen of a       -> exit 5, not rewritten
+#       desynced lockfile
+#   (bi) as (bg), for the regen            -> exit 1
+#   (bj) as (bf), for the replay of the    -> exit 5, not rewritten
+#       regenerated lockfile
+#   (bk) as (bf), and another lockfile is  -> exit 1
+#       unfixable
 #
 # Exit codes:
 #   0 -- all cases pass
@@ -269,8 +290,11 @@ make_manifest() {
 #                           rewrites to `still-broken`.
 #   sentinel=still-broken-> `npm ci` fails with the signature (regen did
 #                           not help -> unfixable).
-#   sentinel=other-error -> `npm ci` fails WITHOUT the signature (a
-#                           non-desync failure -> unfixable).
+#   sentinel=replay-fails -> `npm ci` fails printing $FAKE_FAILURE.
+#   sentinel=regen-fails -> `npm ci` fails with the signature; regen fails
+#                           printing $FAKE_FAILURE.
+#   sentinel=regen-then-replay-fails -> `npm ci` fails with the signature;
+#                           regen rewrites to `replay-fails`.
 make_fake_npm() {
   local root="$1"
   local bindir="$root/bin"
@@ -324,13 +348,12 @@ if [ "${1:-}" = "ci" ]; then
       echo "added 1 package, and audited 2 packages"
       exit 0
       ;;
-    other-error)
-      echo "npm error code ENOTFOUND" >&2
-      echo "npm error network request failed" >&2
+    replay-fails)
+      printf '%s\n' "$FAKE_FAILURE" >&2
       exit 1
       ;;
     *)
-      # desync / hard-desync / still-broken: out-of-sync signature.
+      # Every other sentinel: out-of-sync signature.
       echo "npm error code EUSAGE" >&2
       echo "npm error \`npm ci\` can only install packages when your package.json and package-lock.json or npm-shrinkwrap.json are in sync." >&2
       echo "npm error Missing: left-pad@1.3.0 from lock file" >&2
@@ -347,6 +370,13 @@ if [ "${1:-}" = "install" ]; then
       ;;
     hard-desync)
       printf '{ "lockfileVersion": 3, "sentinel": "still-broken" }\n' > package-lock.json
+      ;;
+    regen-fails)
+      printf '%s\n' "$FAKE_FAILURE" >&2
+      exit 1
+      ;;
+    regen-then-replay-fails)
+      printf '{ "lockfileVersion": 3, "sentinel": "replay-fails" }\n' > package-lock.json
       ;;
     *)
       : # leave the lockfile as-is
@@ -425,8 +455,8 @@ if [ "${1:-}" = "install" ] && [ "${2:-}" = "--frozen-lockfile" ]; then
       echo "Lockfile is up to date, resolution step is skipped"
       exit 0
       ;;
-    other-error)
-      echo " ERR_PNPM_FETCH_404  GET https://registry.npmjs.org/left-pad: Not Found - 404" >&2
+    replay-fails)
+      printf '%s\n' "$FAKE_FAILURE" >&2
       exit 1
       ;;
     *)
@@ -444,6 +474,13 @@ if [ "${1:-}" = "install" ] && [ "${2:-}" = "--lockfile-only" ]; then
       ;;
     hard-desync)
       printf "lockfileVersion: '9.0'\nsentinel: still-broken\n" > pnpm-lock.yaml
+      ;;
+    regen-fails)
+      printf '%s\n' "$FAKE_FAILURE" >&2
+      exit 1
+      ;;
+    regen-then-replay-fails)
+      printf "lockfileVersion: '9.0'\nsentinel: replay-fails\n" > pnpm-lock.yaml
       ;;
     *)
       : # leave the lockfile as-is
@@ -493,6 +530,14 @@ exec "$@"
 FAKE
   chmod +x "$bindir/sudo"
 }
+
+# What a fake npm or pnpm prints when its sentinel makes it fail with a
+# failure of the case's choosing.
+FAKE_FAILURE=""
+export FAKE_FAILURE
+NPM_404="npm error code E404
+npm error 404 Not Found - GET https://registry.example.invalid/left-pad"
+PNPM_404=" ERR_PNPM_FETCH_404  GET https://registry.example.invalid/left-pad: Not Found - 404"
 
 # Output of the most recent run_case, for cases that assert on it.
 LAST_OUT=""
@@ -625,12 +670,13 @@ make_manifest "$REPO_C" "apps/frontend" "hard-desync"
 run_case "c: regen cannot fix" 1 "$REPO_C"
 
 # ---------------------------------------------------------------
-# Case (d): gate-red but NOT a desync signature -> exit 1 (unfixable)
+# Case (d): the registry says a locked package does not exist, which is
+# not the desync signature -> exit 1 (unfixable)
 # ---------------------------------------------------------------
 REPO_D="$TMP/case-d"
 git_init_repo "$REPO_D"
-make_manifest "$REPO_D" "apps/frontend" "other-error"
-run_case "d: non-desync gate failure" 1 "$REPO_D"
+make_manifest "$REPO_D" "apps/frontend" "replay-fails"
+FAKE_FAILURE="$NPM_404" run_case "d: non-desync gate failure" 1 "$REPO_D"
 
 # ---------------------------------------------------------------
 # Case (e): no lockfiles at all -> exit 3
@@ -680,12 +726,12 @@ check "h: the replay ran in the copy of the tree" \
 check_outside "h: no npm or pnpm ran in the checkout" "$REPO_H"
 
 # ---------------------------------------------------------------
-# Case (i): pnpm replay fails without ERR_PNPM_OUTDATED_LOCKFILE -> exit 1
+# Case (i): as (d), for pnpm -> exit 1
 # ---------------------------------------------------------------
 REPO_I="$TMP/case-i"
 git_init_repo "$REPO_I"
-make_pnpm_manifest "$REPO_I" "apps/web" "other-error"
-run_case "i: pnpm non-desync failure" 1 "$REPO_I"
+make_pnpm_manifest "$REPO_I" "apps/web" "replay-fails"
+FAKE_FAILURE="$PNPM_404" run_case "i: pnpm non-desync failure" 1 "$REPO_I"
 check_lacks "i: no pnpm regen ran" '--lockfile-only' "$FAKE_CALL_LOG"
 
 # ---------------------------------------------------------------
@@ -1645,6 +1691,187 @@ REPO_BC="$TMP/case-bc"
 make_root_pnpm_repo "$REPO_BC" "pnpm@9.15.0"
 make_manifest "$REPO_BC" "apps/backend" "hard-desync"
 PATH="$NO_DASEL_PATH" run_case "bc: no dasel beside an unfixable lockfile" 1 "$REPO_BC"
+
+# ---------------------------------------------------------------
+# Case (bd): no dasel can be installed, and packageManager pins pnpm by a
+# spec that is not a release or with a malformed sha512 hash -> exit 1, the
+# error names the lockfile, nothing is fetched and no pnpm install runs
+# ---------------------------------------------------------------
+case_number=0
+for pin in "pnpm@latest" "pnpm@9.15.0+sha512.not-hex"; do
+  case_number=$((case_number + 1))
+  REPO_BD="$TMP/case-bd-$case_number"
+  git_init_repo "$REPO_BD"
+  make_pnpm_manifest "$REPO_BD" "apps/web" "desync" "$pin"
+  PATH="$NO_DASEL_PATH" run_case "bd: no dasel, and a refused pin of $pin" 1 "$REPO_BD"
+  check "bd: the error for $pin names the lockfile" \
+    grep -qF '::error file=apps/web/pnpm-lock.yaml::' <<< "$LAST_OUT"
+  check_lacks "bd: nothing was fetched for $pin" ' npm ' "$FAKE_CALL_LOG"
+  check_lacks "bd: no pnpm install ran for $pin" ' pnpm install' "$FAKE_CALL_LOG"
+done
+
+# ---------------------------------------------------------------
+# Case (be): as (bd), with a pin that is not refused -> exit 5
+# ---------------------------------------------------------------
+REPO_BE="$TMP/case-be"
+git_init_repo "$REPO_BE"
+make_pnpm_manifest "$REPO_BE" "apps/web" "desync" "pnpm@9.15.0+sha512.$TARBALL_SHA512"
+PATH="$NO_DASEL_PATH" run_case "be: no dasel, and a sound nested pin" 5 "$REPO_BE"
+check "be: the error says dasel could not be installed" \
+  grep -qF '::error file=package.json::dasel could not be installed' <<< "$LAST_OUT"
+
+# Failures in which npm and pnpm got no answer: npm's from npm 10 on and
+# before, and pnpm's from pnpm 12 on, which wraps its message, and before.
+NPM_NO_ANSWER=(
+  "npm error code ENOTFOUND
+npm error network request to https://registry.example.invalid/left-pad failed"
+  "npm ERR! code ECONNRESET
+npm ERR! network aborted"
+  "npm error code FETCH_ERROR
+npm error network timeout at: https://registry.example.invalid/left-pad"
+  "npm error code E401
+npm error 401 Unauthorized - GET https://registry.example.invalid/left-pad"
+  "npm error code E403"
+  "npm error code E429"
+  "npm error code E503"
+  "npm error code 128
+npm error An unknown git error occurred
+npm error fatal: unable to access 'https://git.example.invalid/x.git/': Could not resolve host: git.example.invalid"
+  "npm error code 128
+npm error ssh: connect to host git.example.invalid port 22: Connection refused"
+)
+PNPM_NO_ANSWER=(
+  " ERR_PNPM_FETCH_401  GET https://registry.example.invalid/left-pad: Unauthorized - 401"
+  "$(printf '\342\200\211ERR_PNPM_FETCH_503\342\200\211') GET https://registry.example.invalid/left-pad: Service Unavailable - 503"
+  "[ERR_PNPM_META_FETCH_FAIL] GET https://registry.example.invalid/left-pad: request failed, reason: getaddrinfo ENOTFOUND"
+  " ECONNREFUSED  request to https://registry.example.invalid/left-pad.tgz failed"
+  " ERROR  fetch failed"
+  "Error: ERR_PNPM_FETCH_403
+
+  × installing dependencies"
+  "Error: ERR_PNPM_RESOLVING_NPM_RESOLVER_NETWORK_ERROR
+
+  ╰─▶ Failed to fetch metadata from https://registry.example.invalid/left-pad:
+      error sending request"
+  "Error: ERR_PNPM_TARBALL_FETCH_TARBALL"
+  "Error: ERR_PNPM_TARBALL_HTTP_STATUS
+
+  ╰─▶ Tarball server returned HTTP 401 for https://registry.example.invalid/x"
+  "Error: ERR_PNPM_META_FETCH_FAIL
+
+  ╰─▶ ERR_PNPM_RESOLVING_NPM_RESOLVER_NETWORK_ERROR: Failed to fetch metadata
+      from https://registry.example.invalid/x: HTTP status server error (503
+      Service Unavailable)"
+  "Error: ERR_PNPM_GIT_RESOLVE_FAILED
+
+  ├─▶ Failed to resolve git dependency: git ls-remote failed: fatal: unable
+  │   to access 'https://git.example.invalid/x.git/'"
+)
+# Failures that say something about the lockfile or its manifest.
+NPM_ANSWER=(
+  "$NPM_404"
+  "npm error code ETARGET
+npm error notarget No matching version found for left-pad@99.0.0."
+  "npm error code ERESOLVE"
+  "npm warn retry of https://registry.example.invalid/x failed with ECONNRESET
+$NPM_404"
+  "npm error code 128
+npm error fatal: repository 'https://git.example.invalid/x.git/' not found"
+)
+PNPM_ANSWER=(
+  "$PNPM_404"
+  " WARN  GET https://registry.example.invalid/x error (ECONNRESET). Will retry in 10 seconds. 2 retries left.
+$PNPM_404"
+  " ERR_PNPM_NO_MATCHING_VERSION  No matching version found for left-pad@99.0.0"
+  "Error: ERR_PNPM_TARBALL_HTTP_STATUS
+
+  ╰─▶ Tarball server returned HTTP
+      404 for https://registry.example.invalid/x"
+  "Error: ERR_PNPM_META_FETCH_FAIL
+
+  ╰─▶ ERR_PNPM_RESOLVING_NPM_RESOLVER_NETWORK_ERROR: Failed to fetch metadata
+      from https://registry.example.invalid/x: HTTP status client error (404
+      Not Found)"
+)
+
+# failure_repos <case> <sentinel>: make $TMP/case-<case>-npm, with an npm
+# lockfile carrying <sentinel>, and $TMP/case-<case>-pnpm, with a pnpm one.
+failure_repos() {
+  git_init_repo "$TMP/case-$1-npm"
+  make_manifest "$TMP/case-$1-npm" "apps/frontend" "$2"
+  git_init_repo "$TMP/case-$1-pnpm"
+  make_pnpm_manifest "$TMP/case-$1-pnpm" "apps/web" "$2"
+}
+
+# ---------------------------------------------------------------
+# Case (bf): the replay gets no answer from the registry or the network ->
+# exit 5, no regen run
+# ---------------------------------------------------------------
+failure_repos bf replay-fails
+for failure in "${NPM_NO_ANSWER[@]}"; do
+  FAKE_FAILURE="$failure" run_case "bf: npm ci fails with '${failure%%$'\n'*}'" 5 "$TMP/case-bf-npm"
+  check_lacks "bf: no npm regen ran" '--package-lock-only' "$FAKE_CALL_LOG"
+done
+for failure in "${PNPM_NO_ANSWER[@]}"; do
+  FAKE_FAILURE="$failure" run_case "bf: the frozen install fails with '${failure%%$'\n'*}'" 5 "$TMP/case-bf-pnpm"
+  check_lacks "bf: no pnpm regen ran" '--lockfile-only' "$FAKE_CALL_LOG"
+done
+check "bf: the error names the lockfile and the registry" \
+  grep -qF '::error file=apps/web/pnpm-lock.yaml::The registry or the network gave no answer' <<< "$LAST_OUT"
+
+# ---------------------------------------------------------------
+# Case (bg): the replay fails on a definite answer -> exit 1
+# ---------------------------------------------------------------
+failure_repos bg replay-fails
+for failure in "${NPM_ANSWER[@]}"; do
+  FAKE_FAILURE="$failure" run_case "bg: npm ci fails with '${failure%%$'\n'*}'" 1 "$TMP/case-bg-npm"
+done
+for failure in "${PNPM_ANSWER[@]}"; do
+  FAKE_FAILURE="$failure" run_case "bg: the frozen install fails with '${failure%%$'\n'*}'" 1 "$TMP/case-bg-pnpm"
+done
+
+# ---------------------------------------------------------------
+# Case (bh): the regen of a desynced lockfile gets no answer from the
+# registry or the network -> exit 5, the lockfile not rewritten
+# ---------------------------------------------------------------
+failure_repos bh regen-fails
+FAKE_FAILURE="${NPM_NO_ANSWER[0]}" run_case "bh: the npm regen gets no answer" 5 "$TMP/case-bh-npm"
+check "bh: the npm regen ran" grep -qF 'npm install --package-lock-only' "$FAKE_CALL_LOG"
+check "bh: npm lockfile not rewritten" \
+  grep -q '"sentinel": "regen-fails"' "$TMP/case-bh-npm/apps/frontend/package-lock.json"
+FAKE_FAILURE="${PNPM_NO_ANSWER[0]}" run_case "bh: the pnpm regen gets no answer" 5 "$TMP/case-bh-pnpm"
+check "bh: the pnpm regen ran" grep -qF 'pnpm install --lockfile-only' "$FAKE_CALL_LOG"
+check "bh: pnpm lockfile not rewritten" \
+  grep -q '^sentinel: regen-fails$' "$TMP/case-bh-pnpm/apps/web/pnpm-lock.yaml"
+
+# ---------------------------------------------------------------
+# Case (bi): the regen fails on a definite answer -> exit 1
+# ---------------------------------------------------------------
+failure_repos bi regen-fails
+FAKE_FAILURE="$NPM_404" run_case "bi: the npm regen finds no such package" 1 "$TMP/case-bi-npm"
+FAKE_FAILURE="$PNPM_404" run_case "bi: the pnpm regen finds no such package" 1 "$TMP/case-bi-pnpm"
+
+# ---------------------------------------------------------------
+# Case (bj): the replay of the regenerated lockfile gets no answer from the
+# registry or the network -> exit 5, the lockfile not rewritten
+# ---------------------------------------------------------------
+failure_repos bj regen-then-replay-fails
+FAKE_FAILURE="${NPM_NO_ANSWER[0]}" run_case "bj: npm's second replay gets no answer" 5 "$TMP/case-bj-npm"
+check "bj: npm lockfile not rewritten" \
+  grep -q '"sentinel": "regen-then-replay-fails"' "$TMP/case-bj-npm/apps/frontend/package-lock.json"
+FAKE_FAILURE="${PNPM_NO_ANSWER[0]}" run_case "bj: pnpm's second replay gets no answer" 5 "$TMP/case-bj-pnpm"
+check "bj: pnpm lockfile not rewritten" \
+  grep -q '^sentinel: regen-then-replay-fails$' "$TMP/case-bj-pnpm/apps/web/pnpm-lock.yaml"
+
+# ---------------------------------------------------------------
+# Case (bk): a replay gets no answer from the registry, and another lockfile
+# is unfixable -> exit 1
+# ---------------------------------------------------------------
+REPO_BK="$TMP/case-bk"
+git_init_repo "$REPO_BK"
+make_manifest "$REPO_BK" "apps/frontend" "replay-fails"
+make_manifest "$REPO_BK" "apps/backend" "hard-desync"
+FAKE_FAILURE="${NPM_NO_ANSWER[0]}" run_case "bk: no answer beside an unfixable lockfile" 1 "$REPO_BK"
 
 # ---------------------------------------------------------------
 # Summary
