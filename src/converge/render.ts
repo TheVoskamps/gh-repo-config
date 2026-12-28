@@ -700,9 +700,9 @@ export type NamedDependabotGroups = Readonly<Record<string, readonly string[]>>;
  *
  * Named groups cover ALL update types (a lockstep family must move
  * together on majors too, unlike the `*-minor-and-patch` catch-alls).
- * Listed before the catch-all in the rendered `groups:` map so
+ * Listed before the catch-alls in the rendered `groups:` map so
  * Dependabot's first-match-wins group resolution puts a dependency that
- * matches both a named group and the catch-all into the named group.
+ * matches both a named group and a catch-all into the named group.
  */
 export const DEFAULT_NAMED_DEPENDABOT_GROUPS: NamedDependabotGroups = {
   "codeql-action": ["github/codeql-action/*"],

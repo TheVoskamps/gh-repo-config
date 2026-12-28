@@ -72,9 +72,9 @@
 #                                `dependabot-ignore`, on every ecosystem;
 #                                empty (line dropped) when neither applies.
 #   __EXCLUDE_PATTERNS_BLOCK__   An `exclude-patterns:` list of every
-#                                `dependabot-ignore` pattern, on each
-#                                catch-all group; empty (line dropped)
-#                                when none is set.
+#                                `dependabot-ignore` pattern, on the
+#                                *-minor-and-patch and *-security groups;
+#                                empty (line dropped) when none is set.
 #   __MAJOR_GROUP_BLOCK__        The github-actions-major group on
 #                                github-actions, its `exclude-patterns:`
 #                                included; empty (line dropped) on every
@@ -125,8 +125,8 @@
 # ecosystem the group's patterns target. This is the same
 # arm-everything-unconditionally principle as
 # `__DEPENDABOT_ECOSYSTEMS__` itself: every managed repo of an org
-# carries the same groups, so there is no per-ecosystem group-selection
-# logic. A group whose patterns match no dependency in a given
+# carries the same named groups, so there is no per-ecosystem selection
+# among them. A named group whose patterns match no dependency in a given
 # ecosystem is inert there (no PR, no error).
 # It must be listed BEFORE the `*-minor-and-patch` and
 # `github-actions-major` catch-alls: Dependabot

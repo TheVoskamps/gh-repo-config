@@ -3031,7 +3031,9 @@ test("the REST-merge pass closes a group-built Dependabot PR whose rebase confli
 // gate check has a run with each of `conclusions` and whose regen exits
 // with `exit`. A fake `git` answers that PR N's branch is at oid-N, `oid`
 // being the head the PR query reports, that a regen rewrote
-// package-lock.json, and logs each push. Returns the step's run.
+// package-lock.json, and logs each push. `env` is added to the step's
+// environment, and its `PUSH_FAILS` makes every push fail. Returns the
+// step's run.
 const runRegenOver = (rebase, prs, env = {}) => {
   const nodes = prs.map(
     (

@@ -602,8 +602,9 @@ install_pinned_pnpm() {
 # read or carries a sha512 hash that is not `+sha512.<hex>`, no pnpm can
 # be run and nothing pins one, or the pinned pnpm cannot be installed,
 # print an error naming <lockfile>, or the root package.json for the
-# first, and return 2 where dasel or the pinned pnpm did not install and 1
-# otherwise. REGEN_TOOLCHAIN's version is read outside the repo, so
+# first, and fail: with install_pinned_pnpm's status where that failed, 2
+# where dasel did not install, and 1 otherwise. REGEN_TOOLCHAIN's version
+# is read outside the repo, so
 # no project's `packageManager` can change which pnpm answers, and from
 # stdout alone, so a warning pnpm or Node writes to stderr is never part
 # of it.

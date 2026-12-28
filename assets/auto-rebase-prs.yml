@@ -235,9 +235,10 @@ on:
 #          pass pushes the regenerated one, and the new head is judged by
 #          its own checks.
 #        - Not the lockfile: the REST-merge pass closes the PR, if it was
-#          built from a group. That is so when the `__INSTALL_GATE_CHECK__` check passed on the head, or
-#          when it failed and the lockfile-regen pass, in the same run,
-#          examined that head and found no stale lockfile or one it cannot
+#          built from a group. That is so when the
+#          `__INSTALL_GATE_CHECK__` check passed on the head, or when it
+#          failed and the lockfile-regen pass, in the same run, examined
+#          that head and found no stale lockfile or one it cannot
 #          regenerate.
 #        - Not known yet: the PR stays open for a later run to judge. That
 #          is so while the check has not completed on the head, and when
@@ -279,7 +280,8 @@ on:
 #   widened action.
 #   This pass detects a PR whose
 #   `__INSTALL_GATE_WORKFLOW__ / __INSTALL_GATE_CHECK__` check has
-#   failed, as "Dependabot PRs" above defines it, checks out its head, and runs the default branch's copy of
+#   failed, as "Dependabot PRs" above defines it, checks out its head,
+#   and runs the default branch's copy of
 #   `.github/scripts/auto-rebase-lockfile-regen.sh`, taken before any
 #   pass checks out a PR head, so a PR head's copy never runs with the
 #   App token or the CodeArtifact configuration. The script acts ONLY when
@@ -1650,9 +1652,9 @@ jobs:
             #        exit after which the step's own kill leaves a process
             #        REGEN_USER owns, or cannot count them.
             #   5 -- dasel or a pinned pnpm could not be installed, and no
-            #        lockfile is left alone for another reason; commit
-            #        nothing. That says nothing about the lockfile, so the
-            #        head is not reported, and a later run asks again.
+            #        lockfile is unfixable; commit nothing. That says
+            #        nothing about the lockfile, so the head is not
+            #        reported, and a later run asks again.
             #
             # The script takes the PR's root pnpm from TOOLCHAIN_VERSIONS,
             # run against the PR head checkout, first running INSTALL_DASEL
@@ -2100,8 +2102,8 @@ jobs:
           # Emit "<number>\t<headOwner>\t<headOid>\t<headRefName>\t<rollup
           # state>\t<install gate>\t<grouped>". headOid
           # is the exact commit whose checks we evaluated; headRefName is
-          # needed to force-push a rebase. Passing headOid as the merge
-          # `sha` makes the merge
+          # needed to force-push a rebase or delete the branch. Passing
+          # headOid as the merge `sha` makes the merge
           # reject (409) if the head moved since -- closing the window
           # between reading the checks and merging. The install gate is
           # `pending` when no run of its check is on the head or one has not
