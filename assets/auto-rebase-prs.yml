@@ -563,15 +563,16 @@ jobs:
         continue-on-error: true
         run: bash .github/scripts/install-dasel.sh
 
-      # The Node and pnpm versions the default branch pins: each key
-      # toolchain-versions.sh prints becomes a step output. Read here, from
-      # the default-branch checkout, before any pass checks out a PR head,
-      # so neither the script that runs nor the files it reads come from a
-      # PR, and no PR chooses the Node this App-token job runs. Each PR's
-      # own root pnpm is read later, by the regen script, from the PR head.
-      # Skipped where the default branch tracks no Node lockfile, so a
-      # version file never changes that repo's job. A failure here skips
-      # only the lockfile-regen pass.
+      # The versions the default branch pins: each key toolchain-versions.sh
+      # prints becomes a step output, of which this job uses only Node's and
+      # pnpm's, so a rejected Python pin changes nothing here. Read here, from
+      # the default-branch checkout, before any pass checks out a PR head, so
+      # neither the script that runs nor the files it reads come from a PR,
+      # and no PR chooses the Node this App-token job runs. Each PR's own root
+      # pnpm is read later, by the regen script, from the PR head. Skipped
+      # where the default branch tracks no Node lockfile, so a version file
+      # never changes that repo's job. A failure here skips only the
+      # lockfile-regen pass.
       - name: Read the toolchain versions
         id: toolchain
         if: ${{ steps.node-lockfile.outputs.present == 'true' }}

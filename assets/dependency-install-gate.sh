@@ -28,8 +28,9 @@
 #   the workflow's detect STEP. Its output decides which PMs the single
 #   `install-gate-required` job's install LOOP runs this script for, and
 #   arms that job's conditional toolchain steps (`Install dasel`, `Read
-#   the toolchain versions`, `Set up Corepack`, `Set up Python`,
-#   CodeArtifact auth).
+#   the toolchain versions`, `Set up Node`, `Set up pnpm`, `Set up
+#   Corepack`, `Set up Python`, CodeArtifact auth), and decides whose
+#   rejected version pin fails it.
 #   It reuses the SAME discovery predicate the run loop uses, so what
 #   the detect step reports cannot drift from what the gate checks.
 #   Emits `[]` (valid JSON, not an empty string) when none are present.
@@ -166,7 +167,8 @@ discover() {
 # table. A config/pytest-only pyproject (a [project] table with no
 # deps and no [build-system]) must be SKIPPED -- it would error a
 # naive `pip install .` and is not a dependency manifest. Parsed with
-# tomllib (stdlib in the gate's Python 3.11) rather than fragile grep.
+# tomllib (stdlib since Python 3.11, the oldest Python
+# toolchain-versions.sh accepts) rather than fragile grep.
 declares_deps() {
   local pyproject="$1"
   python3 - "$pyproject" <<'PY'
@@ -494,14 +496,16 @@ install_one() {
   elif [ "${manifest##*/}" = "pyproject.toml" ]; then
     # Validate-when-present: only deps-declaring pyprojects reach here
     # (filtered in the discovery loop). Resolver-only pre-flight on the
-    # project's own declared deps, host-Python independent, no wheel
+    # project's own declared deps, on the Python on PATH, no wheel
     # build -- consistent with the requirements*.txt path below.
     local dir
     dir="$(dirname "$manifest")"
     ( cd "$dir" && pip install --dry-run --ignore-installed . )
   else
-    # Resolver-only pre-flight: host-Python independent, does NOT build
-    # wheels, catches mutually-incompatible pins. --ignore-installed so
+    # Resolver-only pre-flight: does NOT build wheels, catches
+    # mutually-incompatible pins, and refuses a pin whose Requires-Python
+    # excludes the Python on PATH, which the workflow sets up from the repo's
+    # pin, or at 3.11 where no file specifies one. --ignore-installed so
     # already-present host packages don't mask a manifest that under-
     # specifies its deps.
     pip install --dry-run --ignore-installed -r "$manifest"
