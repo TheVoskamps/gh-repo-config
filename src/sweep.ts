@@ -1830,8 +1830,10 @@ export async function runSweepFromEnv(env: NodeJS.ProcessEnv = process.env): Pro
   // memoized promise is shared as-is, so a non-404 read failure fails
   // every repo's converge this tick (each is recorded `failed`, none is
   // stamped) rather than one repo — a converge that seeded nothing
-  // because a read broke would be wrong on every repo alike, and the
-  // next tick retries.
+  // because a read broke would be wrong on every public repo, and the
+  // next tick retries. A repo that is not public fails too, though it is
+  // seeded nothing either way, because this read runs before the converge
+  // reads the repo's visibility.
   let communityFiles: Promise<CommunityFileContent> | undefined;
   const resolveCommunityFiles = (): Promise<CommunityFileContent> => {
     communityFiles ??= readOrgCommunityFiles(contentsClient, org);
