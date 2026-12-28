@@ -106,11 +106,12 @@
 #                        alone. Closing a grouped PR that cannot merge
 #                        has Dependabot open a new one, while closing an
 #                        ungrouped one has it ignore that release, so
-#                        auto-rebase-prs.yml closes grouped PRs only, and
-#                        a major version in no group would wait for a
-#                        person. No other ecosystem has such a group: a
-#                        grouped update bypasses the `ignore:` entry that
-#                        drops major versions there.
+#                        auto-rebase-prs.yml closes a red or conflicting
+#                        PR only when it is grouped, and one for a major
+#                        version in no group would wait for a person. No
+#                        other ecosystem has such a group: a grouped
+#                        update bypasses the `ignore:` entry that drops
+#                        major versions there.
 #   *-security           groups SECURITY updates (applies-to:
 #                        security-updates) so Dependabot opens ONE
 #                        security PR per ecosystem instead of one per

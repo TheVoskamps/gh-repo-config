@@ -21,16 +21,16 @@
 #     replay or the regen fails for a reason that is neither the desync
 #     signature nor a registry or network failure; OR
 #     the nearest `packageManager` pins a pnpm by something other than a
-#     release version, or one whose tarball does not match the pin's
-#     sha512 hash; OR no pnpm can be run and
+#     release version, with a malformed sha512 hash, or with one its
+#     tarball does not match; OR no pnpm can be run and
 #     no `packageManager` pins one; OR toolchain-versions.sh rejects the
 #     root's pnpm pin or fails; OR one directory tracks both
 #     package-lock.json and pnpm-lock.yaml; OR the lockfile is a symlink
 #     in the checkout and its regenerated copy replays cleanly.
-#   - unchecked:  the pinned pnpm cannot be installed, OR no dasel is on
-#     PATH and installing one fails, OR the replay or the regen gets no
-#     answer from the registry or the network, OR the regenerated lockfile
-#     cannot be written into the checkout.
+#   - unchecked:  none of those holds, and the pinned pnpm cannot be
+#     installed, OR no dasel is on PATH and installing one fails, OR the
+#     replay or the regen gets no answer from the registry or the network,
+#     OR the regenerated lockfile cannot be written into the checkout.
 #
 # Each fake keys its behavior off a sentinel string in its lockfile so
 # each case is deterministic. The regen step writes a "fixed" sentinel

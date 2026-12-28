@@ -253,10 +253,11 @@ on:
 #      with SUCCESS, NEUTRAL or SKIPPED, and has failed when one completed
 #      with any other conclusion, CANCELLED and TIMED_OUT included. While
 #      a run of it is still to complete, no PR is closed as red.
-#   3. Is it GREEN AND BEHIND? The REST-merge pass rebases it and leaves
-#      the merge to a later run. One whose rebase conflicts it closes, if
-#      it was built from a group; one whose rebase leaves no commit it
-#      closes as rule 6 above says, grouped or not.
+#   3. Is it GREEN AND BEHIND -- is that rollup SUCCESS, every required
+#      check green, and the head behind the base? The REST-merge pass
+#      rebases it and leaves the merge to a later run. One whose rebase
+#      conflicts it closes, if it was built from a group; one whose rebase
+#      leaves no commit it closes as rule 6 above says, grouped or not.
 #   A PR whose rollup is pending or absent is never closed for it.
 #
 #   Closing a red or conflicting PR is its retry: Dependabot opens a new
@@ -314,7 +315,7 @@ on:
 #   the desync and cannot regenerate the lockfile itself. The two paths
 #   are deliberately distinct: routine behind-main rebase skips
 #   Dependabot; gate-red-from-lockfile-desync regen acts on every author,
-#   and in a sweep skips only a Dependabot PR a person has taken over.
+#   but in a sweep not on a Dependabot PR a person has taken over.
 #   pip and yarn are out of scope (a pip gate failure is an unresolvable
 #   pin set, not a lockfile-only desync -- see the script header).
 #
@@ -348,7 +349,10 @@ on:
 #   PATH, it runs the default branch's install-dasel.sh, copied before
 #   any PR head is checked out, so a repo none of whose PRs tracks a pnpm
 #   lockfile downloads no dasel. Where that install fails, the PR's pnpm
-#   lockfiles are left as they are, and a later run tries again. Where
+#   lockfiles are left as they are. A later run tries again on a PR still
+#   open, and where the script finds one of the PR's lockfiles unfixable
+#   even so, the pass reports the head as one whose lockfile it cannot
+#   regenerate. Where
 #   toolchain-versions.sh rejects a Node or pnpm pin on the default
 #   branch, the job writes an error and skips this pass; the rebase and
 #   REST-merge passes still run. So they do where `Install dasel`,
@@ -1817,9 +1821,10 @@ jobs:
       # its lockfile is known not to be the reason.
       #
       # What merging takes: for a PR Dependabot created, whose commits pass
-      # the author gate (security boundary b below), AND whose required
-      # status checks are ALL green, it merges via
-      # the REST merge endpoint directly. If the App is a `pull_request`
+      # the author gate (security boundary b below), whose required
+      # status checks are ALL green, AND whose head is current with the
+      # base, it merges via the REST merge endpoint directly. If the App
+      # is a `pull_request`
       # bypass actor in the repo's branch-protection ruleset, a direct
       # REST merge ENGAGES the bypass and waives the review/code-owner
       # requirement -- so a green Dependabot PR merges unattended,
@@ -1832,12 +1837,15 @@ jobs:
       #
       # It drains the queue rather than stalling on behind-base
       # Dependabot PRs:
-      #   - Trigger gates on the rollup. A workflow_run firing while
-      #     other required workflows are still in flight sees a
-      #     PENDING statusCheckRollup and no-ops; the firing after
-      #     the last one completes sees SUCCESS and proceeds. The rollup
+      #   - Merging and rebasing gate on the rollup. A workflow_run
+      #     firing while other required workflows are still in flight
+      #     sees a statusCheckRollup other than SUCCESS and neither
+      #     merges nor rebases the PR; the firing after the last one
+      #     completes green sees SUCCESS and proceeds. A SUCCESS rollup
       #     IS the "all complete" moment -- no per-suite race, no delay
-      #     heuristic.
+      #     heuristic. Closing a red PR does not wait for that moment:
+      #     of the checks on the head, it waits for the install gate's
+      #     alone.
       #   - Behind-base is throughput, not a stall. The rebase sweep
       #     above deliberately EXCLUDES Dependabot-authored PRs, so
       #     nothing else brings a green-but-behind Dependabot PR
@@ -2094,7 +2102,8 @@ jobs:
           # Candidate Dependabot PRs: not draft, not do-not-merge, past the
           # author gate, AND GitHub's aggregate verdict
           # statusCheckRollup.state is SUCCESS, for a PR to merge or bring
-          # current, or FAILURE or ERROR, for one to close.
+          # current, or FAILURE or ERROR, for one to close or leave open as
+          # the loop below decides.
           #
           # The author gate's `taken_over` holds for a PR with a commit that
           # is neither `dependabots` nor `jobs`, wherever it sits among
@@ -2105,17 +2114,20 @@ jobs:
           # once the rebased head is green. A PR with more commits than the
           # query returns is refused.
           #
-          # The rollup state is the accurate "every check on this head has
+          # A SUCCESS rollup is the accurate "every check on this head has
           # completed and passed" signal -- the per-suite check_suite event
           # is not (a head has several suites). Gating here means a
-          # workflow_run firing while
-          # other required workflows are still in flight sees a PENDING
-          # rollup and does nothing about the PR; the firing
-          # after the LAST required workflow completes sees SUCCESS and this
-          # PR becomes a candidate. The per-required-check verification
-          # below (the strict security boundary) still runs -- the rollup
-          # gate is the convergence signal, not the authorization. A PR with
-          # no checks at all has rollup state null and is correctly dropped.
+          # workflow_run firing while other required workflows are still in
+          # flight sees a rollup other than SUCCESS, and neither merges nor
+          # rebases the PR; the firing after the LAST required workflow
+          # completes green sees SUCCESS and the PR becomes a candidate to
+          # merge. The per-required-check verification below (the strict
+          # security boundary) still runs -- the rollup gate is the
+          # convergence signal, not the authorization. A FAILURE or ERROR
+          # rollup is no such signal: the PR is a candidate on it whether or
+          # not other checks are still running, and the loop below waits for
+          # the install gate's alone. A PR with no checks at all has rollup
+          # state null and is correctly dropped.
           #
           # Emit "<number>\t<headOwner>\t<headOid>\t<headRefName>\t<rollup
           # state>\t<install gate>\t<grouped>". headOid
@@ -2304,8 +2316,9 @@ jobs:
             # ruleset with strict_required_status_checks_policy: true means a
             # required check only counts when the head is current with the
             # base; a bypass REST merge waives that too. Instead of SKIPPING
-            # a green-but-behind PR (which would stall because auto-rebase-prs
-            # excludes Dependabot PRs, so nothing ever brought them current),
+            # a green-but-behind PR (which would stall because the rebase sweep
+            # above excludes Dependabot PRs, so no other pass of a sweep brings
+            # them current),
             # bring it current HERE -- but do NOT merge it in this same pass:
             #   - already current -> fall through and merge HEAD_OID as-is;
             #     its checks were evaluated on exactly this head.
@@ -2335,15 +2348,15 @@ jobs:
             # This still drains the cascade: one merge advances the base and
             # makes others behind, but each other PR's next completion event
             # rebases it, and the completion event after ITS re-run checks go
-            # green merges it, so the queue self-drains with no external
-            # auto-rebase needed (which would not act on Dependabot PRs
-            # anyway) -- just one extra check cycle per rebased PR.
+            # green merges it, so the queue self-drains without the rebase
+            # sweep above (which excludes Dependabot PRs) -- just one extra
+            # check cycle per rebased PR.
             if git merge-base --is-ancestor "origin/$BASE_BRANCH" "$HEAD_OID"; then
               echo "PR #$PR_NUMBER: head already current with $BASE_BRANCH."
             else
-              # Each outcome below logs its own one line naming the PR.
+              # Each outcome below logs its own line naming the PR.
               # Detach onto the PR head so we rebase without claiming the
-              # branch ref locally (same pattern as auto-rebase-prs.yml).
+              # branch ref locally (same pattern as the rebase sweep).
               git checkout -B "auto-merge-rebase-$PR_NUMBER" --no-track "$HEAD_OID"
               if git rebase "origin/$BASE_BRANCH"; then
                 REBASED_OID=$(git rev-parse HEAD)

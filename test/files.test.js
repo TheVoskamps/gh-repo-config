@@ -2643,7 +2643,7 @@ const personIdentity = {
 
 // The commit lists of Dependabot PRs, in the rendered workflow `rebase`:
 // `admitted` those whose every commit is Dependabot's or the job's, and
-// `takenOver` those with a person's commit among them.
+// `takenOver` those with a commit among them that is neither.
 const dependabotCommitLists = (rebase) => {
   const job = { ...jobIdentity(rebase), user: null };
   const commit = (author, committer) => ({ author, committer });
@@ -2777,7 +2777,7 @@ test("the REST-merge pass closes a red group-built Dependabot PR only once a loc
     { gate: ["SUCCESS"], body: "Bumps the codeql-action group with 1 update: [x](y)" },
   ];
   const keep = [
-    // The regen pass was skipped, reached no answer or pushed a lockfile.
+    // The regen pass was skipped or reached no answer.
     ...["FAILURE", "CANCELLED", "TIMED_OUT"].map((c) => ({ gate: [c] })),
     { gate: ["CANCELLED", "SUCCESS"] },
     // It regenerated the lockfile, and the check has passed or failed since.

@@ -144,7 +144,8 @@
 # and takes the root's pnpm from its `pnpm`, `pnpm_sha512` and
 # `pnpm_rejected` keys, which it reads from the root package.json's
 # `devEngines.packageManager` or `packageManager`. That script needs
-# dasel: where none is on PATH, this script runs INSTALL_DASEL first.
+# dasel: where none is on PATH, this script runs INSTALL_DASEL first, and
+# does not run TOOLCHAIN_VERSIONS where that fails or leaves none on PATH.
 # Where the tree tracks no pnpm lockfile, neither runs. The script never
 # reads the root package.json itself.
 # `npm`, `pnpm`, and `node` run by name with REGEN_TOOLCHAIN first on
@@ -280,9 +281,10 @@ is_pnpm_desync() {
 # fail a request without saying whether the package exists, so never 404 or
 # 410. NETWORK_CODES holds Node's and npm's own codes for a failed
 # connection, a timeout, a TLS failure or a missing credential, which pnpm
-# before 12 prints too. PNPM_NO_ANSWER holds pnpm's codes for the same.
-# PNPM_FETCH_FAILED holds the pnpm codes that cover any HTTP status, 404
-# included.
+# before 12 prints too. PNPM_NO_ANSWER holds pnpm's codes for an
+# HTTP_NO_ANSWER status, a failed fetch, and an answer cut short or
+# unreadable. PNPM_FETCH_FAILED holds the pnpm codes that cover any HTTP
+# status, 404 included.
 HTTP_NO_ANSWER='(400|401|402|403|407|408|425|429|5[0-9][0-9])'
 NETWORK_CODES='EAI_AGAIN|EAI_FAIL|ECONNABORTED|ECONNREFUSED|ECONNRESET|EHOSTDOWN|EHOSTUNREACH|ENETDOWN|ENETRESET|ENETUNREACH|ENOTFOUND|EPIPE|EPROTO|ETIMEDOUT'
 NETWORK_CODES="$NETWORK_CODES|E(CONNECTION|IDLE|RESPONSE|TRANSFER)TIMEOUT|ERR_SOCKET_TIMEOUT|ERR_STREAM_PREMATURE_CLOSE|FETCH_ERROR|UND_ERR_[A-Z_]+"
@@ -299,8 +301,9 @@ PNPM_FETCH_FAILED='ERR_PNPM_(META_FETCH_FAIL|TARBALL_HTTP_STATUS|RESOLVING_NPM_R
 # or in brackets, after `Error: ` from pnpm 12, and prints `ERROR` for an
 # error with no code, such as undici's `fetch failed`. A code anywhere else
 # is ignored: a retry that went on to succeed is logged with one. pnpm 12
-# wraps its messages and draws a tree beside them, so message text is
-# matched with each run of bytes that are not printable ASCII made a space.
+# wraps its messages and draws a tree beside them, so an HTTP status and
+# git's own message are matched in the output with each run of bytes that
+# are not printable ASCII made a space.
 is_registry_failure() {
   local out="$1" text
   local pnpm_line='^(Error: |[^[:alnum:]]*)'
@@ -527,7 +530,7 @@ if [ "${#PNPM_LOCKFILES[@]}" -gt 0 ]; then
 fi
 
 changed=()      # lockfiles regenerated and now replaying cleanly
-unfixable=()    # lockfiles a regen cannot fix: not a fixable lockfile-only desync
+unfixable=()    # lockfiles in a state the header lists under exit 1
 unchecked=()    # lockfiles left for a later run: a tool did not install, the registry or network failed, or the write back failed
 
 # Directories tracking both an npm and a pnpm lockfile, newline-joined.
@@ -675,8 +678,9 @@ install_pinned_pnpm() {
 # print an error naming <lockfile>, or the root package.json for the
 # first, and fail: with install_pinned_pnpm's status where that failed, 2
 # where dasel did not install, and 1 otherwise. Where dasel did not
-# install, a nested pin is still read and checked first, and one that is
-# refused, for its hash or by check_release_pin, fails with 1.
+# install, a nested pin is still read and checked first, and one that
+# cannot be read, or is refused for its hash or by check_release_pin,
+# fails with 1.
 # REGEN_TOOLCHAIN's version is read outside the repo, so no project's
 # `packageManager` can change which pnpm answers, and from stdout alone, so
 # a warning pnpm or Node writes to stderr is never part of it.
@@ -752,12 +756,14 @@ record_registry_failure() {
 }
 
 # check_lockfile <pm> <lockfile>: replay in TREE as REGEN_USER, and on a
-# desync regenerate and replay again, recording the lockfile in `changed`,
-# once copied back into the checkout, `unfixable`, or, where dasel or its
-# pinned pnpm did not install, a replay or the regen got no answer from
-# the registry or the network, or the copy back failed, `unchecked`. The
-# copy is read as REGEN_USER, so it holds nothing that user could not
-# write there, and is never written through a symlink in the checkout.
+# desync regenerate and replay again. Record nothing where the first replay
+# passes, or where is_mixed_dir holds for the lockfile's directory.
+# Otherwise record the lockfile in `changed` once it is copied back into
+# the checkout; in `unchecked` where select_pnpm returned 2, a replay or the
+# regen got no answer from the registry or the network, or the copy back
+# failed; and in `unfixable` in every other case. The copy is read as
+# REGEN_USER, so it holds nothing that user could not write there, and is
+# never written through a symlink in the checkout.
 check_lockfile() {
   local pm="$1" lockfile="$2"
   local dir ci_out ci_rc regen_desc regen_out select_rc
