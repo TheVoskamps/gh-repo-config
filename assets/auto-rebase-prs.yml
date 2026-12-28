@@ -2184,15 +2184,17 @@ jobs:
               continue
             fi
 
-            # A red PR is closed once the lockfile-regen pass is known not to
-            # repair it: the install gate passed, or it failed and that pass
-            # examined this very commit in this run and found no stale
-            # lockfile, or at least one it cannot regenerate, in which case
-            # it commits none. Until then the PR stays open for a later run,
-            # since the regen may yet turn it green. So does one whose
-            # lockfile that pass regenerated in this run, whatever the gate
-            # says now: a gate that failed when that pass read it may have
-            # been re-run since.
+            # A red PR built from a Dependabot group is closed once the
+            # lockfile-regen pass is known not to repair it: the install gate
+            # passed, or it failed and that pass examined this very commit in
+            # this run and found no stale lockfile, or at least one it cannot
+            # regenerate, in which case it commits none. Until then the PR
+            # stays open for a later run, since the regen may yet turn it
+            # green. So does one whose lockfile that pass regenerated in this
+            # run, whatever the gate says now: a gate that failed when that
+            # pass read it may have been re-run since. A red PR built outside
+            # a group is never closed here: once a regen is known not to
+            # repair it, it is left for a person.
             if [ "$ROLLUP" != SUCCESS ]; then
               case " $REGENERATED " in
                 *" $PR_NUMBER "*)
