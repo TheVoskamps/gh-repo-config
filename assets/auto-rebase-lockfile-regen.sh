@@ -109,7 +109,8 @@
 #     for the TOOLCHAIN_VERSIONS script and the INSTALL_DASEL script fails
 #     to install one, every pnpm lockfile is UNCHECKED, whatever its
 #     `packageManager` pins, with an error saying dasel could not be
-#     installed, and no pnpm install runs.
+#     installed, and no pnpm install runs. One whose directory also tracks
+#     a package-lock.json is UNFIXABLE even then.
 #   - A directory tracking both package-lock.json and pnpm-lock.yaml is
 #     UNFIXABLE and neither lockfile is regenerated: which one the
 #     project means is not this script's call.
