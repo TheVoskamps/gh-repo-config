@@ -50,7 +50,8 @@ export interface OrgRenderOptions {
   /**
    * The org's named Dependabot groups (issue #88), rendered into every
    * armed ecosystem's `groups:` map ahead of the `*-minor-and-patch`
-   * and {@link ACTIONS_MAJOR_GROUP} catch-alls. Defaults to
+   * and {@link ACTIONS_MAJOR_GROUP} catch-alls. Checked by
+   * {@link assertNamedDependabotGroups}. Defaults to
    * {@link DEFAULT_NAMED_DEPENDABOT_GROUPS}. An empty map renders no named
    * groups at all; a group whose pattern list is empty makes the render
    * throw (see {@link renderGroupsWithExclude}).
@@ -968,9 +969,9 @@ export function assertNamedDependabotGroups(
  * @param namedGroups the effective named groups, as in
  *   {@link assertDependabotIgnore}.
  * @param resolveName maps a configured name to the name it renders as.
- *   {@link renderDependabotYml} resolves per-repo tokens with it, so an
- *   additional name that renders as another group's name on a repo is
- *   rejected there; the default compares names as configured.
+ *   {@link renderDependabotYml} resolves per-repo tokens with it, so a
+ *   name that renders as another group's name on a repo is rejected
+ *   there; the default compares names as configured.
  * @throws naming `additional-dependabot-groups` and the group, by its
  *   configured name.
  */

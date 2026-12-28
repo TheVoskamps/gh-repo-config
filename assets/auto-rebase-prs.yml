@@ -1781,9 +1781,9 @@ jobs:
             fi
 
             # Discard whatever the regen left in the index and tree: on
-            # exit 1 it may already have rewritten one lockfile before
-            # another proved unfixable, and a failed commit leaves its
-            # staging behind. Either can make the next candidate's
+            # exit 1 or 5 it may have rewritten one lockfile though
+            # another is unfixable or unchecked, and a failed commit leaves
+            # its staging behind. Either can make the next candidate's
             # `git checkout -B` fail under `set -e` and end the sweep.
             git reset --hard
             git checkout --detach
