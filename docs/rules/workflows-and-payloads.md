@@ -59,9 +59,10 @@ What a managed repo receives is this repo's payloads plus the
 configurability the converger defines at org and repo level. Two
 payloads are decided by the repo itself: the sweeper workflow, which
 lands on one repo per org, by the repo's identity, and each
-seed-if-absent community file, such as `LICENSE`, by the repo's tree —
-it is skipped, never overwritten, wherever the repo already holds a copy
-at the root, under `.github/`, or under `docs/`.
+seed-if-absent community file, such as `LICENSE`, by the repo's
+visibility and its tree — it is written only on a public repo, and
+skipped, never overwritten, wherever the repo already holds a copy at the
+root, under `.github/`, or under `docs/`.
 
 ## A detection mode reports over stdout only
 

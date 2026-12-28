@@ -132,7 +132,7 @@ function fakeRepo({ sweeper = false } = {}) {
   };
 
   const contentsMethods = {
-    getDefaultBranch: async () => "main",
+    getRepo: async () => ({ defaultBranch: "main", isPublic: true }),
     getBranchHeadSha: async (o, r, branch) => {
       const sha = branch === "main" ? state.main : state.branch;
       if (sha === undefined) throw new Error(`no ref heads/${branch}`);

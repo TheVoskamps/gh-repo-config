@@ -92,15 +92,21 @@ function rawTree(treeEntries) {
 
 // Routes that make the target repo report a given tree + blob contents.
 // `treeEntries` maps path -> { sha, mode, type }, `type` defaulting to
-// `blob`; `blobs` maps sha -> content.
-function readRoutes({ treeEntries = {}, blobs = {}, community = {} }) {
+// `blob`; `blobs` maps sha -> content. `repoFields` are the repo object's
+// fields beside its default branch.
+function readRoutes({
+  treeEntries = {},
+  blobs = {},
+  community = {},
+  repoFields = { visibility: "public" },
+}) {
   const tree = rawTree(treeEntries);
   return [
     ...communityRoutes(community),
     {
       match: `/repos/${OWNER}/${REPO}`,
       when: (u) => u.endsWith(`/${REPO}`),
-      body: { default_branch: "main" },
+      body: { default_branch: "main", ...repoFields },
     },
     { match: "/git/ref/heads/main", body: { object: { sha: "basecommit" } } },
     { match: "/git/trees/basecommit", body: { tree, truncated: false } },
@@ -983,16 +989,80 @@ test("a submodule gitlink at a desired file's path counts as no file there, and 
 
 const COMMUNITY_PATHS = ["CONTRIBUTORS", "LICENSE", "PATENTS", "PRIOR_ART.md"];
 
-test("bare target: all four community files are seeded alongside the other payloads", async () => {
-  const fetch = fakeFetch([
-    ...readRoutes({ treeEntries: {}, blobs: {} }),
-    ...writeRoutes({ openPr: [] }),
-  ]);
-  const client = new ContentsClient({ token: "t", fetch });
-  const result = await convergeRepoFiles(client, OWNER, REPO, false);
+// The repo object's fields per visibility. `private` contradicts the
+// unrecognized ones, so reading it as a fallback would seed them.
+const NON_PUBLIC_REPOS = [
+  { visibility: "private", private: true },
+  { visibility: "internal", private: true },
+  { visibility: "unheard-of", private: false },
+  { private: false },
+];
 
-  for (const path of COMMUNITY_PATHS) {
-    assert.ok(result.changed.includes(path), `${path} should be seeded`);
+test("bare target: the community files are seeded on a public repo alone, every other payload on any, and a dry run previews the same set", async () => {
+  const everyFile = buildDesiredFiles(CTX, { communityFiles: ORG_COMMUNITY }).map((f) => f.path);
+  const nonCommunity = everyFile.filter((p) => !COMMUNITY_PATHS.includes(p));
+  for (const [repoFields, expected] of [
+    [{ visibility: "public", private: false }, everyFile],
+    ...NON_PUBLIC_REPOS.map((fields) => [fields, nonCommunity]),
+  ]) {
+    for (const dryRun of [false, true]) {
+      const label = `${JSON.stringify(repoFields)} dryRun=${dryRun}`;
+      const fetch = fakeFetch([...readRoutes({ repoFields }), ...writeRoutes()]);
+      const client = new ContentsClient({ token: "t", fetch });
+      const result = await convergeRepoFiles(client, OWNER, REPO, dryRun, {
+        communityFiles: ORG_COMMUNITY,
+      });
+      assert.deepEqual(result.changed, expected, label);
+      const tree = fetch.calls.find((c) => c.method === "POST" && c.url.endsWith("/git/trees"));
+      assert.deepEqual(
+        tree?.body.tree.map((e) => e.path),
+        dryRun ? undefined : expected,
+        label,
+      );
+    }
+  }
+});
+
+test("a community file already in a repo that is not public is neither overwritten nor deleted", async () => {
+  const treeEntries = { LICENSE: { sha: "seeded-license-sha", mode: FILE_MODE.regular } };
+  for (const repoFields of NON_PUBLIC_REPOS) {
+    const fetch = fakeFetch([...readRoutes({ treeEntries, repoFields }), ...writeRoutes()]);
+    const client = new ContentsClient({ token: "t", fetch });
+    await convergeRepoFiles(client, OWNER, REPO, false);
+
+    // The new tree overlays its entries on the default branch's, so a path
+    // it does not name stays as it is.
+    const { body } = fetch.calls.find((c) => c.method === "POST" && c.url.endsWith("/git/trees"));
+    const label = JSON.stringify(repoFields);
+    assert.equal(body.base_tree, "basecommit", label);
+    assert.deepEqual(
+      body.tree.map((e) => e.path).filter((p) => COMMUNITY_PATHS.includes(p)),
+      [],
+      label,
+    );
+  }
+});
+
+test("a repo converged while private gets exactly the community files at its next converge once public", async () => {
+  const files = buildDesiredFiles(CTX, { communityFiles: {} });
+  const treeEntries = Object.fromEntries(
+    files.map((f) => [
+      f.path,
+      { sha: "sha-" + f.path, mode: f.executable ? FILE_MODE.executable : FILE_MODE.regular },
+    ]),
+  );
+  const blobs = Object.fromEntries(files.map((f) => ["sha-" + f.path, f.content]));
+  for (const [visibility, expected] of [
+    ["private", []],
+    ["public", COMMUNITY_PATHS],
+  ]) {
+    const fetch = fakeFetch([
+      ...readRoutes({ treeEntries, blobs, repoFields: { visibility } }),
+      ...writeRoutes(),
+    ]);
+    const client = new ContentsClient({ token: "t", fetch });
+    const result = await convergeRepoFiles(client, OWNER, REPO, false);
+    assert.deepEqual(result.changed, expected, visibility);
   }
 });
 

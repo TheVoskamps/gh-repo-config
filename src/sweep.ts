@@ -1921,7 +1921,7 @@ export async function runSweepFromEnv(env: NodeJS.ProcessEnv = process.env): Pro
     // `code_quality` 422 is retried without that rule. The repo's own
     // `required-checks` are required beside the standard ones.
     convergeRuleset: async (repo: string, repoConfig: RepoConfig) => {
-      const defaultBranch = await contentsClient.getDefaultBranch(org, repo);
+      const { defaultBranch } = await contentsClient.getRepo(org, repo);
       return convergeProtectMainRuleset(
         rulesetsClient,
         org,
