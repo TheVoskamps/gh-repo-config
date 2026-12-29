@@ -1745,7 +1745,9 @@ test("the lockfile-regen pass authenticates against CodeArtifact and starts the 
   );
   // Only the dasel install, the toolchain read and the Node, pnpm and
   // CodeArtifact steps continue on error, each skipping at most the regen
-  // pass.
+  // pass. A dasel install that leaves no dasel on PATH also makes the
+  // REST-merge pass hold back each Dependabot PR whose pnpm-workspace.yaml
+  // it has to read.
   assert.deepEqual(
     rebase
       .split(/\n(?= {6}- name: )/)
