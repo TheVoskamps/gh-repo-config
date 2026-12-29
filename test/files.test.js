@@ -1054,13 +1054,17 @@ const evaluateExpression = (expression, outputs) =>
   );
 
 // The `with:` inputs of the step `- name: <name>` in a rendered workflow,
-// as an object of their one-line values; `{}` when it has none.
+// as an object of their values, a folded one on one line; `{}` when it has
+// none.
 const stepInputs = (wf, name) => {
   const block = stepBlock(wf, name);
   const at = block.search(/^ {8}with:\n/m);
   if (at === -1) return {};
   const inputs = {};
-  for (const line of block.slice(at).split("\n").slice(1)) {
+  const lines = block
+    .slice(at)
+    .replace(/>-((?:\n {12}\S.*)+)/g, (_, folded) => folded.trim().replace(/\n\s+/g, " "));
+  for (const line of lines.split("\n").slice(1)) {
     const input = /^ {10}([\w-]+): (.*)$/.exec(line);
     if (!input) break;
     inputs[input[1]] = input[2];
@@ -3688,11 +3692,62 @@ test("the Version PR workflow installs without credentials and opens the PR as t
     stepBlock(wf, "Open or update the Version PR"),
     /\n {8}uses: changesets\/action@[0-9a-f]{40} # v\d+\.\d+\.\d+\n/,
   );
-  assert.deepEqual(stepInputs(wf, "Open or update the Version PR"), {
+  const { "version-script": _, ...inputs } = stepInputs(wf, "Open or update the Version PR");
+  assert.deepEqual(inputs, {
     "github-token": "${{ steps.app-token.outputs.token }}",
     "create-github-releases": "false",
     "push-git-tags": "false",
   });
+});
+
+test("the Version PR workflow starts `changeset version` without the AWS session, the OIDC request variables, the runner's token and the App token", () => {
+  const wf = buildDesiredFiles(CTX).find((f) => f.path === VERSION_PR_PATH).content;
+  const script = stepInputs(wf, "Open or update the Version PR")["version-script"];
+  const stripped = [
+    "AWS_ACCESS_KEY_ID",
+    "AWS_SECRET_ACCESS_KEY",
+    "AWS_SESSION_TOKEN",
+    "AWS_REGION",
+    "AWS_DEFAULT_REGION",
+    "ACTIONS_ID_TOKEN_REQUEST_TOKEN",
+    "ACTIONS_ID_TOKEN_REQUEST_URL",
+    "ACTIONS_RUNTIME_TOKEN",
+    "GITHUB_TOKEN",
+    "INPUT_GITHUB-TOKEN",
+  ];
+  const dir = mkdtempSync(join(tmpdir(), "gh-repo-config-test-"));
+  try {
+    // A Node stand-in, because a shell may drop `INPUT_GITHUB-TOKEN`, whose
+    // name is no shell identifier, from the environment it passes on.
+    writeFileSync(
+      join(dir, "pnpm"),
+      "#!/usr/bin/env node\n" +
+        "console.log(JSON.stringify({ args: process.argv.slice(2), env: process.env }));\n",
+      { mode: 0o755 },
+    );
+    const env = {
+      ...process.env,
+      PATH: `${dir}:${process.env.PATH}`,
+      ...Object.fromEntries([...stripped, "NPM_CONFIG_USERCONFIG"].map((name) => [name, "secret"])),
+    };
+    const start = (command, args) =>
+      JSON.parse(execFileSync(command, args, { cwd: dir, encoding: "utf8", env }));
+    const present = (started) => stripped.filter((name) => name in started.env);
+
+    // The stand-in sees every one of them when nothing removes them.
+    assert.deepEqual(present(start("pnpm", [])), stripped);
+
+    // changesets/action splits the script at its spaces and starts it without
+    // a shell.
+    const [command, ...args] = script.split(" ");
+    const started = start(command, args);
+    assert.deepEqual(started.args, ["exec", "changeset", "version"]);
+    assert.deepEqual(present(started), []);
+    assert.equal(started.env.NPM_CONFIG_USERCONFIG, "secret");
+    assert.equal(started.env.npm_config_manage_package_manager_versions, "false");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 // Runs the lockfile-regen pass over `prs`, each `{ commits, author,
