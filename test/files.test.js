@@ -1160,42 +1160,46 @@ test("the install gate and the lockfile regen set up the root's pnpm with a SHA-
   assert.doesNotMatch(rebase, /corepack/i);
 });
 
+// pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115's choice of
+// pnpm (src/install-pnpm/run.ts, readTargetVersion), given its `version` and
+// `package_json_file` inputs and the checkout's files: it passes over a
+// package.json that does not exist and throws on one that is not JSON. It
+// throws where `version` is set and `packageManager` names another pnpm, and
+// otherwise takes `version`, then an object devEngines.packageManager's
+// version, then packageManager's.
+const pnpmActionTarget = ({ version, package_json_file: file = "package.json" }, tree) => {
+  const manifest = file in tree ? JSON.parse(tree[file]) : {};
+  const pm = manifest.packageManager;
+  const pmVersion =
+    typeof pm === "string" && pm.startsWith("pnpm@") ? pm.slice(5).split("+")[0] : undefined;
+  if (version) {
+    if (pmVersion && pmVersion !== version) {
+      throw new Error("Multiple versions of pnpm specified");
+    }
+    return version;
+  }
+  const de = manifest.devEngines?.packageManager;
+  if (de?.name === "pnpm" && de.version) return de.version;
+  if (pmVersion) return pmVersion;
+  throw new Error("No pnpm version is specified");
+};
+
 test("`Set up pnpm` installs the pnpm toolchain-versions.sh reports for a root whose devEngines.packageManager and packageManager disagree", () => {
   const files = buildDesiredFiles(CTX);
   const content = (path) => files.find((f) => f.path === path).content;
   const gate = content(".github/workflows/dependency-install-gate.yml");
   const rebase = content(".github/workflows/auto-rebase-prs.yml");
 
-  // pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115's choice of
-  // pnpm (src/install-pnpm/run.ts, readTargetVersion), given its `version`
-  // input and the root package.json: it throws where `version` is set and
-  // `packageManager` names another pnpm, and otherwise takes `version`,
-  // then devEngines.packageManager's version, then packageManager's.
-  const actionTarget = (version, manifest) => {
-    const pm = manifest.packageManager;
-    const pmVersion =
-      typeof pm === "string" && pm.startsWith("pnpm@") ? pm.slice(5).split("+")[0] : undefined;
-    if (version) {
-      if (pmVersion && pmVersion !== version) {
-        throw new Error("Multiple versions of pnpm specified");
-      }
-      return version;
-    }
-    const de = manifest.devEngines?.packageManager;
-    if (de?.name === "pnpm" && de.version) return de.version;
-    if (pmVersion) return pmVersion;
-    throw new Error("No pnpm version is specified");
-  };
-
   const manifest = {
     devEngines: { packageManager: { name: "pnpm", version: "10.1.0" } },
     packageManager: "pnpm@latest",
   };
   const command = /\n {8}run: (bash .+)\n/.exec(stepBlock(gate, "Read the toolchain versions"))[1];
-  const run = runStep(command, {
+  const tree = {
     "package.json": JSON.stringify(manifest),
     ".github/scripts/toolchain-versions.sh": readAssetText("toolchain-versions.sh"),
-  });
+  };
+  const run = runStep(command, tree);
   assert.equal(run.status, 0, run.stdout + run.stderr);
   const outputs = run.outputs;
   assert.equal(outputs.pnpm, "10.1.0");
@@ -1214,13 +1218,13 @@ test("`Set up pnpm` installs the pnpm toolchain-versions.sh reports for a root w
       /if: \$\{\{ .*steps\.toolchain\.outputs\.pnpm != '' \}\}/,
     );
     const inputs = stepInputs(wf, "Set up pnpm");
-    assert.equal(actionTarget(evaluate(inputs.version), manifest), outputs.pnpm);
+    assert.equal(pnpmActionTarget({ version: evaluate(inputs.version) }, tree), outputs.pnpm);
   }
 
   // Passing the script's version as `version` makes the action throw for
   // this root.
   assert.throws(
-    () => actionTarget(evaluate("${{ steps.toolchain.outputs.pnpm }}"), manifest),
+    () => pnpmActionTarget({ version: evaluate("${{ steps.toolchain.outputs.pnpm }}") }, tree),
     /Multiple versions of pnpm specified/,
   );
 });
@@ -3568,6 +3572,40 @@ test("the Version PR workflow fails on a rejected Node or pnpm pin, before anyth
   assert.doesNotMatch(wf, /continue-on-error/);
 });
 
+test("the Version PR workflow sets up the pnpm toolchain-versions.sh reports, on every root form the script accepts", () => {
+  const wf = buildDesiredFiles(CTX).find((f) => f.path === VERSION_PR_PATH).content;
+  const command = /\n {8}run: (bash .+)\n/.exec(stepBlock(wf, "Read the toolchain versions"))[1];
+  const { version, ...inputs } = stepInputs(wf, "Set up pnpm");
+  // No tracked file can be at this path, so the action finds none there.
+  assert.deepEqual(inputs, { package_json_file: ".git/no-package.json" });
+
+  const entry = { name: "pnpm", version: "10.1.0" };
+  const array = { devEngines: { packageManager: [entry] } };
+  const object = { devEngines: { packageManager: entry } };
+  for (const packageJson of [
+    JSON.stringify({ packageManager: "pnpm@10.1.0" }),
+    JSON.stringify({ packageManager: `pnpm@10.1.0+sha512.${"0".repeat(128)}` }),
+    JSON.stringify(object),
+    JSON.stringify({ ...object, packageManager: "pnpm@9.15.0" }),
+    JSON.stringify(array),
+    JSON.stringify({ ...array, packageManager: "pnpm@9.15.0" }),
+    `\ufeff${JSON.stringify({ packageManager: "pnpm@10.1.0" })}`,
+  ]) {
+    const tree = {
+      "package.json": packageJson,
+      ".github/scripts/toolchain-versions.sh": readAssetText("toolchain-versions.sh"),
+    };
+    const run = runStep(command, tree);
+    assert.equal(run.status, 0, run.stdout + run.stderr);
+    assert.equal(run.outputs.pnpm, "10.1.0", packageJson);
+    const installed = pnpmActionTarget(
+      { ...inputs, version: evaluateExpression(version, { toolchain: run.outputs }) },
+      tree,
+    );
+    assert.equal(installed, "10.1.0", packageJson);
+  }
+});
+
 test("the Version PR workflow installs without credentials and opens the PR as the App, publishing nothing", () => {
   const wf = buildDesiredFiles(CTX).find((f) => f.path === VERSION_PR_PATH).content;
   assert.deepEqual(stepInputs(wf, "Checkout"), {
@@ -3600,7 +3638,11 @@ test("the Version PR workflow installs without credentials and opens the PR as t
         mkdirSync(join(dir, "bin"));
         writeFileSync(
           join(dir, "bin", "pnpm"),
-          `#!/bin/bash\necho "pnpm $*"\n${[...stripped, "NPM_CONFIG_USERCONFIG"]
+          `#!/bin/bash\necho "pnpm $*"\n${[
+            ...stripped,
+            "NPM_CONFIG_USERCONFIG",
+            "npm_config_manage_package_manager_versions",
+          ]
             .map((name) => `echo "${name}=\${${name}-unset}"\n`)
             .join("")}`,
           { mode: 0o755 },
@@ -3619,6 +3661,9 @@ test("the Version PR workflow installs without credentials and opens the PR as t
     "pnpm install --frozen-lockfile --ignore-scripts",
     ...stripped.map((name) => `${name}=unset`),
     "NPM_CONFIG_USERCONFIG=secret",
+    // pnpm 10 otherwise runs the version `packageManager` names instead of
+    // the one set up.
+    "npm_config_manage_package_manager_versions=false",
   ]);
   // The action's step alone is given the App token.
   assert.equal((wf.match(/steps\.app-token\.outputs\.token/g) ?? []).length, 1);

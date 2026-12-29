@@ -16,5 +16,6 @@
     ".github/workflows/dependency-pinned-gate.yml",
     ".github/workflows/no-back-merging-guard.yml",
     ".github/workflows/tag-on-version-merge.yml",
+    ".github/workflows/version-pr.yml",
   ],
 }

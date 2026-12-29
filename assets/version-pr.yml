@@ -111,14 +111,19 @@ jobs:
           # finds no lockfile.
           package-manager-cache: false
 
-      # The action is given no `version`: it reads the root package.json's
-      # pnpm pin itself, and a `version` input would make it fail wherever
-      # `devEngines.packageManager` and `packageManager` name different
-      # versions. Runs before the CodeArtifact step, so its bootstrap install
-      # resolves pnpm from the public registry rather than the repo's.
+      # Installs the version the script reports. The action also reads the
+      # file `package_json_file` names, failing where it is not plain JSON or
+      # its `packageManager` names a pnpm other than `version`, and skips one
+      # that does not exist. So that input names a file under `.git/`, where
+      # no tracked file can be. Runs before the CodeArtifact step, so the
+      # action's bootstrap install resolves pnpm from the public registry
+      # rather than the repo's.
       - name: Set up pnpm
         if: ${{ steps.toolchain.outputs.pnpm != '' }}
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: ${{ steps.toolchain.outputs.pnpm }}
+          package_json_file: .git/no-package.json
 
       # No-ops where `CODEARTIFACT_ROLE` is unset.
       - name: Authenticate against CodeArtifact
@@ -131,7 +136,10 @@ jobs:
       # `.pnpmfile.cjs`, so the install starts without the AWS session the
       # CodeArtifact step exports and the OIDC request variables
       # `id-token: write` sets. It keeps the package-manager configuration
-      # the CodeArtifact step wrote. The App token is minted after it.
+      # the CodeArtifact step wrote. The App token is minted after it. pnpm 10
+      # ignores `devEngines.packageManager` and by default downloads and runs
+      # the version `packageManager` names, so
+      # `manage_package_manager_versions` is off to keep the pnpm set up above.
       - name: Install the dependencies
         if: ${{ steps.changesets.outputs.pending == 'true' }}
         run: |
@@ -143,6 +151,7 @@ jobs:
             -u AWS_DEFAULT_REGION \
             -u ACTIONS_ID_TOKEN_REQUEST_TOKEN \
             -u ACTIONS_ID_TOKEN_REQUEST_URL \
+            npm_config_manage_package_manager_versions=false \
             pnpm install --frozen-lockfile --ignore-scripts
 
       - name: Mint App installation token
