@@ -438,6 +438,7 @@ test("renderPrAutomationTemplate resolves all fixed constants, per-repo tokens, 
     "auto-enable-automerge.yml",
     "auto-rebase-prs.yml",
     "tag-on-version-merge.yml",
+    "version-pr.yml",
   ]) {
     const out = renderPrAutomationTemplate(readAssetText(name), CTX);
     assert.doesNotThrow(() => assertNoUnresolvedTokens(out, name));
@@ -514,6 +515,7 @@ test("renderPrAutomationTemplate with no options, {} options, or the default ide
     "auto-rebase-prs.yml",
     "auto-enable-automerge.yml",
     "tag-on-version-merge.yml",
+    "version-pr.yml",
   ]) {
     const template = readAssetText(name);
     const bare = renderPrAutomationTemplate(template, CTX);
@@ -550,6 +552,7 @@ test("an org-supplied identity replaces every identity token and leaves the cont
     "auto-rebase-prs.yml",
     "auto-enable-automerge.yml",
     "tag-on-version-merge.yml",
+    "version-pr.yml",
   ]) {
     const template = readAssetText(name);
     const out = renderPrAutomationTemplate(template, CTX, {

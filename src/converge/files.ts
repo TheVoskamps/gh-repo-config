@@ -126,13 +126,14 @@ const SCRIPTS: readonly string[] = [
   "codeartifact-auth.sh",
   "test-codeartifact-auth.sh",
   // Pinned dasel installer + its self-test. The install gate, the pinned
-  // gate and the PR-automation workflow run it ahead of
+  // gate, auto-rebase-prs.yml and version-pr.yml run it ahead of
   // toolchain-versions.sh, and a repo's own CI may run it too.
   "install-dasel.sh",
   "test-install-dasel.sh",
   // Reporter of the Node, pnpm and Python versions a repo pins, for
   // workflows, buildspecs and developers alike, + its self-test. The
-  // install gate, the pinned gate and the PR-automation workflow run it.
+  // install gate, the pinned gate, auto-rebase-prs.yml and version-pr.yml
+  // run it.
   "toolchain-versions.sh",
   "test-toolchain-versions.sh",
 ];
@@ -173,6 +174,9 @@ const RENDERED_PR_AUTOMATION_WORKFLOWS: readonly string[] = [
   // Tags a version change on the default branch. It reads the repo's
   // opt-in custom property when it runs, so it ships on every repo.
   "tag-on-version-merge.yml",
+  // Opens the Version PR of a repo that uses changesets. It looks for
+  // `.changeset/config.json` when it runs, so it ships on every repo.
+  "version-pr.yml",
 ];
 
 /**

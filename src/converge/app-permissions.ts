@@ -69,7 +69,7 @@ export function findMissingPermissions(
 /**
  * The permissions the fanned-out PR-automation workflows
  * (`auto-enable-automerge.yml`, `auto-rebase-prs.yml`,
- * `tag-on-version-merge.yml`) need of the App they run as.
+ * `tag-on-version-merge.yml`, `version-pr.yml`) need of the App they run as.
  */
 export const PR_AUTOMATION_REQUIRED_PERMISSIONS: Readonly<Record<string, "read" | "write">> = {
   /** Resolving a check run's workflow when telling the install gate's check from others. */
@@ -77,8 +77,9 @@ export const PR_AUTOMATION_REQUIRED_PERMISSIONS: Readonly<Record<string, "read" 
   /** Reading a PR's check runs before merging it, closing it or regenerating its lockfiles. */
   checks: "read",
   /**
-   * Pushing a rebased PR head, deleting the branch of a PR
-   * `auto-rebase-prs.yml` closes, merging, and creating a version's tag.
+   * Pushing a rebased PR head, a Dependabot PR's changeset or the Version
+   * PR's commit, deleting the branch of a PR `auto-rebase-prs.yml` closes,
+   * merging, and creating a version's tag.
    */
   contents: "write",
   /**
@@ -93,9 +94,10 @@ export const PR_AUTOMATION_REQUIRED_PERMISSIONS: Readonly<Record<string, "read" 
    */
   metadata: "read",
   /**
-   * Enabling auto-merge on a PR, merging it, and commenting on and closing
-   * one a rebase leaves empty or a red or conflicting Dependabot one built
-   * from a group.
+   * Opening and updating the Version PR, enabling auto-merge on a PR,
+   * merging it, and commenting on and closing one whose changes a rebase
+   * finds on the base or a red or conflicting Dependabot one built from a
+   * group.
    */
   pull_requests: "write",
   /**
