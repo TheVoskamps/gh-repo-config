@@ -6,6 +6,7 @@ import {
   renderDependabotYml,
   renderPrAutomationTemplate,
   renderAutoRebaseSchedule,
+  presentEcosystems,
   DEPENDABOT_ECOSYSTEMS,
   DEFAULT_NAMED_DEPENDABOT_GROUPS,
   DEFAULT_PR_AUTOMATION_IDENTITY,
@@ -48,15 +49,114 @@ test("assertNoUnresolvedTokens does not flag lowercase __words__ (script-safe sh
   assert.doesNotThrow(() => assertNoUnresolvedTokens("x=__foo_bar__", "t"));
 });
 
-test("renderDependabotYml expands one block per armed ecosystem, sorted, no tokens", () => {
+// For each ecosystem, one list per file name or pattern the converger
+// detects it by, holding paths that match that one alone.
+const ECOSYSTEM_PATHS = {
+  bundler: [["Gemfile"], ["api/gems.rb"], ["gem/acme.gemspec"]],
+  cargo: [["crates/a/Cargo.toml"]],
+  composer: [["composer.json"]],
+  docker: [
+    ["Dockerfile", "svc/api.Dockerfile"],
+    ["Dockerfile.dev", "svc/ci-Dockerfile.arm64"],
+    ["svc/api.dockerfile"],
+    ["Containerfile"],
+  ],
+  gomod: [["cmd/go.mod"], ["go.work"]],
+  gradle: [["app/build.gradle"], ["build.gradle.kts"]],
+  maven: [["pom.xml"]],
+  npm: [["packages/a/package.json"]],
+  pip: [
+    ["pyproject.toml"],
+    ["Pipfile"],
+    ["lib/setup.py"],
+    ["setup.cfg"],
+    ["requirements.txt", "requirements/dev.txt", "svc/dev-requirements-ci.txt"],
+    ["requirements.in", "svc/requirements/base.in"],
+  ],
+  terraform: [["infra/main.tf"], [".terraform.lock.hcl"]],
+};
+
+test("presentEcosystems finds an ecosystem from any one file that names it, and github-actions from none", () => {
+  assert.deepEqual(presentEcosystems([]), ["github-actions"]);
+  assert.deepEqual(
+    Object.keys(ECOSYSTEM_PATHS),
+    DEPENDABOT_ECOSYSTEMS.filter((eco) => eco !== "github-actions"),
+  );
+  for (const [eco, lists] of Object.entries(ECOSYSTEM_PATHS)) {
+    for (const path of lists.flat()) {
+      assert.deepEqual(
+        presentEcosystems(["README.md", path]),
+        [eco, "github-actions"].sort(),
+        path,
+      );
+    }
+  }
+  assert.deepEqual(
+    presentEcosystems(Object.values(ECOSYSTEM_PATHS).flat(2).reverse()),
+    DEPENDABOT_ECOSYSTEMS,
+  );
+});
+
+test("presentEcosystems counts no file in a generated or vendored directory, at any depth", () => {
+  for (const directory of ["node_modules", "cdk.out", ".build"]) {
+    for (const path of Object.values(ECOSYSTEM_PATHS).flat(2)) {
+      for (const parent of ["", "apps/web/"]) {
+        const excluded = `${parent}${directory}/${path}`;
+        assert.deepEqual(presentEcosystems([excluded]), ["github-actions"], excluded);
+      }
+    }
+  }
+  // Only a directory of exactly that name is one.
+  assert.deepEqual(presentEcosystems(["my_node_modules/package.json"]), ["github-actions", "npm"]);
+});
+
+test("presentEcosystems counts no file whose name only contains a name it looks for", () => {
+  for (const path of [
+    "old-package.json",
+    "package.json.bak",
+    "package.json/README.md",
+    "MyGemfile",
+    "Gemfile.lock",
+    "xCargo.toml",
+    "Containerfile.dev",
+    "my-build.gradle",
+    "mysetup.py",
+    "requirements.md",
+    "main.tf.json",
+    "dockerfile",
+  ]) {
+    assert.deepEqual(presentEcosystems([path]), ["github-actions"], path);
+  }
+});
+
+test("renderDependabotYml renders each given ecosystem's entry the same whichever others it is given", () => {
+  const render = (ecosystems) =>
+    renderDependabotYml(
+      readAssetText("dependabot.yml"),
+      readAssetText("ecosystem-block.yml"),
+      CTX,
+      ecosystems,
+      { dependabotIgnore: ["left-pad"], dependabotCooldownExclude: ["@acme/*"] },
+      ["/"],
+    );
+  const all = render(DEPENDABOT_ECOSYSTEMS);
+  for (const eco of DEPENDABOT_ECOSYSTEMS) {
+    const one = render([eco]);
+    assert.equal(one.match(/package-ecosystem:/g).length, 1, eco);
+    assert.equal(blockFor(one, eco).trimEnd(), blockFor(all, eco).trimEnd(), eco);
+  }
+});
+
+test("renderDependabotYml expands one block per given ecosystem, in order, no tokens", () => {
   const out = renderDependabotYml(
     readAssetText("dependabot.yml"),
     readAssetText("ecosystem-block.yml"),
     CTX,
+    DEPENDABOT_ECOSYSTEMS,
   );
   assert.doesNotThrow(() => assertNoUnresolvedTokens(out, "dependabot.yml"));
 
-  // One package-ecosystem line per armed ecosystem.
+  // One package-ecosystem line per ecosystem.
   const ecoLines = out.split("\n").filter((l) => l.includes("package-ecosystem:"));
   assert.equal(ecoLines.length, DEPENDABOT_ECOSYSTEMS.length);
 
@@ -70,6 +170,7 @@ test("npm block gets the rich tier (versioning-strategy + semver cooldown tiers)
     readAssetText("dependabot.yml"),
     readAssetText("ecosystem-block.yml"),
     CTX,
+    DEPENDABOT_ECOSYSTEMS,
   );
   const npm = blockFor(out, "npm");
   assert.match(npm, /directories:/);
@@ -87,6 +188,7 @@ test("github-actions block: singular directory, daily, no versioning-strategy, d
     readAssetText("dependabot.yml"),
     readAssetText("ecosystem-block.yml"),
     CTX,
+    DEPENDABOT_ECOSYSTEMS,
   );
   const gha = blockFor(out, "github-actions");
   assert.match(gha, /directory: "\/"/);
@@ -105,6 +207,7 @@ test("github-actions block takes semver-major updates: no ignore entry, no line 
     readAssetText("dependabot.yml"),
     readAssetText("ecosystem-block.yml"),
     CTX,
+    DEPENDABOT_ECOSYSTEMS,
   );
   const gha = blockFor(out, "github-actions");
   assert.doesNotMatch(gha, /ignore:/);
@@ -120,6 +223,7 @@ test("npm and docker blocks keep the semver-major ignore entry", () => {
     readAssetText("dependabot.yml"),
     readAssetText("ecosystem-block.yml"),
     CTX,
+    DEPENDABOT_ECOSYSTEMS,
   );
   for (const eco of ["npm", "docker"]) {
     const block = blockFor(out, eco);
@@ -133,6 +237,7 @@ test("other-class (docker) block: recursing directory, daily, no versioning-stra
     readAssetText("dependabot.yml"),
     readAssetText("ecosystem-block.yml"),
     CTX,
+    DEPENDABOT_ECOSYSTEMS,
   );
   const docker = blockFor(out, "docker");
   assert.match(docker, /directories:/);
@@ -148,6 +253,7 @@ test("empty-block collapse leaves no whitespace-only line where versioning-strat
     readAssetText("dependabot.yml"),
     readAssetText("ecosystem-block.yml"),
     CTX,
+    DEPENDABOT_ECOSYSTEMS,
   );
   // No line is whitespace-only (spaces/tabs with nothing else). Blank
   // separator lines between blocks are fully empty (length 0), not
@@ -161,11 +267,13 @@ test("render is deterministic (byte-for-byte stable across two renders)", () => 
     readAssetText("dependabot.yml"),
     readAssetText("ecosystem-block.yml"),
     CTX,
+    DEPENDABOT_ECOSYSTEMS,
   );
   const b = renderDependabotYml(
     readAssetText("dependabot.yml"),
     readAssetText("ecosystem-block.yml"),
     CTX,
+    DEPENDABOT_ECOSYSTEMS,
   );
   assert.equal(a, b);
 });
@@ -175,6 +283,7 @@ test("rendered output ends with exactly one trailing newline, no trailing blank 
     readAssetText("dependabot.yml"),
     readAssetText("ecosystem-block.yml"),
     CTX,
+    DEPENDABOT_ECOSYSTEMS,
   );
   // Exactly one `\n` terminator — not zero (missing) and not two-or-more
   // (a trailing blank line), which would previously slip in because the
@@ -215,6 +324,7 @@ test("NAMED_DEPENDABOT_GROUPS export matches the rendered content verbatim, inde
     readAssetText("dependabot.yml"),
     readAssetText("ecosystem-block.yml"),
     CTX,
+    DEPENDABOT_ECOSYSTEMS,
   );
   const expected = expectedNamedGroupsBlock();
   for (const eco of ["npm", "docker", "github-actions"]) {
@@ -236,6 +346,7 @@ test("every ecosystem block carries the full named-group registry at the pinned 
     readAssetText("dependabot.yml"),
     readAssetText("ecosystem-block.yml"),
     CTX,
+    DEPENDABOT_ECOSYSTEMS,
   );
   const expectedGroupNames = [
     "codeql-action",
@@ -279,6 +390,7 @@ test("named groups precede the *-minor-and-patch catch-all (first-match-wins pre
     readAssetText("dependabot.yml"),
     readAssetText("ecosystem-block.yml"),
     CTX,
+    DEPENDABOT_ECOSYSTEMS,
   );
   for (const eco of DEPENDABOT_ECOSYSTEMS) {
     const block = blockFor(out, eco);
@@ -298,6 +410,7 @@ test("docker block also receives the full named-group union, indentation intact 
     readAssetText("dependabot.yml"),
     readAssetText("ecosystem-block.yml"),
     CTX,
+    DEPENDABOT_ECOSYSTEMS,
   );
   const docker = blockFor(out, "docker");
   assert.match(docker, new RegExp(`^${GROUP_KEY_INDENT}aws-cdk:$`, "m"));
@@ -331,7 +444,12 @@ test("NAMED_DEPENDABOT_GROUPS is exactly the rendered default registry (issue #8
 });
 
 test("renderDependabotYml with no options, {} options, or the default registry renders byte-identical output (issue #88)", () => {
-  const args = [readAssetText("dependabot.yml"), readAssetText("ecosystem-block.yml"), CTX];
+  const args = [
+    readAssetText("dependabot.yml"),
+    readAssetText("ecosystem-block.yml"),
+    CTX,
+    DEPENDABOT_ECOSYSTEMS,
+  ];
   const bare = renderDependabotYml(...args);
   const empty = renderDependabotYml(...args, {});
   const explicit = renderDependabotYml(...args, {
@@ -351,6 +469,7 @@ test("an org-supplied registry replaces the default in every ecosystem block, in
     readAssetText("dependabot.yml"),
     readAssetText("ecosystem-block.yml"),
     CTX,
+    DEPENDABOT_ECOSYSTEMS,
     { namedDependabotGroups: ORG_GROUPS },
   );
   assert.doesNotThrow(() => assertNoUnresolvedTokens(out, "dependabot.yml"));
@@ -383,6 +502,7 @@ test("an empty org registry drops the named-groups line entirely, leaving no whi
     readAssetText("dependabot.yml"),
     readAssetText("ecosystem-block.yml"),
     CTX,
+    DEPENDABOT_ECOSYSTEMS,
     { namedDependabotGroups: {} },
   );
   assert.doesNotThrow(() => assertNoUnresolvedTokens(out, "dependabot.yml"));
@@ -411,6 +531,7 @@ test("renderNamedGroupsBlock rejects a group with an empty pattern list rather t
         readAssetText("dependabot.yml"),
         readAssetText("ecosystem-block.yml"),
         CTX,
+        DEPENDABOT_ECOSYSTEMS,
         { namedDependabotGroups: { "empty-one": [] } },
       ),
     /empty pattern list: empty-one/,
@@ -428,6 +549,7 @@ test("target-branch reflects the per-repo default branch", () => {
     readAssetText("dependabot.yml"),
     readAssetText("ecosystem-block.yml"),
     { org: "O", repo: "r", defaultBranch: "trunk" },
+    DEPENDABOT_ECOSYSTEMS,
   );
   assert.match(out, /target-branch: "trunk"/);
   assert.doesNotMatch(out, /target-branch: "main"/);
@@ -620,9 +742,13 @@ test("renderPrAutomationTemplate renders the per-repo default branch", () => {
 });
 
 const renderWithRegistries = (dependabotRegistries) =>
-  renderDependabotYml(readAssetText("dependabot.yml"), readAssetText("ecosystem-block.yml"), CTX, {
-    dependabotRegistries,
-  });
+  renderDependabotYml(
+    readAssetText("dependabot.yml"),
+    readAssetText("ecosystem-block.yml"),
+    CTX,
+    DEPENDABOT_ECOSYSTEMS,
+    { dependabotRegistries },
+  );
 
 const REGISTRIES = {
   "npm-b": { type: "npm-registry", url: "https://b.example", "replaces-base": true },
@@ -701,6 +827,7 @@ test("a registry value, name and field name, and a dependabot-ignore pattern, re
     readAssetText("dependabot.yml"),
     readAssetText("ecosystem-block.yml"),
     CTX,
+    DEPENDABOT_ECOSYSTEMS,
     {
       dependabotRegistries: {
         reg__GH_REPO__: {
@@ -735,6 +862,7 @@ test("a repo's npm directories replace the npm block's list and no other block's
       readAssetText("dependabot.yml"),
       readAssetText("ecosystem-block.yml"),
       CTX,
+      DEPENDABOT_ECOSYSTEMS,
       {},
       npmDirectories,
     );
@@ -771,6 +899,7 @@ test("a template token left unresolved still fails the dependabot.yml render", (
           "open-pull-requests-limit: __BOGUS__",
         ),
         CTX,
+        DEPENDABOT_ECOSYSTEMS,
         { dependabotRegistries: REGISTRIES },
       ),
     /Template \.github\/dependabot\.yml has unresolved placeholder\(s\).*__BOGUS__/,
@@ -822,11 +951,13 @@ test("dependabot-registries absent or {} renders byte-identical to the templates
     readAssetText("dependabot.yml").replace("__REGISTRIES_BLOCK__\n", ""),
     readAssetText("ecosystem-block.yml").replace("    __REGISTRIES_LIST_BLOCK__\n", ""),
     CTX,
+    DEPENDABOT_ECOSYSTEMS,
   );
   const absent = renderDependabotYml(
     readAssetText("dependabot.yml"),
     readAssetText("ecosystem-block.yml"),
     CTX,
+    DEPENDABOT_ECOSYSTEMS,
   );
   assert.equal(absent, before);
   assert.equal(renderWithRegistries({}), absent);
@@ -840,6 +971,7 @@ const renderWithIgnore = (options) =>
     readAssetText("dependabot.yml"),
     readAssetText("ecosystem-block.yml"),
     CTX,
+    DEPENDABOT_ECOSYSTEMS,
     options,
   );
 
@@ -931,6 +1063,7 @@ test("dependabot-ignore absent renders byte-identical to the templates without i
     readAssetText("dependabot.yml"),
     readAssetText("ecosystem-block.yml").replaceAll("        __EXCLUDE_PATTERNS_BLOCK__\n", ""),
     CTX,
+    DEPENDABOT_ECOSYSTEMS,
   );
   assert.equal(renderWithIgnore({}), before);
   assert.equal(renderWithIgnore(undefined), before);
@@ -942,6 +1075,7 @@ const renderWith = (options, ctx = CTX) =>
     readAssetText("dependabot.yml"),
     readAssetText("ecosystem-block.yml"),
     ctx,
+    DEPENDABOT_ECOSYSTEMS,
     options,
   );
 

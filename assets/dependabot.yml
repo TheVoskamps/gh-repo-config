@@ -6,17 +6,15 @@
 #   __DEFAULT_BRANCH__       Default branch of the target repo. Used as
 #                            the `target-branch` for every ecosystem so
 #                            Dependabot opens PRs against the right base.
-#   __DEPENDABOT_ECOSYSTEMS__  The fully-rendered `updates:` entries for
-#                            EVERY supported package ecosystem (one block
-#                            per ecosystem — the full armed set, NOT just
-#                            the detected ones). Dependabot NO-OPS on an
-#                            ecosystem whose manifest is absent, so arming
-#                            the full set adds no spurious update PRs — it
-#                            just means an ecosystem's first manifest is
-#                            covered the moment it lands, with nothing
-#                            re-installed, save for an npm one outside a
-#                            repo's own `dependabot-npm-directories`. A
-#                            `dependabot.yml` is therefore ALWAYS written.
+#   __DEPENDABOT_ECOSYSTEMS__  The fully-rendered `updates:` entries, one
+#                            block per package ecosystem the repo has
+#                            files for and none for any other, since
+#                            Dependabot fails its run for an ecosystem with
+#                            no files. The sweep reads the repo's file list
+#                            on every run, so an ecosystem the repo gains
+#                            or drops changes this file at the next sweep.
+#                            github-actions always has an entry, so a
+#                            `dependabot.yml` is ALWAYS written.
 #   __REGISTRIES_BLOCK__     The top-level `registries:` map holding every
 #                            registry in the org config's
 #                            `dependabot-registries`: names that are
@@ -27,8 +25,9 @@
 #
 # This file is the OUTER template. renderDependabotYml renders one copy
 # of the per-ecosystem block (kept in `ecosystem-block.yml` alongside
-# this file) for each ecosystem in DEPENDABOT_ECOSYSTEMS, concatenates
-# them, and substitutes the result for __DEPENDABOT_ECOSYSTEMS__.
+# this file) for each ecosystem presentEcosystems finds in the repo's file
+# list, concatenates them, and substitutes the result for
+# __DEPENDABOT_ECOSYSTEMS__.
 version: 2
 __REGISTRIES_BLOCK__
 updates:

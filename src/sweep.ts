@@ -3,15 +3,20 @@
  * merge pass that makes fan-out runs unattended end to end (issue #24).
  *
  * Reads the org custom properties that drive the sweep, applies the
- * precedence table + version, config-hash and settings-hash skip to every
- * repo, converges each due repo, and re-stamps the converged repos with the
- * current release version and the org config file's hash, so a newer
- * release or a changed config file makes every managed repo due again.
+ * precedence table + version, config-hash, settings-hash and
+ * `dependabot.yml` skip to every repo, converges each due repo, and
+ * re-stamps the converged repos with the current release version and the
+ * org config file's hash, so a newer release or a changed config file
+ * makes every managed repo due again.
  * Each managed repo's own settings file is read before its decision. Its
  * hash is a second stamp, so an edit to one repo's file makes that repo
- * alone due, and the settings read are the ones its converge renders. A
- * repo whose file cannot be read or is invalid is failed there and then:
- * nothing is written to it and its open converger PR is not merged.
+ * alone due, and the settings read are the ones its converge renders. Its
+ * file list is read before its decision too, since a repo whose
+ * `dependabot.yml` is not the one its converge would render is due whatever
+ * its stamps say. A repo whose settings file cannot be read or is invalid,
+ * or whose default branch or file list cannot be read in full, is failed
+ * there and then: nothing is written to it and its open converger PR is not
+ * merged.
  * A due repo's old version stamp is cleared before its first write, so a
  * repo carries one only while the converge that stamp names is complete.
  * The settings-file stamp is left in place, since a repo without a version
@@ -25,8 +30,9 @@
  * (issue #16) all wire in the same way.
  *
  * Independent of the skip decision, every *managed* repo whose settings
- * file was read also gets a merge pass: list the converger App's own open
- * PRs on that repo and settle each, merging the green ones it may. A repo
+ * file and file list were read also gets a merge pass: list the converger
+ * App's own open PRs on that repo and settle each, merging the green ones
+ * it may. A repo
  * can have an unmerged converger PR sitting open regardless of whether it's
  * due for a new convergence this tick, so the merge pass runs over every repo whose
  * decision is `converge` or `skip-current` — not just the ones
@@ -77,9 +83,10 @@
  * because its `gh-repo-config-private-code-security` value did not resolve.
  *
  * Last, after stamping, the stale `/language:*` CodeQL configuration
- * deletion runs over every managed repo whose settings file was read, due or
- * not. It is cleanup, so it neither fails a repo nor withholds a stamp: an
- * error is a warning on that repo, and the next sweep tries again. Running
+ * deletion runs over every managed repo whose settings file and file list
+ * were read, due or not. It is cleanup, so it neither fails a repo nor
+ * withholds a stamp: an error is a warning on that repo, and the next
+ * sweep tries again. Running
  * after the merge pass, it sees a `codeql.yml` a converger PR put on the
  * default branch this tick; a dry run, which merges nothing, tells it which
  * PRs the real run would have merged. A stamp write that throws outright
@@ -112,6 +119,7 @@ import { ContentsClient, type ContentsClientOptions } from "./github/contents.js
 import {
   CONVERGE_BRANCH,
   convergeRepoFiles,
+  dependabotYmlIsCurrent,
   describeDiscardedCommits,
   type ConvergeResult,
 } from "./converge/writer.js";
@@ -369,15 +377,16 @@ export interface SweepReport {
   readonly stamped: readonly string[];
   /**
    * Repos that did not end the sweep successfully: the repo's settings file
-   * could not be read or is invalid, or the old stamp could not be cleared
+   * could not be read or is invalid, its default branch or file list could
+   * not be read in full, or the old stamp could not be cleared
    * (and so nothing was converged), a converge step
    * (file, GHAS, default-setup, label or either ruleset) threw or
    * returned a `failed` outcome, convergence succeeded but the subsequent `stampVersion` batch
    * write for that repo failed, or that repo's merge-pass work (listing or
    * evaluating/merging its open PRs) threw an unexpected error. This
    * sweep stamps none of them, and the next one must retry each. A repo
-   * that was not due, whose settings file failed, or whose old stamp could
-   * not be cleared, can still carry the stamp it had. A non-empty `failed`
+   * that was not due, whose settings file or file list failed, or whose old
+   * stamp could not be cleared, can still carry the stamp it had. A non-empty `failed`
    * means the sweep as a whole did not fully succeed; see `runSweepFromEnv`'s exit-code
    * contract in `bin/gh-repo-config.js`. Does NOT include repos whose PRs are simply
    * `awaitingChecks` (red/pending/405-409/held for a human) — that
@@ -394,8 +403,8 @@ export interface SweepReport {
    * Converger-authored PRs merged this tick (all required checks green,
    * mergeable, merge-commit issued — or, under `dryRun`, would have
    * been). The merge pass runs over every managed repo whose settings file
-   * did not fail it, whether or not the repo was due for convergence this
-   * tick, and never over an unmanaged one. A PR a dry run found the real run
+   * and file list did not fail it, whether or not the repo was due for
+   * convergence this tick, and never over an unmanaged one. A PR a dry run found the real run
    * would open is in {@link wouldOpen} instead.
    */
   readonly merged: readonly MergeAttemptResult[];
@@ -878,6 +887,20 @@ export interface SweepOptions {
    */
   readonly readRepoConfig?: (repo: string) => Promise<RepoConfigRead> | RepoConfigRead;
   /**
+   * Injectable check of whether one managed repo's default branch holds the
+   * `dependabot.yml` its {@link converge} would render, called once per
+   * managed repo per sweep, before that repo's decision and with the settings
+   * {@link readRepoConfig} read. `false` makes the repo due whatever its
+   * stamps say. A throw, meaning the repo's default branch or file list could
+   * not be read in full, marks the repo `failed` with the same consequences
+   * as a throw of {@link readRepoConfig}. `runSweepFromEnv` wires in the real
+   * {@link dependabotYmlIsCurrent}. Absent, every repo reads as holding it.
+   */
+  readonly dependabotYmlIsCurrent?: (
+    repo: string,
+    repoConfig: RepoConfig,
+  ) => Promise<boolean> | boolean;
+  /**
    * Injectable converge step. `runSweep` has no built-in default and
    * stays convergence-agnostic; `runSweepFromEnv` supplies the real
    * (throwing-on-failure) converger (issue #14,
@@ -978,10 +1001,10 @@ export interface SweepOptions {
   ) => Promise<RulesetConvergeResult | void> | RulesetConvergeResult | void;
   /**
    * Injectable stale `/language:*` configuration deletion, run after
-   * stamping over every managed repo whose settings file was read, whether
-   * or not it was due and whatever its converge steps did. Being cleanup, it
-   * never fails a repo or withholds a stamp, and running on stamped repos is
-   * what retries one that failed. `defaultSetupConfirmed` is `true` when the
+   * stamping over every managed repo whose settings file and file list were
+   * read, whether or not it was due and whatever its converge steps did.
+   * Being cleanup, it never fails a repo or withholds a stamp, and running
+   * on stamped repos is what retries one that failed. `defaultSetupConfirmed` is `true` when the
    * repo's {@link convergeDefaultSetup} outcome this tick was `changed` or
    * `already-converged`; when it is `false` the callback must itself confirm
    * default setup is `not-configured` before deleting anything.
@@ -1081,6 +1104,7 @@ export async function runSweep(
 ): Promise<SweepReport> {
   const log = options.log ?? ((m: string) => console.log(m));
   const readSettings = options.readRepoConfig ?? (() => ({ config: {} }));
+  const isDependabotYmlCurrent = options.dependabotYmlIsCurrent ?? (() => true);
   const converge = options.converge ?? (() => {});
   const convergeGhas = options.convergeGhas ?? (() => {});
   const convergeDefaultSetupStep = options.convergeDefaultSetup ?? (() => {});
@@ -1142,8 +1166,8 @@ export async function runSweep(
   // reason the merge pass reports: repos that were not due, and due ones where
   // it threw, or never started because the old stamp could not be cleared.
   const fileNotConverged = new Map<string, string>();
-  // Managed repos whose settings file was read, whether or not the repo
-  // happened to be due for convergence this tick. The merge pass and the
+  // Managed repos whose settings file and file list were read, whether or not
+  // the repo happened to be due for convergence this tick. The merge pass and the
   // stale-configuration deletion (below) are scoped to this list explicitly,
   // the merge pass rather than resting on the author filter alone: an
   // unmanaged repo must never be probed, even defensively.
@@ -1152,25 +1176,41 @@ export async function runSweep(
   // and whose hash its stamp then carries.
   const settings = new Map<string, RepoConfigRead>();
 
+  // Fail a managed repo on a read its decision needs. It gets no decision, so
+  // nothing below writes to it, and it never enters `managedRepos`.
+  const failUndecided = (repo: string, what: string, err: unknown): void => {
+    const reason = `${what} failed: ${err instanceof Error ? err.message : String(err)}`;
+    results.push({ repo, action: "failed", reason });
+    log(`  ${repo}: failed, not converging — ${reason}`);
+  };
+
   for (const repo of repos) {
-    if (resolveManaged(normalizeMode(repo.mode), defaultMode)) {
+    const managed = resolveManaged(normalizeMode(repo.mode), defaultMode);
+    if (managed) {
       try {
         settings.set(repo.repo, await readSettings(repo.repo));
       } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        const reason = `settings file failed: ${msg}`;
-        results.push({ repo: repo.repo, action: "failed", reason });
-        log(`  ${repo.repo}: failed, not converging — ${reason}`);
+        failUndecided(repo.repo, "settings file", err);
         continue;
       }
     }
     const repoConfig = settings.get(repo.repo)?.config ?? {};
+    let dependabotYmlCurrent = true;
+    if (managed) {
+      try {
+        dependabotYmlCurrent = await isDependabotYmlCurrent(repo.repo, repoConfig);
+      } catch (err) {
+        failUndecided(repo.repo, "file list", err);
+        continue;
+      }
+    }
     const decision = decideRepo(
       { mode: repo.mode, version: repo.version, repoFileHash: repo.repoFileHash },
       defaultMode,
       version,
       options.configHash,
       settings.get(repo.repo)?.hash,
+      dependabotYmlCurrent,
     );
     results.push({ repo: repo.repo, action: decision.action, reason: decision.reason });
     log(`  ${repo.repo}: ${decision.action} — ${decision.reason}`);
@@ -1378,9 +1418,9 @@ export async function runSweep(
     if (!appSlug) {
       throw new Error("appSlug is required when mergeClient is supplied");
     }
-    // The merge pass runs over every *managed* repo whose settings file was
-    // read, independent of that repo's skip decision — a stamped repo can
-    // still have an unmerged converger PR sitting open. Unmanaged repos are
+    // The merge pass runs over every *managed* repo whose settings file and
+    // file list were read, independent of that repo's skip decision — a
+    // stamped repo can still have an unmerged converger PR sitting open. Unmanaged repos are
     // excluded from the iteration itself (not just filtered out by
     // author match), so an unmanaged repo is never probed at all.
     //
@@ -1854,6 +1894,8 @@ export async function runSweepFromEnv(env: NodeJS.ProcessEnv = process.env): Pro
     dryRun,
     ...(config.configHash !== undefined ? { configHash: config.configHash } : {}),
     readRepoConfig: (repo: string) => readRepoConfig(contentsClient, org, repo),
+    dependabotYmlIsCurrent: (repo: string, repoConfig: RepoConfig) =>
+      dependabotYmlIsCurrent(contentsClient, org, repo, { ...renderOptions, repoConfig }),
     converge: async (repo: string, repoConfig: RepoConfig) =>
       convergeRepoFiles(contentsClient, org, repo, dryRun, {
         ...renderOptions,
@@ -1905,8 +1947,8 @@ export async function runSweepFromEnv(env: NodeJS.ProcessEnv = process.env): Pro
         dryRun,
       ),
     // The real stale-configuration deletion, run last over every managed
-    // repo whose settings file was read. It returns its errors as warnings
-    // rather than throwing.
+    // repo whose settings file and file list were read. It returns its errors
+    // as warnings rather than throwing.
     deleteStaleConfigurations: (
       repo: string,
       defaultSetupConfirmed: boolean,

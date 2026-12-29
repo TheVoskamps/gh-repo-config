@@ -5,6 +5,7 @@ import {
   buildDesiredFiles,
   CONVERGE_BRANCH,
   convergeRepoFiles,
+  dependabotYmlIsCurrent,
   describeConvergeResult,
   FILE_MODE,
   formatStamp,
@@ -13,10 +14,11 @@ import {
   SWEEPER_WORKFLOW_PATH,
 } from "../dist/index.js";
 
-// Sequences of org-config edits, run through the real sweep and file
-// converge step against one in-memory repo. What they pin: a repo carries
-// a config's stamp only while its default branch holds that config's
-// files.
+// Sequences of org-config edits, and of edits to the repo's own files, run
+// through the real sweep, due check and file converge step against one
+// in-memory repo. What they pin: a repo carries a config's stamp only while
+// its default branch holds that config's files, and a repo whose
+// dependabot.yml is out of date is converged whatever its stamp.
 
 const ORG = "O";
 const REPO = "fixture-repo";
@@ -41,10 +43,12 @@ const SWEEPER_CONFIGS = {
   G: { hash: "99999999", options: { communityFiles: {}, sweepSchedule: ["9 9 * * *"] } },
 };
 
-// Blob contents by SHA. Every repo below shares them, content-addressed.
+// Blob contents by SHA, as git computes it. Every repo below shares them.
 const blobs = new Map();
 function blobSha(content) {
-  const sha = createHash("sha256").update(content).digest("hex");
+  const sha = createHash("sha1")
+    .update(`blob ${Buffer.byteLength(content)}\0${content}`)
+    .digest("hex");
   blobs.set(sha, content);
   return sha;
 }
@@ -146,7 +150,8 @@ function fakeRepo({ sweeper = false } = {}) {
         .filter((sha) => !onBase.has(sha))
         .map((sha) => ({ sha, authorLogin: commits.get(sha).author ?? "conv[bot]" }));
     },
-    readTree: async (o, r, sha) => commits.get(sha).tree,
+    readTree: async (o, r, commit) =>
+      commits.get(commit === "heads/main" ? state.main : commit).tree,
     readBlob: async (o, r, sha) => blobs.get(sha),
     createBlob: async (o, r, content) => blobSha(content),
     createTree: async (o, r, baseSha, entries) => {
@@ -295,6 +300,9 @@ function fakeRepo({ sweeper = false } = {}) {
       configHash: hash,
       dryRun,
       ...policyOptions,
+      // Its reads come before the converge step, so no `interrupt` counts them.
+      dependabotYmlIsCurrent: (name) =>
+        name === NEXT_REPO || dependabotYmlIsCurrent(contentsMethods, ORG, REPO, options),
       converge: (name) =>
         name === NEXT_REPO
           ? { changed: [], noop: true }
@@ -333,8 +341,76 @@ function fakeRepo({ sweeper = false } = {}) {
     return sha;
   };
 
-  return { state, tick, holds, stampedWith, autoMerge, pushCommit, requestCount: () => requests };
+  /** A person's commit to the default branch, writing `content` at `path`, or removing it. */
+  const editMain = (path, content) => {
+    const tree = new Map(commits.get(state.main).tree);
+    if (content === undefined) tree.delete(path);
+    else tree.set(path, { sha: blobSha(content), mode: FILE_MODE.regular });
+    const sha = `c${commits.size}`;
+    commits.set(sha, { tree, parentShas: [state.main] });
+    state.main = sha;
+  };
+  /** The content the default branch holds at `path`. */
+  const onMain = (path) => blobs.get(commits.get(state.main).tree.get(path)?.sha);
+
+  return {
+    state,
+    tick,
+    holds,
+    stampedWith,
+    autoMerge,
+    pushCommit,
+    editMain,
+    onMain,
+    requestCount: () => requests,
+  };
 }
+
+const DEPENDABOT = ".github/dependabot.yml";
+const ecosystemsIn = (text) =>
+  [...text.matchAll(/^ {2}- package-ecosystem: "(.*)"$/gm)].map((m) => m[1]);
+
+test("a stamped repo that gains or loses an ecosystem's files is converged by the next sweep, and then skipped", async () => {
+  const repo = fakeRepo();
+  const { stamp } = repo.state;
+  const sweepsTo = async (ecosystems, label) => {
+    assert.equal(repo.state.stamp, stamp, label);
+    const report = await repo.tick("A", { green: true });
+    assert.equal(report.results[0].action, "converge", label);
+    assert.match(report.results[0].reason, /dependabot\.yml is not the one/, label);
+    assert.deepEqual(report.convergeResults[0].result.changed, [DEPENDABOT], label);
+    assert.deepEqual(ecosystemsIn(repo.onMain(DEPENDABOT)), ecosystems, label);
+    assert.equal(repo.state.stamp, stamp, label);
+    const next = await repo.tick("A", { green: true });
+    assert.equal(next.results[0].action, "skip-current", label);
+  };
+  assert.equal((await repo.tick("A")).results[0].action, "skip-current");
+  assert.deepEqual(ecosystemsIn(repo.onMain(DEPENDABOT)), ["github-actions"]);
+
+  repo.editMain("web/package.json", "{}");
+  await sweepsTo(["github-actions", "npm"], "first npm file");
+  repo.editMain("api/package.json", "{}");
+  repo.editMain("web/package.json");
+  assert.equal((await repo.tick("A")).results[0].action, "skip-current", "one npm file is left");
+  repo.editMain("api/package.json");
+  await sweepsTo(["github-actions"], "last npm file gone");
+});
+
+test("a stamped repo whose dependabot.yml was edited by hand or deleted gets the rendered file back", async () => {
+  for (const edited of ["version: 2\nupdates: []\n", undefined]) {
+    const repo = fakeRepo();
+    const rendered = repo.onMain(DEPENDABOT);
+    repo.editMain(DEPENDABOT, edited);
+    const before = { ...repo.state };
+    const dry = await repo.tick("A", { dryRun: true });
+    assert.equal(dry.results[0].action, "converge");
+    assert.deepEqual(repo.state, before);
+
+    await repo.tick("A", { green: true });
+    assert.equal(repo.onMain(DEPENDABOT), rendered);
+    assert.equal(repo.stampedWith(), "A");
+  }
+});
 
 test("a config reverted while its PR is open has the PR closed, and the repo re-stamped", async () => {
   const repo = fakeRepo();

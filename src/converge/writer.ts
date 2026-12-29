@@ -56,8 +56,11 @@
  *   ready, since nothing else would ever lift a hold the org has
  *   stopped asking for.
  */
+import { createHash } from "node:crypto";
 import {
   buildDesiredFiles,
+  DEPENDABOT_YML_PATH,
+  renderDependabotFile,
   sweeperHumanApprovalPaths,
   sweeperPolicyReleasesHold,
   type DesiredFile,
@@ -148,10 +151,10 @@ export interface ConvergeResult {
  * sweep passes the same values for each repo it converges. `repoConfig` is the
  * repo's own, passed in rather than read here so that the hash the repo is
  * stamped with is that of the content these files were rendered from. Whatever
- * else differs per repo, such as its default branch and visibility, the
- * writer reads itself.
+ * else differs per repo, such as its default branch, visibility and file
+ * paths, the writer reads itself.
  */
-export interface ConvergeOptions extends DesiredFilesOptions {
+export interface ConvergeOptions extends Omit<DesiredFilesOptions, "repoPaths"> {
   /**
    * The converger App's slug. A commit whose GitHub author is
    * `<appSlug>[bot]` is the converger's own, and is never named in
@@ -221,6 +224,48 @@ function hasOwnCopy(desired: DesiredFile, existingPaths: ReadonlySet<string>): b
     return true;
   }
   return (desired.honoredLocations ?? []).some((p) => existingPaths.has(p));
+}
+
+/** A tree's entries that are files, leaving out the submodules. */
+function fileEntries(tree: ReadonlyMap<string, ExistingEntry>): Map<string, ExistingEntry> {
+  return new Map([...tree].filter(([, entry]) => entry.mode !== GITLINK_MODE));
+}
+
+/** The SHA git gives a blob holding `content`. */
+function blobSha(content: string): string {
+  const bytes = Buffer.from(content, "utf8");
+  return createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex");
+}
+
+/**
+ * Whether a repo's default branch holds, byte for byte, the `dependabot.yml`
+ * a converge would render for it now. It makes two requests, for the default
+ * branch's name and for its file list, and reads no file: the list decides
+ * which ecosystems render and carries the hash of the file in place.
+ *
+ * @param options as {@link convergeRepoFiles} takes them.
+ * @returns `false` too when the file cannot be rendered, since the converge
+ *   that then runs renders the same file and throws that error.
+ * @throws when either read fails, or GitHub truncates the file list.
+ */
+export async function dependabotYmlIsCurrent(
+  client: ContentsClient,
+  owner: string,
+  repo: string,
+  options: ConvergeOptions = {},
+): Promise<boolean> {
+  const { defaultBranch } = await client.getRepo(owner, repo);
+  const files = fileEntries(await client.readTree(owner, repo, `heads/${defaultBranch}`));
+  let content: string;
+  try {
+    content = renderDependabotFile(
+      { org: owner, repo, defaultBranch },
+      { ...options, repoPaths: [...files.keys()] },
+    );
+  } catch {
+    return false;
+  }
+  return files.get(DEPENDABOT_YML_PATH)?.sha === blobSha(content);
 }
 
 /**
@@ -295,9 +340,6 @@ async function attemptConverge(
 ): Promise<ConvergeResult | { readonly gonePullRequest: number }> {
   const { defaultBranch, isPublic } = await client.getRepo(owner, repo);
   const ctx: RepoContext = { org: owner, repo, defaultBranch };
-  // The community files, such as an open-source license, are for public
-  // repos only.
-  const desired = buildDesiredFiles(ctx, isPublic ? options : { ...options, communityFiles: {} });
 
   // The open PR is read before the default branch. GitHub's native
   // auto-merge can merge it at any moment, and in the other order a merge
@@ -312,10 +354,15 @@ async function attemptConverge(
   const baseSha = await client.getBranchHeadSha(owner, repo, defaultBranch);
   const existingTree = await client.readTree(owner, repo, baseSha);
   // A submodule at a desired file's path is not a copy of that file.
-  const existingBlobs = new Map(
-    [...existingTree].filter(([, entry]) => entry.mode !== GITLINK_MODE),
-  );
+  const existingBlobs = fileEntries(existingTree);
   const existingPaths = new Set(existingBlobs.keys());
+  // The community files, such as an open-source license, are for public
+  // repos only.
+  const desired = buildDesiredFiles(ctx, {
+    ...options,
+    ...(isPublic ? {} : { communityFiles: {} }),
+    repoPaths: [...existingPaths],
+  });
 
   // Determine which desired files differ. Read the existing blob content
   // only for paths that exist (so a large tree with no matching paths

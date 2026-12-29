@@ -926,7 +926,12 @@ function fakeApi({ settings } = {}) {
     if (url.includes("/git/ref/heads/gh-repo-config/converge")) {
       return { ok: false, status: 404, statusText: "Not Found", json: async () => ({}) };
     }
-    if (url.includes("/git/trees/basecommit")) return ok({ tree: [], truncated: false });
+    // The default branch, by name for the due check and by commit for the
+    // converge, holds one npm manifest.
+    if (/\/git\/trees\/(basecommit|heads%2Fmain)\?/.test(url)) {
+      const manifest = { path: "package.json", mode: "100644", type: "blob", sha: "manifest" };
+      return ok({ tree: [manifest], truncated: false });
+    }
     if (url.includes("/git/blobs") && method === "POST") {
       const sha = `blob-${blobContents.length}`;
       blobContents.push(Buffer.from(body.content, "base64").toString("utf8"));

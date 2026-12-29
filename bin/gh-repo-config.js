@@ -110,8 +110,8 @@ switch (command) {
         }
       }
       // The stale `/language:*` CodeQL configuration deletion, which runs on
-      // every managed repo whose settings file was read, so a repo it found
-      // nothing on gets no line. A warning never affects the exit code.
+      // every managed repo whose settings file and file list were read, so a
+      // repo it found nothing on gets no line. A warning never affects the exit code.
       for (const { repo, result } of report.staleConfigurationsResults) {
         if (
           result.deleted.length > 0 ||

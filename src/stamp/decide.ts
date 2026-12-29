@@ -1,7 +1,7 @@
 /**
  * The per-repo sweep verdict: combine the selection precedence
- * (managed-or-not) with the version, config-hash and settings-hash skip
- * check into a single decision the sweep acts on.
+ * (managed-or-not) with the version, config-hash, settings-hash and
+ * `dependabot.yml` skip check into a single decision the sweep acts on.
  *
  * The decision is a pure function, so it is testable without the sweep's
  * I/O (reading properties, converging, stamping).
@@ -32,20 +32,23 @@ export type RepoAction =
   /**
    * Managed, but already at/ahead of the current version, stamped with the
    * current config hash, when there is one, and with the hash of the repo's
-   * own settings file, or none when it has no file — no work.
+   * own settings file, or none when it has no file, and holding the
+   * `dependabot.yml` the sweep would render — no work.
    */
   | "skip-current"
   /**
    * Managed, and behind, not stamped with the current config hash, when
-   * there is one, or stamped for another state of the repo's own settings
-   * file — converge and re-stamp.
+   * there is one, stamped for another state of the repo's own settings
+   * file, or not holding the `dependabot.yml` the sweep would render —
+   * converge and re-stamp.
    */
   | "converge"
   /**
    * Managed, and a step of the sweep's work on it failed. That includes
-   * the read of the repo's settings file and the clearing of the old stamp,
-   * after either of which no convergence is attempted. Distinct from `skip-current` (which means "already up to
-   * date") — a `failed` repo must be retried on the next sweep and must
+   * the reads of the repo's settings file, default branch and file list, and
+   * the clearing of the old stamp, after any of which no convergence is
+   * attempted. Distinct from `skip-current` (which means "already up
+   * to date") — a `failed` repo must be retried on the next sweep and must
    * not be silently reported as a success.
    */
   | "failed";
@@ -90,13 +93,14 @@ function stampConfigHash(stamp: string | undefined | null): string | undefined {
 /**
  * Decide what to do with one repo given its raw custom-property values,
  * the schema default, the converger's current version, the org config
- * file's hash, and the hash of the repo's own settings file.
+ * file's hash, the hash of the repo's own settings file, and whether its
+ * `dependabot.yml` is the one the sweep would render.
  *
  * Applies the precedence table in order: resolve managed-or-not first (a
  * repo's own value beats the schema default), then, only for managed
  * repos, apply the skip: a repo is current when its stamp's version is
- * not behind, its stamp's config hash is `configHash`, and its settings
- * stamp is `repoFileHash`.
+ * not behind, its stamp's config hash is `configHash`, its settings
+ * stamp is `repoFileHash`, and `dependabotYmlCurrent` holds.
  *
  * A differing hash converges a repo stamped by a newer converger too: the
  * config edit that moves `version-pin` back to an older release must
@@ -106,6 +110,9 @@ function stampConfigHash(stamp: string | undefined | null): string | undefined {
  *   config hash is asked for.
  * @param repoFileHash the hash of the repo's settings file as it now is.
  *   Absent means the repo has none, so a repo stamped with one is due.
+ * @param dependabotYmlCurrent whether the repo's default branch holds the
+ *   `dependabot.yml` the sweep would render. `false` makes a managed repo
+ *   due whatever its stamps say.
  */
 export function decideRepo(
   props: RepoProperties,
@@ -113,6 +120,7 @@ export function decideRepo(
   currentVersion: string,
   configHash?: string,
   repoFileHash?: string,
+  dependabotYmlCurrent = true,
 ): RepoDecision {
   const mode = normalizeMode(props.mode);
   const managed = resolveManaged(mode, defaultMode);
@@ -144,6 +152,13 @@ export function decideRepo(
     };
   }
 
+  if (!dependabotYmlCurrent) {
+    return {
+      action: "converge",
+      reason: "managed, .github/dependabot.yml is not the one the sweep would render",
+    };
+  }
+
   return {
     action: "skip-current",
     reason: `managed, stamp ${stamp} is current (${formatStamp(currentVersion, configHash)})`,
@@ -160,6 +175,7 @@ export function decideRepoFromRaw(
   currentVersion: string,
   configHash?: string,
   repoFileHash?: string,
+  dependabotYmlCurrent?: boolean,
 ): RepoDecision {
   return decideRepo(
     props,
@@ -167,5 +183,6 @@ export function decideRepoFromRaw(
     currentVersion,
     configHash,
     repoFileHash,
+    dependabotYmlCurrent,
   );
 }

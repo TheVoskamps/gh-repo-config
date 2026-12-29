@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { fileURLToPath } from "node:url";
@@ -25,6 +26,7 @@ import {
   PartialStampError,
   CURRENT_VERSION,
   isBehind,
+  buildDesiredFiles,
   DEFAULT_PR_AUTOMATION_IDENTITY,
   PR_AUTOMATION_REQUIRED_PERMISSIONS,
   SWEEPER_WORKFLOW_PATH,
@@ -80,6 +82,22 @@ const SHIPPED_CODEQL_WORKFLOW = readFileSync(
   "utf8",
 );
 
+/**
+ * The trees API's answer for a repo holding only the `dependabot.yml` a sweep
+ * of `org/repo` on `ORG_CONFIG_FILE` renders for it, so that sweep finds the
+ * file current.
+ */
+function currentTree(org, repo) {
+  const path = ".github/dependabot.yml";
+  const { content } = buildDesiredFiles({ org, repo, defaultBranch: "main" }).find(
+    (f) => f.path === path,
+  );
+  const sha = createHash("sha1")
+    .update(`blob ${Buffer.byteLength(content)}\0${content}`)
+    .digest("hex");
+  return { tree: [{ path, mode: "100644", type: "blob", sha }], truncated: false };
+}
+
 test("sweep converges behind managed repos, skips others, and stamps them", async () => {
   const client = fakeClient({
     defaultMode: "opt-out",
@@ -107,6 +125,62 @@ test("sweep converges behind managed repos, skips others, and stamps them", asyn
   // convergeResults/ghasResults entries are contributed.
   assert.deepEqual(report.convergeResults, []);
   assert.deepEqual(report.ghasResults, []);
+});
+
+test("a repo whose file list cannot be read is failed with nothing written, whatever its stamps, and tried again by the next sweep", async () => {
+  const client = fakeClient({
+    defaultMode: "opt-out",
+    repos: [
+      { repo: "fixture-due", mode: "opt-in", version: "0.1.0" },
+      { repo: "fixture-current", mode: "opt-in", version: V },
+      { repo: "fixture-good", mode: "opt-in", version: V },
+      { repo: "fixture-opt-out", mode: "opt-out", version: "0.1.0" },
+    ],
+  });
+  // Every step that touches a repo, and the merge pass, as [step, repo].
+  const touched = [];
+  client.clearVersion = async (repo) => void touched.push(["clear", repo]);
+  const step = (name) => (repo) => void touched.push([name, repo]);
+  const logs = [];
+  const sweep = (check) =>
+    runSweep(client, "TheVoskamps", V, {
+      log: (m) => logs.push(m),
+      dependabotYmlIsCurrent: check,
+      converge: step("converge"),
+      convergeGhas: step("ghas"),
+      convergeDefaultSetup: step("default-setup"),
+      convergeLabel: step("label"),
+      convergeAutomergeRuleset: step("automerge-ruleset"),
+      convergeRuleset: step("ruleset"),
+      deleteStaleConfigurations: step("delete"),
+      appSlug: "conv",
+      mergeClient: {
+        listOwnOpenPullRequests: async (_org, repo) => {
+          touched.push(["merge", repo]);
+          return [];
+        },
+      },
+    });
+
+  const checked = [];
+  const report = await sweep((repo) => {
+    checked.push(repo);
+    if (repo !== "fixture-good") throw new Error(`Failed to read tree for ${repo}: 500`);
+    return false;
+  });
+  assert.deepEqual(checked, ["fixture-due", "fixture-current", "fixture-good"]);
+  assert.deepEqual(report.failed, ["fixture-due", "fixture-current"]);
+  assert.deepEqual(report.stamped, ["fixture-good"]);
+  assert.deepEqual(new Set(touched.map(([, repo]) => repo)), new Set(["fixture-good"]));
+  for (const repo of report.failed) {
+    const line = `  ${repo}: failed, not converging — file list failed: Failed to read tree for ${repo}: 500`;
+    assert.ok(logs.includes(line), line);
+  }
+
+  const next = await sweep(() => true);
+  assert.deepEqual(next.failed, []);
+  assert.deepEqual(next.stamped, ["fixture-due"]);
+  assert.equal(next.skippedCurrent, 2);
 });
 
 test("a config hash joins the stamp, and converges every managed repo not stamped with it", async () => {
@@ -826,7 +900,16 @@ test("runSweepFromEnv drives runSweep against the real CURRENT_VERSION", async (
     ) {
       return { ok: false, status: 404, statusText: "Not Found", json: async () => ({}) };
     }
-    if (url.endsWith("/repos/TheVoskamps/fixture-behind") && method === "GET") {
+    // The due check reads each managed repo's default branch and file list.
+    if (url.endsWith("/fixture-current/git/trees/heads%2Fmain?recursive=1")) {
+      return {
+        ok: true,
+        status: 200,
+        statusText: "OK",
+        json: async () => currentTree("TheVoskamps", "fixture-current"),
+      };
+    }
+    if (/\/repos\/TheVoskamps\/fixture-(behind|current)$/.test(url) && method === "GET") {
       return {
         ok: true,
         status: 200,
@@ -849,7 +932,7 @@ test("runSweepFromEnv drives runSweep against the real CURRENT_VERSION", async (
     if (url.includes("/git/ref/heads/gh-repo-config/converge") && method === "GET") {
       return { ok: false, status: 404, statusText: "Not Found", json: async () => ({}) };
     }
-    if (url.includes("/git/trees/basecommit")) {
+    if (/\/fixture-behind\/git\/trees\/(basecommit|heads%2Fmain)\?/.test(url)) {
       return {
         ok: true,
         status: 200,
@@ -916,6 +999,17 @@ test("runSweepFromEnv drives runSweep against the real CURRENT_VERSION", async (
     assert.deepEqual(report.rulesetDeferred, []);
     assert.deepEqual(report.failed, []);
     assert.equal(report.skippedCurrent, 1); // fixture-current, already at CURRENT_VERSION
+    // The due check of a repo makes one read of its default branch's name and
+    // one of its file list, and reads no blob.
+    assert.deepEqual(
+      calls
+        .filter((c) => /\/fixture-current(\/git\/.*)?$/.test(c.url))
+        .map((c) => [c.method, c.url.slice(c.url.indexOf("fixture-current"))]),
+      [
+        ["GET", "fixture-current"],
+        ["GET", "fixture-current/git/trees/heads%2Fmain?recursive=1"],
+      ],
+    );
     assert.ok(calls.some((c) => c.method === "PATCH"));
     // The only org-level property writes are the two stamps: the version
     // cleared before the converge, then both written together. No schema
@@ -2201,10 +2295,11 @@ test("a stamp write that rejects still rejects the sweep, after the cleanup ran 
   assert.deepEqual(deletionsIn(events), ["delete fixture-due", "delete fixture-current"]);
 });
 
-test("the cleanup runs on every managed repo whose settings file was read, and on no other", async () => {
+test("the cleanup runs on every managed repo whose settings file and file list were read, and on no other", async () => {
   const { events, sweep } = cleanupOrg([
     { repo: "fixture-unmanaged", mode: "opt-out" },
     { repo: "fixture-unreadable" },
+    { repo: "fixture-unlisted" },
     { repo: "fixture-converge-fails" },
     { repo: "fixture-clear-fails", clearFails: true },
   ]);
@@ -2213,6 +2308,10 @@ test("the cleanup runs on every managed repo whose settings file was read, and o
     readRepoConfig: (repo) => {
       if (repo === "fixture-unreadable") throw new Error("invalid JSON");
       return { config: {} };
+    },
+    dependabotYmlIsCurrent: (repo) => {
+      if (repo === "fixture-unlisted") throw new Error("truncated");
+      return true;
     },
     converge: (repo) => {
       if (repo === "fixture-converge-fails") throw new Error("boom");
@@ -2302,10 +2401,11 @@ async function cliSummary(routes, env = {}) {
   }
 }
 
-test("the CLI names a repo with a cleanup warning in its summary, and exits zero", async () => {
-  // Answers the requests a sweep of one stamped repo makes, with a 500 on
-  // the analyses list.
-  const routes = [
+// Answers the requests a sweep of one stamped repo makes, with a 500 on the
+// analyses list. `routes` are matched ahead of the ones that do.
+function currentRepoRoutes(routes = []) {
+  return [
+    ...routes,
     ...APP_ROUTES,
     [/\/properties\/schema\//, 200, { default_value: "opt-in" }],
     [
@@ -2328,8 +2428,36 @@ test("the CLI names a repo with a cleanup warning in its summary, and exits zero
     ],
     [/\/code-scanning\/analyses\?/, 500, { message: "Server trouble." }],
     [/\/repos\/O\/fixture-current$/, 200, { default_branch: "main" }],
+    [/\/git\/trees\/heads%2Fmain\?/, 200, currentTree("O", "fixture-current")],
   ];
-  const summary = await cliSummary(routes);
+}
+
+test("the CLI exits non-zero when a stamped repo's default branch or file list cannot be read in full, naming both", async () => {
+  for (const [route, reason] of [
+    [[/\/repos\/O\/fixture-current$/, 500, {}], /Failed to read repo O\/fixture-current: 500/],
+    [[/\/git\/trees\//, 500, {}], /Failed to read tree heads\/main for O\/fixture-current: 500/],
+    [
+      [/\/git\/trees\//, 200, { tree: [], truncated: true }],
+      /Tree heads\/main for O\/fixture-current is truncated/,
+    ],
+  ]) {
+    // The server answers any request but these GETs with a 418, so a merge
+    // pass or a write would show in the failure's reason.
+    await assert.rejects(cliSummary(currentRepoRoutes([route])), (err) => {
+      assert.equal(err.code, 1);
+      const line = err.stdout
+        .split("\n")
+        .find((l) =>
+          l.startsWith("  fixture-current: failed, not converging — file list failed: "),
+        );
+      assert.match(line, reason);
+      return true;
+    });
+  }
+});
+
+test("the CLI names a repo with a cleanup warning in its summary, and exits zero", async () => {
+  const summary = await cliSummary(currentRepoRoutes());
   assert.match(summary, /^Sweep complete: .* 0 failed, .* 1 stale CodeQL deletion warning\(s\)/);
   assert.match(
     summary,
@@ -2352,7 +2480,7 @@ function cliDryRunSummary(routes = [], env = {}) {
     [/\/rulesets(\?|$)/, 200, []],
     [/\/git\/ref\/heads\/main$/, 200, { object: { sha: "base" } }],
     [/\/git\/ref\//, 404, {}],
-    [/\/git\/trees\/base/, 200, { tree: [], truncated: false }],
+    [/\/git\/trees\/(base|heads%2Fmain)\?/, 200, { tree: [], truncated: false }],
     [/\/code-scanning\/default-setup$/, 200, { state: "not-configured" }],
     [/\/code-scanning\/analyses\?/, 200, []],
     [/\/vulnerability-alerts$/, 404, {}],

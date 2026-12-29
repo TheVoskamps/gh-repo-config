@@ -7,7 +7,8 @@ settings and its `protect-main` and `protect-automerge-branches` rulesets
 through the API, and stamps the repo with this package's `version`, a
 hash of the org's `gh-repo-config.json`, and a hash of the repo's own
 optional settings file, `.github/gh-repo-config.json`. A repo is due when
-any of them has changed since its stamps.
+any of them has changed since its stamps, or when its
+`.github/dependabot.yml` is not the one the sweep would render.
 
 ## Commands
 

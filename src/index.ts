@@ -4,8 +4,8 @@
  * Slice 1 (issue #12) exposed a readable "current version." Slice 2
  * (issue #13) added the selection-loop walking skeleton: the sweep
  * that reads the selection/stamp org custom properties, applies
- * the precedence table + version, config-hash and settings-hash skip,
- * and stamps processed repos.
+ * the precedence table + version, config-hash, settings-hash and
+ * `dependabot.yml` skip, and stamps processed repos.
  * Slice 3 (issue #14) adds the real convergence pipeline
  * (`src/converge/`): rendering `dependabot.yml` plus the gate/guard
  * workflows and scripts from `assets/`, and writing them via the
@@ -137,6 +137,7 @@ export {
   assertDependabotCooldownExclude,
   assertAdditionalDependabotGroups,
   prAutomationIdentityTokens,
+  presentEcosystems,
   DEPENDABOT_ECOSYSTEMS,
   DEPENDABOT_REGISTRY_ECOSYSTEMS,
   DEFAULT_NAMED_DEPENDABOT_GROUPS,
@@ -173,6 +174,7 @@ export { reconcilePins, type TagCommitLookup } from "./converge/pin-reconcile.js
 
 export {
   convergeRepoFiles,
+  dependabotYmlIsCurrent,
   CONVERGE_BRANCH,
   type ConvergeOptions,
   type ConvergeResult,

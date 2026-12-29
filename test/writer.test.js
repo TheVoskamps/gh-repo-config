@@ -1,8 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import {
   ContentsClient,
   convergeRepoFiles,
+  dependabotYmlIsCurrent,
   buildDesiredFiles,
   readOrgCommunityFiles,
   COMMUNITY_FILE_PATHS,
@@ -198,6 +200,66 @@ test("no diff → no branch, no PR (complete no-op)", async () => {
     fetch.calls.some((c) => c.method !== "GET"),
     false,
   );
+});
+
+// The `package-ecosystem` of each entry of a rendered dependabot.yml.
+const ecosystemsIn = (text) =>
+  [...text.matchAll(/^ {2}- package-ecosystem: "(.*)"$/gm)].map((m) => m[1]);
+
+test("the default branch's file list decides the ecosystems dependabot.yml is written with", async () => {
+  const file = { sha: "s", mode: FILE_MODE.regular };
+  const treeEntries = {
+    "api/go.mod": file,
+    "node_modules/x/package.json": file,
+    infra: { ...file, type: "tree" },
+    // A submodule is no file, whatever its name.
+    "modules/vpc.tf": { sha: "c", mode: GITLINK_MODE, type: "commit" },
+  };
+  const fetch = fakeFetch([...readRoutes({ treeEntries }), ...writeRoutes()]);
+  await convergeRepoFiles(new ContentsClient({ token: "t", fetch }), OWNER, REPO, false);
+  const written = fetch.calls
+    .filter((c) => c.method === "POST" && c.url.endsWith("/git/blobs"))
+    .map((c) => Buffer.from(c.body.content, "base64").toString("utf8"))
+    .find((text) => text.includes("package-ecosystem:"));
+  assert.deepEqual(ecosystemsIn(written), ["github-actions", "gomod"]);
+});
+
+test("dependabotYmlIsCurrent compares the rendered file's blob hash with the file list's, in two requests", async () => {
+  const defaultBranch = "release/v1";
+  const options = { dependabotIgnore: ["left-pad"], repoConfig: {} };
+  const { content } = buildDesiredFiles(
+    { ...CTX, defaultBranch },
+    { ...options, repoPaths: ["package.json"] },
+  ).find((f) => f.path === ".github/dependabot.yml");
+  const sha = createHash("sha1")
+    .update(`blob ${Buffer.byteLength(content)}\0${content}`)
+    .digest("hex");
+  const dependabot = { ".github/dependabot.yml": { sha, mode: FILE_MODE.regular } };
+  const npm = { "package.json": { sha: "s", mode: FILE_MODE.regular } };
+  const check = async (treeEntries, checkOptions = options) => {
+    const fetch = fakeFetch([
+      { match: "/git/trees/", body: { tree: rawTree(treeEntries), truncated: false } },
+      { match: `/repos/${OWNER}/${REPO}`, body: { default_branch: defaultBranch } },
+    ]);
+    const client = new ContentsClient({ token: "t", fetch });
+    const current = await dependabotYmlIsCurrent(client, OWNER, REPO, checkOptions);
+    assert.deepEqual(
+      fetch.calls.map((c) => [c.method, c.url.slice(c.url.indexOf(REPO))]),
+      [
+        ["GET", REPO],
+        ["GET", `${REPO}/git/trees/heads%2Frelease%2Fv1?recursive=1`],
+      ],
+    );
+    return current;
+  };
+  assert.equal(await check({ ...dependabot, ...npm }), true);
+  assert.equal(await check(npm), false, "absent");
+  assert.equal(await check(dependabot), false, "rendered for an ecosystem the repo lost");
+  assert.equal(await check({ ...dependabot, ...npm, "go.mod": npm["package.json"] }), false);
+  assert.equal(await check({ ...dependabot, ...npm }, {}), false, "another config's render");
+  // A file that cannot be rendered is left to the converge to report.
+  const unrenderable = { namedDependabotGroups: { acme: [] } };
+  assert.equal(await check({ ...dependabot, ...npm }, unrenderable), false);
 });
 
 test("empty target → all files changed, blobs+tree+commit+ref+PR created", async () => {

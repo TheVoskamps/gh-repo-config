@@ -56,9 +56,10 @@ there.
 ## A repo receives the payloads plus what the converger makes configurable
 
 What a managed repo receives is this repo's payloads plus the
-configurability the converger defines at org and repo level. Two
-payloads are decided by the repo itself: the sweeper workflow, which
-lands on one repo per org, by the repo's identity, and each
+configurability the converger defines at org and repo level. The payloads
+decided by the repo itself are the sweeper workflow, which lands on one
+repo per org, by the repo's identity; `dependabot.yml`, whose ecosystem
+entries are the ones the repo's file list has files for; and each
 seed-if-absent community file, such as `LICENSE`, by the repo's
 visibility and its tree — it is written only on a public repo, and
 skipped, never overwritten, wherever the repo already holds a copy at the

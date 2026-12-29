@@ -185,8 +185,9 @@ function runScript(script, cwd, arg, env = process.env) {
 
 test("a setting changes only the files its key governs, and an absent key none", () => {
   const changed = (repoConfig) => {
-    const standard = buildDesiredFiles(CTX);
-    return buildDesiredFiles(CTX, { repoConfig })
+    const repoPaths = ["package.json"];
+    const standard = buildDesiredFiles(CTX, { repoPaths });
+    return buildDesiredFiles(CTX, { repoPaths, repoConfig })
       .filter((f, i) => {
         assert.equal(f.path, standard[i].path);
         return f.content !== standard[i].content;

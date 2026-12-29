@@ -1,9 +1,7 @@
-# Per-ecosystem Dependabot block, rendered once per SUPPORTED ecosystem
-# (the full armed set, not just the detected ones) and concatenated into
-# __DEPENDABOT_ECOSYSTEMS__ in dependabot.yml. Dependabot no-ops on an
-# ecosystem whose manifest is absent, so arming the full set costs only a
-# longer file and covers a new manifest the moment it lands, save for an
-# npm one outside a repo's own `dependabot-npm-directories`.
+# Per-ecosystem Dependabot block, rendered once per ecosystem the repo has
+# files for, github-actions always among them, and concatenated into
+# __DEPENDABOT_ECOSYSTEMS__ in dependabot.yml. An ecosystem the repo has no
+# files for gets no block, since Dependabot fails its run for one.
 #
 # This is the HARDENED generated baseline: cooldown soak,
 # versioning-strategy, recursive directory coverage, semver-major
@@ -11,7 +9,7 @@
 # schedules. Several values vary BY ECOSYSTEM CLASS (npm/pip vs docker
 # vs github-actions vs the rest), so the variant parts are placeholders
 # that renderEcosystemBlock in src/converge/render.ts resolves per
-# ecosystem, as the Placeholders list below states for EVERY armed
+# ecosystem, as the Placeholders list below states for EVERY
 # ecosystem class. A wrong variant (e.g. `versioning-strategy` on docker)
 # makes Dependabot reject the whole config, so the per-class resolution
 # must be correct for each ecosystem. Do NOT hard-code one ecosystem's
@@ -123,9 +121,7 @@
 # lockstep/stack group — codeql-action, aws-cdk, vite-toolchain,
 # fastapi-stack, sqlalchemy-stack, auth-stack, aws-sdk, test-stack —
 # rendered IDENTICALLY into every ecosystem's block, not just the
-# ecosystem the group's patterns target. This is the same
-# arm-everything-unconditionally principle as
-# `__DEPENDABOT_ECOSYSTEMS__` itself: every managed repo of an org
+# ecosystem the group's patterns target. Every managed repo of an org
 # carries the same named groups, so there is no per-ecosystem selection
 # among them. A named group whose patterns match no dependency in a given
 # ecosystem is inert there (no PR, no error).

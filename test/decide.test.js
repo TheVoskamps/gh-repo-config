@@ -128,6 +128,19 @@ test("a repo is due when its settings file's hash differs from the stamped one, 
   );
 });
 
+test("a managed repo with current stamps is due when its dependabot.yml is not the rendered one", () => {
+  for (const [mode, current, action] of [
+    ["opt-in", true, "skip-current"],
+    ["opt-in", false, "converge"],
+    ["opt-out", false, "skip-unmanaged"],
+  ]) {
+    const props = { mode, version: formatStamp(V, HASH), repoFileHash: HASH };
+    const args = [V, HASH, HASH, current];
+    assert.equal(decideRepo(props, "opt-in", ...args).action, action);
+    assert.equal(decideRepoFromRaw(props, "opt-in", ...args).action, action);
+  }
+});
+
 test("a differing settings hash leaves an unmanaged repo alone, and decideRepoFromRaw passes it through", () => {
   const props = { version: V, repoFileHash: HASH };
   const action = (mode, current) =>
