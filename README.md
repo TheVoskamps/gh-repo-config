@@ -447,6 +447,10 @@ These choices shape the job:
   that a newer push replaces loses nothing.
 - **The checkout holds the full history,** because `changeset version`
   looks up the commit that added each changeset.
+- **`changeset version` starts without a GitHub token.** It runs code
+  from the repo's dependencies and versioning needs no token, so the
+  job gives it none. A changelog plugin that needs a GitHub token
+  therefore does not work with this workflow.
 
 #### The REST-merge pass merges the Version PR
 

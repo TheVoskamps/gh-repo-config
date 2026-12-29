@@ -622,10 +622,25 @@ regen processes do. The job mints its App token after the install, so
 the install cannot read it. The install does read the CodeArtifact
 token, which it needs to resolve.
 
-The steps after the install are not started that way: the one that
-runs `changesets/action`, and through it the repo's `changeset version`,
-has the AWS session and the OIDC request variables in its environment,
-and is given the App token.
+The step after the mint runs `changesets/action`, which starts the
+repo's `changeset version`, and with it code from the repo's
+dependencies. Versioning needs no credential, so that command starts
+without:
+
+- the AWS session;
+- the OIDC request variables;
+- the runner's token, `ACTIONS_RUNTIME_TOKEN`, which the runner gives a
+  JavaScript action and whose value is that of the OIDC request token;
+- the App's token, which `changesets/action` holds as `GITHUB_TOKEN`
+  and as its `github-token` input.
+
+That is a statement about what the command starts with, and no more.
+`changesets/action` needs the App's token itself, for the commit and
+the pull request, and its own process still holds every credential
+above. It runs as the same user as the command, so code that looks for
+them there may find them. The command can also still read the
+CodeArtifact token, through the package-manager configuration the
+CodeArtifact step wrote.
 
 A failed role assumption fails the run, since the job has no work that
 goes on without the install.
