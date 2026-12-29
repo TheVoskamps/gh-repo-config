@@ -615,12 +615,12 @@ the files, the settings, the rulesets and default setup at
 not-configured are in place whether or not the old configurations are
 gone. It therefore runs last in every sweep, after the merges and the
 stamps, on every managed repo whose settings file, default branch and
-file list were read, a repo already stamped current included:
+file list were read, a repo the sweep skips included:
 
 - after the stamps, so it cannot hold one back;
 - after the merges, so it sees a workflow that a converger pull request
   merged in that sweep put on the default branch;
-- on stamped repos, since a stamped repo is not converged again and
+- on a repo the sweep skips, since a skipped repo is not converged and
   nothing else would retry a deletion that failed.
 
 It writes no stamp and leaves a repo's stamps as they are.
