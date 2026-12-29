@@ -239,8 +239,8 @@ const RENDERED_AT_PATH: readonly { asset: string; path: string }[] = [
  * oxfmt formats each file under the nearest config above it, so the
  * config at `.github/.oxfmtrc.json` governs everything under `.github/`
  * whatever the repo's root config says, and it ignores every file there.
- * A repo's own style therefore never fails its format check on a payload,
- * and its formatter never rewrites one.
+ * A repo's own style therefore never fails its format check on a payload
+ * under `.github/`, and its formatter never rewrites one there.
  */
 const VERBATIM_AT_PATH: readonly { asset: string; path: string }[] = [
   {
