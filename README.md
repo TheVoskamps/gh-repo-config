@@ -74,8 +74,8 @@ default branch already holds everything the converger would write, after
 the reconcile of `uses:` pins. A converge that finds them converged
 writes no commit and opens no pull request, and closes the pull request
 an earlier run left open: it was rendered from an earlier config,
-release or state of the repo's own settings file, and merging it would
-undo the state that run found converged.
+release, state of the repo's own settings file or file list of the repo,
+and merging it would undo the state that run found converged.
 
 A converge that finds its pull request open, and still has files to
 change, replaces a description that is not the one it renders, a hand
@@ -169,13 +169,14 @@ would add toil, not scrutiny. The required checks on each converger
 pull request are what still bind: a red check leaves the pull request
 open, which is the escalation to a human.
 
-On a repo stamped current, the sweep does not merge a pull request on
-the work branch, whatever its checks say. No converge runs there, so the
-sweep leaves that pull request open until the repo is next converged,
-when the converge closes it or brings it to that run's files. The stamp
-says the default branch already holds the current files, so such a
-pull request, an obsolete one someone reopened for instance, could only
-replace them, and the stamp would keep every later sweep from noticing.
+On a repo the sweep skips, it does not merge a pull request on the work
+branch, whatever its checks say. No converge runs there, so the sweep
+leaves that pull request open until the repo is next converged, when the
+converge closes it or brings it to that run's files. The stamps say the
+default branch already holds the current files, so such a pull request,
+an obsolete one someone reopened for instance, could only replace them,
+and the stamps would keep every later sweep from noticing any replaced
+file but `.github/dependabot.yml`.
 
 That hold is the sweep's alone. The `auto-enable-automerge` workflow
 each managed repo carries enables GitHub's native auto-merge on a pull
@@ -229,13 +230,17 @@ The sweep skips a repo when all of these hold:
 - that stamp carries the current hash of the org's
   `gh-repo-config.json`;
 - its settings-file stamp is the hash of the file as it now is, or is
-  unset where the repo has no file.
+  unset where the repo has no file;
+- the `.github/dependabot.yml` on its default branch is, byte for byte,
+  the one the sweep would render.
 
 A new release and a config edit therefore each make every managed repo
 due, and an org's config change needs no converger release to take
 effect. Adding, editing or deleting one repo's settings file makes that
-repo alone due. The version stamp is one value across every repo a sweep
-converges, and the settings-file stamp is each repo's own.
+repo alone due, and so does a `.github/dependabot.yml` that is absent or
+is not the rendered one, which no stamp records. The version stamp is
+one value across every repo a sweep converges, and the settings-file
+stamp is each repo's own.
 
 The config hash sits in semver build metadata, which the version
 comparison ignores, so a release that knows nothing of the hash still
@@ -269,6 +274,61 @@ property the sweep would converge every due repo and stamp none of them.
 A custom property is queryable across the org in one paginated call and
 survives churn in the repo's own tree, which a stamp kept in a file in
 the repo is not and does not.
+
+### `dependabot.yml` has an entry only for an ecosystem the repo has files for
+
+Dependabot fails its run for a configured ecosystem the repo has no
+files for. On 2026-12-28 this repo's `dependabot.yml` listed every
+ecosystem the converger knows, and Dependabot started one run per entry.
+The `github-actions` and npm runs succeeded and every other run failed,
+the cargo one with:
+
+```text
+ERROR <job_1830554330> Error during file fetching; aborting: /**/* not found
+```
+
+Such failures recur on every scheduled run, and a real one, such as a
+registry Dependabot cannot log in to, looks the same among them. The
+sweep therefore renders the `github-actions` entry on every repo, and
+the entry of each other ecosystem only where the repo's default branch
+holds a file of it:
+
+| Ecosystem | Files |
+| --- | --- |
+| `bundler` | `Gemfile`, `gems.rb`, `*.gemspec` |
+| `cargo` | `Cargo.toml` |
+| `composer` | `composer.json` |
+| `docker` | `*Dockerfile`, `*Dockerfile.*`, `*.dockerfile`, `Containerfile` |
+| `gomod` | `go.mod`, `go.work` |
+| `gradle` | `build.gradle`, `build.gradle.kts` |
+| `maven` | `pom.xml` |
+| `npm` | `package.json` |
+| `pip` | `pyproject.toml`, `Pipfile`, `setup.py`, `setup.cfg`, and any path that contains `requirements` and ends in `.txt` or `.in` |
+| `terraform` | `*.tf`, `*.hcl` |
+
+A name without a `*` is a file's whole name, in any directory. A file
+under a `node_modules/`, `cdk.out/` or `.build/` directory at any depth
+never counts, since such a tree is generated or vendored and says
+nothing of the repo's own ecosystems.
+
+Nothing about a repo's ecosystems is configured or stored. A repo gains
+or drops one in a commit of its own, with no converger release and no
+config edit, so no stamp can say whether its `dependabot.yml` still
+fits. On every run, for every managed repo whatever its stamps, the
+sweep reads the default branch's name and that branch's recursive file
+list, renders the file from the list, and compares the render's git blob
+hash with the one the list carries for the file in place. That is two
+requests per repo and no file content. A repo whose file is absent or
+differs is due, so the next sweep adds the entry of an ecosystem the
+repo gained, removes that of one it dropped, and puts back a hand edit.
+
+A repo whose default branch or file list cannot be read, or whose file
+list GitHub returns truncated, is failed. The sweep writes nothing to
+it: no file, setting, ruleset or stamp. It does not merge the repo's
+open converger pull request either. The other repos are still swept,
+the run exits non-zero, and the next sweep tries the repo again. A
+partial list could lack the only file of an ecosystem the repo has, and
+a render from it would drop that ecosystem's entry.
 
 ### A failed concern does not stop the others
 
@@ -554,8 +614,8 @@ The deletion is cleanup, and nothing the sweep delivers depends on it:
 the files, the settings, the rulesets and default setup at
 not-configured are in place whether or not the old configurations are
 gone. It therefore runs last in every sweep, after the merges and the
-stamps, on every managed repo whose settings file was read, a repo
-already stamped current included:
+stamps, on every managed repo whose settings file, default branch and
+file list were read, a repo already stamped current included:
 
 - after the stamps, so it cannot hold one back;
 - after the merges, so it sees a workflow that a converger pull request
