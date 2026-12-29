@@ -626,6 +626,34 @@ Visibility is not part of what makes a repo due. A repo made public
 gets the community files at its next converge, not at the moment its
 visibility changes.
 
+### oxfmt skips everything under `.github/` on a managed repo
+
+The payload files are written in one style, the same on every repo, so
+a managed repo that formats with oxfmt under a style of its own, such
+as `singleQuote`, would fail its own format check on them. Where that
+check is required, the converger pull request would never merge, and
+the repo would never be stamped. Where it is not, the repo's formatter
+would rewrite the payload files and the next converge would put them
+back.
+
+Every managed repo therefore receives `.github/.oxfmtrc.json`, an oxfmt
+config whose one setting ignores every file below it. oxfmt formats
+each file under the nearest config above it, so this config, not the
+repo's root config, governs `.github/`, and oxfmt skips everything
+there. A payload file a later release adds under `.github/` is covered
+with no change to the config.
+
+The config cannot tell a payload file from one the repo wrote, so the
+repo's own files under `.github/`, such as its CI workflow, are not
+format-checked or formatted by oxfmt either.
+
+The file is the same on every repo, and is written whether or not the
+repo uses oxfmt, since a repo that does not is unaffected by it. It
+takes effect only under an oxfmt that reads a nested config: with oxfmt
+0.84.0, on a repo whose root config sets `singleQuote`,
+`oxfmt --check` fails on the payload files without the file and passes
+with it.
+
 ### dasel ships as a pinned installer a repo runs itself
 
 A CI script that reads TOML, YAML or JSON needs a parser, and one

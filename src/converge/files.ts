@@ -41,12 +41,10 @@
  *   (`repo-settings.ts`). `dependabot.yml` under `.github/` is the other
  *   bespoke-path rendered file, whose own render takes the repo's npm
  *   directories.
- * - **verbatim `.yml` at a fixed non-workflow path** — shipped
- *   byte-for-byte, non-executable, at a bespoke path. The composite
- *   action `.github/actions/codeartifact-auth/action.yml` is the only
- *   one today: it carries nothing per-repo (everything repo-specific
- *   arrives at call time in its `role` input), so there is nothing to
- *   render.
+ * - **verbatim file at a fixed non-workflow path** — shipped
+ *   byte-for-byte, non-executable, at a bespoke path, because it carries
+ *   nothing per-repo and so has nothing to render (see
+ *   {@link VERBATIM_AT_PATH}).
  * - **`.sh` scripts** — shipped executable (mode `100755`) under
  *   `.github/scripts/`, byte-for-byte but for the repo's own settings a
  *   script carries a slot for (`repo-settings.ts`). Scripts are never
@@ -228,21 +226,28 @@ const RENDERED_AT_PATH: readonly { asset: string; path: string }[] = [
  * through the render path would advertise a per-repo variability it does
  * not have.
  *
- * The `codeartifact-auth` composite action is the only entry today.
- * Consumers call it as `uses: ./.github/actions/codeartifact-auth`, so
- * the directory name is part of its contract; the asset is stored under
+ * Consumers call the `codeartifact-auth` composite action as
+ * `uses: ./.github/actions/codeartifact-auth`, so the directory name is
+ * part of its contract; the asset is stored under
  * the distinguishing flat name `codeartifact-auth-action.yml` because
  * `assets/` is a flat directory (see `assets.ts`'s `readAssetText`) and
  * a bare `action.yml` there would say nothing about which action it is.
  * The action deliberately carries no per-repo values: everything
  * repo-specific arrives at call time in its `role` input, fed from the
  * `CODEARTIFACT_ROLE` variable (org-level default, repo-level override).
+ *
+ * oxfmt formats each file under the nearest config above it, so the
+ * config at `.github/.oxfmtrc.json` governs everything under `.github/`
+ * whatever the repo's root config says, and it ignores every file there.
+ * A repo's own style therefore never fails its format check on a payload
+ * under `.github/`, and its formatter never rewrites one there.
  */
 const VERBATIM_AT_PATH: readonly { asset: string; path: string }[] = [
   {
     asset: "codeartifact-auth-action.yml",
     path: ".github/actions/codeartifact-auth/action.yml",
   },
+  { asset: "oxfmtrc.json", path: ".github/.oxfmtrc.json" },
 ];
 
 /**
@@ -467,7 +472,7 @@ export function sweeperPolicyReleasesHold(
  *
  * The returned list is stable-ordered (dependabot, then workflows, then
  * the sweeper workflow when this repo is the sweeper, then
- * rendered-at-path config, then verbatim-at-path YAML, then scripts,
+ * rendered-at-path config, then verbatim-at-path files, then scripts,
  * then community files, each in declaration order) so a diff / commit is
  * deterministic.
  *
@@ -577,7 +582,7 @@ export function buildDesiredFiles(
     });
   }
 
-  // Verbatim YAML at fixed non-workflow paths (the codeartifact-auth
+  // Verbatim files at fixed non-workflow paths (e.g. the codeartifact-auth
   // composite action at .github/actions/codeartifact-auth/action.yml —
   // the exact path its `uses: ./.github/actions/codeartifact-auth`
   // callers reference). No render, nothing per-repo to substitute.

@@ -78,7 +78,7 @@ const COMMUNITY_CONTENT = {
   "PRIOR_ART.md": "# Prior art\n\nNone recorded.\n",
 };
 
-test("buildDesiredFiles emits dependabot + codeql + pr-automation workflow/config + gate/guard workflows + the codeartifact-auth action + scripts + community files", () => {
+test("buildDesiredFiles emits dependabot + codeql + pr-automation workflow/config + gate/guard workflows + the codeartifact-auth action + the oxfmt config + scripts + community files", () => {
   const files = buildDesiredFiles(CTX, { communityFiles: COMMUNITY_CONTENT });
   const paths = files.map((f) => f.path);
   assert.deepEqual(paths, [
@@ -93,6 +93,7 @@ test("buildDesiredFiles emits dependabot + codeql + pr-automation workflow/confi
     ".github/workflows/version-pr.yml",
     ".github/codeql/codeql-config.yml",
     ".github/actions/codeartifact-auth/action.yml",
+    ".github/.oxfmtrc.json",
     ".github/scripts/dependency-install-gate.sh",
     ".github/scripts/dependency-pinned-gate.sh",
     ".github/scripts/test-dependency-pinned-gate.sh",
@@ -539,6 +540,17 @@ test("the codeartifact-auth action carries no per-repo tokens to render", () => 
   const b = buildDesiredFiles({ org: "P", repo: "s", defaultBranch: "main" });
   const pick = (files) => files.find((f) => f.path === CODEARTIFACT_ACTION_PATH).content;
   assert.equal(pick(a), pick(b));
+});
+
+test("the oxfmt config ships verbatim on every repo and only ignores every file below .github/", () => {
+  for (const ctx of [CTX, { org: "O", repo: "r", defaultBranch: "trunk" }]) {
+    const config = buildDesiredFiles(ctx).find((f) => f.path === ".github/.oxfmtrc.json");
+    assert.ok(config, ".github/.oxfmtrc.json present");
+    assert.equal(config.content, readAssetText("oxfmtrc.json"));
+    assert.equal(config.executable, false);
+    assert.equal(config.honoredLocations, undefined);
+    assert.deepEqual(JSON.parse(config.content), { ignorePatterns: ["**"] });
+  }
 });
 
 test("the install gate calls the codeartifact-auth action at the path it ships to", () => {
