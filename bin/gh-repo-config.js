@@ -5,13 +5,13 @@
 //   version  — print the converger's current version (slice 1, #12).
 //   sweep    — run the selection-loop sweep over an org, reading the
 //              org custom properties that drive it, applying the
-//              precedence table + version, config-hash and
-//              settings-hash skip, converging each due repo's files,
+//              precedence table + version, config-hash, settings-hash
+//              and `dependabot.yml` skip, converging each due repo's files,
 //              GHAS/merge-button settings, do-not-merge label and
 //              rulesets, stamping processed repos, merging the
 //              converger's own green open PRs, and deleting the stale CodeQL
 //              configurations of every managed repo whose settings
-//              file was read. Reads config from
+//              file and file list were read. Reads config from
 //              the environment (GH_REPO_CONFIG_ORG, GH_REPO_CONFIG_TOKEN,
 //              GH_REPO_CONFIG_APP_SLUG, GH_REPO_CONFIG_FILE — the
 //              per-org config file — optional
