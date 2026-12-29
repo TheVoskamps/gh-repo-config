@@ -4,11 +4,8 @@
  *
  * Slice 2 of the org-wide repo-configuration fan-out (issue #13). This
  * module answers the managed-or-not question only; the separate skip
- * question ("is this managed repo already at the current release, org
- * config and settings file of its own?") is answered in
- * `../stamp/decide.ts`, which compares the stamped config hash and
- * settings-file hash itself and the stamped version through
- * `../version-compare.ts`, and combines the answer with this one.
+ * question ("is this managed repo already current?") is answered in
+ * `../stamp/decide.ts`, which combines the answer with this one.
  *
  * Selection reads exactly one property, `gh-repo-config-mode` (issue
  * #68). Its per-repo value and its schema `default_value` speak the same

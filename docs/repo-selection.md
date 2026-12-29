@@ -71,8 +71,10 @@ Sweep of <org>: version=<version>, default=opt-out (gh-repo-config-mode default_
   <repo>: converge — managed, stamp (unset) behind <version>
   <repo>: converge — managed, stamp <stamp> does not carry the current config hash <hash>
   <repo>: converge — managed, settings file hash <hash> differs from the stamped <hash>
+  <repo>: converge — managed, .github/dependabot.yml is not the one the sweep would render
   <repo>: skip-current — managed, stamp <stamp> is current (<version>+cfg.<hash>)
   <repo>: failed, not converging — settings file failed: <error>
+  <repo>: failed, not converging — file list failed: <error>
 ```
 
 A repo's decision is `skip-unmanaged`, `skip-current`, or `converge`,
@@ -92,13 +94,24 @@ applies, in this order:
   added, edited or deleted since the repo's last completed converge. The
   first hash reads `(no file)` where the repo has none, and the second
   `(unset)` where the repo carries no such stamp.
+- `.github/dependabot.yml is not the one the sweep would render` — the
+  stamps are current, and the file on the repo's default branch is
+  absent or differs from the render: the repo gained or dropped a
+  package ecosystem, or the file was edited by hand.
 - `is current (<stamp>)` — the parenthesis is the version stamp this
-  sweep writes. The repo's settings-file stamp matches its file as well.
+  sweep writes. The repo's settings-file stamp matches its file as well,
+  and its `.github/dependabot.yml` is the one the sweep would render.
 
-A managed repo whose settings file cannot be read, or is invalid, gets
-no decision. Its line reads `failed, not converging`, and `<error>`
-names the repo, the file and, where one is at fault, the key. The sweep
-writes nothing to that repo, and the run exits non-zero.
+A managed repo gets no decision when a read its decision needs fails.
+Its line reads `failed, not converging`, then which read failed:
+
+- `settings file failed` — the repo's settings file cannot be read, or
+  is invalid. `<error>` names the repo, the file and, where one is at
+  fault, the key.
+- `file list failed` — the repo's default branch or that branch's file
+  list cannot be read, or GitHub returned the list truncated.
+
+The sweep writes nothing to that repo, and the run exits non-zero.
 
 A sweep on an org that does not define `gh-repo-config-repo-file-hash`
 logs none of this. It fails before it reads any repo, dry run included,
@@ -206,7 +219,7 @@ its `converge` line, the repo logs one of these:
 
 The dry run also logs each open PR the converger App authored on a
 managed repo, except one the repo's line above says would be closed and
-any on a repo whose settings file failed, as
+any on a repo whose line reads `failed, not converging`, as
 `<repo>#<N>: <outcome> — <reason>`, settled as the real run would leave
 it: in the draft state that run would set and, where it would move the
 branch, on the commit it would move it to. A PR the real run would open

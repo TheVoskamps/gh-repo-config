@@ -1,27 +1,26 @@
 /**
  * Public entry point for the converger package.
  *
- * Slice 1 (issue #12) exposed a readable "current version." Slice 2
- * (issue #13) added the selection-loop walking skeleton: the sweep
- * that reads the selection/stamp org custom properties, applies
- * the precedence table + version, config-hash and settings-hash skip,
- * and stamps processed repos.
- * Slice 3 (issue #14) adds the real convergence pipeline
- * (`src/converge/`): rendering `dependabot.yml` plus the gate/guard
- * workflows and scripts from `assets/`, and writing them via the
- * git-data API (`src/github/contents.ts`). Slice (issue #15) adds the
- * GHAS / repo-security and merge-button settings convergence step
- * (`src/converge/ghas.ts`, `src/github/settings.ts`) — pure API
- * mutations, no files, no PR. Slice (issue #16, absorbing #17)
- * completes the protection convergence: the CodeQL payload set
- * (`src/converge/files.ts`, rendered through the #14 pipeline), the
- * server-side CodeQL default-setup off (`src/converge/default-setup.ts`,
- * `src/github/code-scanning.ts`), and the `protect-main` ruleset
- * (`src/converge/ruleset.ts`, `src/github/rulesets.ts`) — the latter two
- * pure API mutations, with the ruleset asserted only after the repo's
- * file convergence has reached the default branch (the ordering gate
- * in `src/sweep.ts`). The `protect-automerge-branches` ruleset, converged
- * by the same two modules, waits for nothing.
+ * The sweep (`src/sweep.ts`) reads the selection/stamp org custom
+ * properties, applies the precedence table + version, config-hash,
+ * settings-hash and `dependabot.yml` skip, converges each due repo, and
+ * stamps the converged ones. The convergence steps are:
+ *
+ * - Files (`src/converge/files.ts`, `src/converge/writer.ts`): render the
+ *   payloads under `assets/` and write them via the git-data API
+ *   (`src/github/contents.ts`).
+ * - GHAS / repo-security and merge-button settings
+ *   (`src/converge/ghas.ts`, `src/github/settings.ts`): pure API
+ *   mutations, no files, no PR.
+ * - CodeQL default setup, turned off server-side
+ *   (`src/converge/default-setup.ts`, `src/github/code-scanning.ts`): a
+ *   pure API mutation.
+ * - The do-not-merge label (`src/github/labels.ts`): a pure API mutation.
+ * - The `protect-main` and `protect-automerge-branches` rulesets
+ *   (`src/converge/ruleset.ts`, `src/github/rulesets.ts`): pure API
+ *   mutations. `protect-main` is asserted only after the repo's file
+ *   convergence has reached the default branch (the ordering gate in
+ *   `src/sweep.ts`); `protect-automerge-branches` waits for nothing.
  */
 export { CURRENT_VERSION, PACKAGE_NAME } from "./version.js";
 
@@ -137,6 +136,7 @@ export {
   assertDependabotCooldownExclude,
   assertAdditionalDependabotGroups,
   prAutomationIdentityTokens,
+  presentEcosystems,
   DEPENDABOT_ECOSYSTEMS,
   DEPENDABOT_REGISTRY_ECOSYSTEMS,
   DEFAULT_NAMED_DEPENDABOT_GROUPS,
@@ -173,6 +173,7 @@ export { reconcilePins, type TagCommitLookup } from "./converge/pin-reconcile.js
 
 export {
   convergeRepoFiles,
+  dependabotYmlIsCurrent,
   CONVERGE_BRANCH,
   type ConvergeOptions,
   type ConvergeResult,

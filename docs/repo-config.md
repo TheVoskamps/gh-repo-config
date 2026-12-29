@@ -88,6 +88,11 @@ of the standard `**/*`, which covers every directory. No other
 ecosystem's entry changes. Dependabot updates no npm manifest outside
 the listed directories, one added later included.
 
+The key sets the entry's directories and never adds the entry. The npm
+entry is rendered only where the repo's default branch holds a
+`package.json` outside every `node_modules/`, `cdk.out/` and `.build/`
+directory, whether or not that file is in a listed directory.
+
 ### `required-checks`
 
 Status check names the repo's `protect-main` ruleset requires, added to

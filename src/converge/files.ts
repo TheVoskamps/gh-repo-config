@@ -39,8 +39,8 @@
  *   workflow's `config-file:` line references), with the repo's own
  *   settings then put in the slots the asset carries
  *   (`repo-settings.ts`). `dependabot.yml` under `.github/` is the other
- *   bespoke-path rendered file, whose own render takes the repo's npm
- *   directories.
+ *   bespoke-path rendered file, whose own render takes the ecosystems the
+ *   repo has files for and the repo's npm directories.
  * - **verbatim file at a fixed non-workflow path** — shipped
  *   byte-for-byte, non-executable, at a bespoke path, because it carries
  *   nothing per-repo and so has nothing to render (see
@@ -64,6 +64,7 @@ import type { RepoConfig } from "../config/repo-config.js";
 import { DEFAULT_SWEEPER_UPDATE_POLICY, type SweeperUpdatePolicy } from "../config/org-config.js";
 import {
   assertNoUnresolvedTokens,
+  presentEcosystems,
   renderAutoRebaseSchedule,
   renderDependabotYml,
   renderPrAutomationTemplate,
@@ -200,6 +201,14 @@ const SWEEPER_WORKFLOW_ASSET = "sweeper-sweep.yml";
  * the tests.
  */
 export const SWEEPER_WORKFLOW_PATH = ".github/workflows/sweep.yml";
+
+/**
+ * Where {@link renderDependabotFile}'s content lands in a repo, a path
+ * Dependabot reads its config from. `dependabotYmlIsCurrent` looks the
+ * file up here too: a check at any other path than the one the converge
+ * writes would find every repo out of date on every sweep.
+ */
+export const DEPENDABOT_YML_PATH = ".github/dependabot.yml";
 
 /**
  * A rendered `.yml` asset that lands at a fixed non-workflow path (not
@@ -340,12 +349,18 @@ export interface SweeperOptions {
  * Everything {@link buildDesiredFiles} takes besides the per-repo
  * context: the per-org render inputs ({@link OrgRenderOptions}, each
  * with a baked default), the sweeper inputs ({@link SweeperOptions}),
- * the repo's own settings, and the community-file content, which has NO
- * baked default — its source is the target org's `.github` repo, read at
- * sweep time
+ * the repo's own settings and file paths, and the community-file content,
+ * which has NO baked default — its source is the target org's `.github`
+ * repo, read at sweep time
  * (`community.ts`), and an absent or empty map simply seeds nothing.
  */
 export interface DesiredFilesOptions extends OrgRenderOptions, SweeperOptions {
+  /**
+   * Every file path in the converging repo, relative to its root. They
+   * decide which ecosystems `dependabot.yml` has an entry for
+   * ({@link presentEcosystems}). Absent reads as a repo with no files.
+   */
+  readonly repoPaths?: readonly string[];
   /**
    * The org's community-file content by path (issue #90). Only the
    * paths in {@link COMMUNITY_FILE_PATHS} are consulted; a path absent
@@ -463,6 +478,25 @@ export function sweeperPolicyReleasesHold(
 }
 
 /**
+ * Render a repo's `dependabot.yml`, the file {@link buildDesiredFiles}
+ * emits at {@link DEPENDABOT_YML_PATH}. The render asserts its own
+ * templates resolved: an org-config value or one of the repo's npm
+ * directories, passed through verbatim, may hold a `__…__` run.
+ *
+ * @throws when {@link renderDependabotYml} does.
+ */
+export function renderDependabotFile(ctx: RepoContext, options: DesiredFilesOptions): string {
+  return renderDependabotYml(
+    readAssetText("dependabot.yml"),
+    readAssetText("ecosystem-block.yml"),
+    ctx,
+    presentEcosystems(options.repoPaths ?? []),
+    options,
+    options.repoConfig?.dependabotNpmDirectories,
+  );
+}
+
+/**
  * Build the full set of files the converger wants present in a target
  * repo, for the given per-repo context. Each rendered template's own
  * text is asserted free of unresolved tokens (an unresolved token
@@ -477,8 +511,8 @@ export function sweeperPolicyReleasesHold(
  * deterministic.
  *
  * @param ctx the per-repo substitution values.
- * @param options the per-org inputs and the repo's own settings, which
- *   default to none:
+ * @param options the per-org inputs and the repo's own settings and file
+ *   paths, which default to none:
  *   the render inputs pass through to the render pipeline, every one
  *   optional with a baked default, so omitting them yields the
  *   single-org rendered payload byte-for-byte; `communityFiles` is the
@@ -492,20 +526,10 @@ export function buildDesiredFiles(
   const files: DesiredFile[] = [];
   const repoConfig = options.repoConfig ?? {};
 
-  // dependabot.yml — composite ecosystem expansion under .github/. The
-  // render asserts its own templates resolved: an org-config value or one
-  // of the repo's npm directories, passed through verbatim, may hold a
-  // `__…__` run.
-  const dependabot = renderDependabotYml(
-    readAssetText("dependabot.yml"),
-    readAssetText("ecosystem-block.yml"),
-    ctx,
-    options,
-    repoConfig.dependabotNpmDirectories,
-  );
+  // dependabot.yml — composite ecosystem expansion under .github/.
   files.push({
-    path: ".github/dependabot.yml",
-    content: dependabot,
+    path: DEPENDABOT_YML_PATH,
+    content: renderDependabotFile(ctx, options),
     executable: false,
   });
 

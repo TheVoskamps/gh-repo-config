@@ -125,8 +125,11 @@ login.
      value, the default or a repo's own, lands when the repo is next
      converged: at the next converger release, after the next merged
      change to `gh-repo-config.json` or to the repo's own
-     `.github/gh-repo-config.json`, or at once after the repo's
-     `gh-repo-config-version` is cleared.
+     `.github/gh-repo-config.json`, at the next sweep that finds the
+     `.github/dependabot.yml` on the repo's default branch absent or not
+     the one it would render, as after the repo gains or drops a package
+     ecosystem, or at once after the repo's `gh-repo-config-version` is
+     cleared.
    - Org custom property `gh-repo-config-tag-on-version-merge`,
      optional: `true_false`, `required: true`, with a `default_value`
      of `false`. On a repo whose value is `true`, a push to the default

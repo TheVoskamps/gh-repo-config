@@ -16,8 +16,9 @@
  *   legitimately contain `__`-delimited words).
  * - {@link renderDependabotYml} performs the composite expansion of
  *   `__DEPENDABOT_ECOSYSTEMS__`: one rendered copy of
- *   `ecosystem-block.yml` per armed ecosystem, with the variant parts
- *   resolved per ecosystem *class* by {@link renderEcosystemBlock}.
+ *   `ecosystem-block.yml` per ecosystem {@link presentEcosystems} finds in
+ *   the repo's file list, with the variant parts resolved per ecosystem
+ *   *class* by {@link renderEcosystemBlock}.
  * - {@link renderPrAutomationTemplate} (issue #25) substitutes the
  *   PR-automation payload's placeholders: the three per-repo tokens
  *   {@link renderTemplate} already handles, {@link PR_AUTOMATION_CONSTANTS}
@@ -49,7 +50,7 @@ import { quoteScalar } from "./repo-settings.js";
 export interface OrgRenderOptions {
   /**
    * The org's named Dependabot groups (issue #88), rendered into every
-   * armed ecosystem's `groups:` map ahead of the `*-minor-and-patch`
+   * rendered ecosystem's `groups:` map ahead of the `*-minor-and-patch`
    * and {@link ACTIONS_MAJOR_GROUP} catch-alls. Defaults to
    * {@link DEFAULT_NAMED_DEPENDABOT_GROUPS}. An empty map renders no named
    * groups at all; a group whose pattern list is empty makes the render
@@ -57,8 +58,8 @@ export interface OrgRenderOptions {
    */
   readonly namedDependabotGroups?: NamedDependabotGroups;
   /**
-   * Groups rendered into every armed ecosystem's `groups:` map ahead of
-   * the effective named groups, which they add to rather than replace.
+   * Groups rendered into every rendered ecosystem's `groups:` map ahead
+   * of the effective named groups, which they add to rather than replace.
    * They come first because Dependabot puts a dependency in the first
    * group it matches, so an added group takes a dependency a named group
    * also matches. Checked by {@link assertAdditionalDependabotGroups}.
@@ -544,24 +545,55 @@ function spliceLines(
 }
 
 /**
- * The full Dependabot ecosystem set the converger arms, unconditionally,
- * on every managed repo. Kept sorted so the rendered blocks are
- * deterministic (a re-run is a byte-for-byte no-op, not a reorder
- * churn). `github-actions` is the always-armed floor.
+ * Each Dependabot ecosystem the converger renders → the pattern a
+ * repo-relative path matches when it is one of that ecosystem's files, or
+ * `null` for the one every repo is taken to have. The keys are sorted, and
+ * entries render in key order, so a render is deterministic.
  */
-export const DEPENDABOT_ECOSYSTEMS: readonly string[] = [
-  "bundler",
-  "cargo",
-  "composer",
-  "docker",
-  "github-actions",
-  "gomod",
-  "gradle",
-  "maven",
-  "npm",
-  "pip",
-  "terraform",
-] as const;
+const ECOSYSTEM_FILES: Readonly<Record<string, RegExp | null>> = {
+  bundler: /(^|\/)(Gemfile|gems\.rb|[^/]*\.gemspec)$/,
+  cargo: /(^|\/)Cargo\.toml$/,
+  composer: /(^|\/)composer\.json$/,
+  docker: /(^|\/)([^/]*Dockerfile(\.[^/]*)?|[^/]*\.dockerfile|Containerfile)$/,
+  "github-actions": null,
+  gomod: /(^|\/)go\.(mod|work)$/,
+  gradle: /(^|\/)build\.gradle(\.kts)?$/,
+  maven: /(^|\/)pom\.xml$/,
+  npm: /(^|\/)package\.json$/,
+  // A requirements file is matched on its whole path, so that
+  // `requirements/dev.txt` is one.
+  pip: /(^|\/)(pyproject\.toml|Pipfile|setup\.(py|cfg))$|requirements.*\.(txt|in)$/s,
+  terraform: /\.(tf|hcl)$/,
+};
+
+/**
+ * Every Dependabot ecosystem {@link presentEcosystems} can find in a repo,
+ * sorted. The list is read off the table {@link presentEcosystems} matches
+ * files against, so that {@link assertAdditionalDependabotGroups} reserves
+ * the catch-all group names of every ecosystem that can render.
+ */
+export const DEPENDABOT_ECOSYSTEMS: readonly string[] = Object.keys(ECOSYSTEM_FILES);
+
+/**
+ * Generated and vendored trees, whose files say nothing about the repo's
+ * own ecosystems. `assets/dependency-pinned-gate.sh`'s `EXCLUDE_RE` holds
+ * the same directories.
+ */
+const EXCLUDED_DIRECTORIES = /(^|\/)(node_modules|cdk\.out|\.build)\//;
+
+/**
+ * The {@link DEPENDABOT_ECOSYSTEMS} a repo has at least one file for, in
+ * that order, `github-actions` always among them. Dependabot fails a run
+ * for an entry whose ecosystem has no file in the repo.
+ *
+ * @param paths the repo's file paths, relative to its root.
+ */
+export function presentEcosystems(paths: readonly string[]): string[] {
+  const own = paths.filter((path) => !EXCLUDED_DIRECTORIES.test(path));
+  return Object.entries(ECOSYSTEM_FILES)
+    .filter(([, files]) => files === null || own.some((path) => files.test(path)))
+    .map(([ecosystem]) => ecosystem);
+}
 
 /**
  * A set of Dependabot private registries: registry name → its
@@ -574,7 +606,7 @@ export type DependabotRegistries = Readonly<
 >;
 
 /**
- * Each Dependabot registry `type` this converger accepts → the armed
+ * Each Dependabot registry `type` this converger accepts → the
  * ecosystems whose `updates:` block lists a registry of that type.
  */
 export const DEPENDABOT_REGISTRY_ECOSYSTEMS: Readonly<Record<string, readonly string[]>> = {
@@ -692,10 +724,9 @@ export type NamedDependabotGroups = Readonly<Record<string, readonly string[]>>;
  * its own registry through {@link OrgRenderOptions.namedDependabotGroups}
  * and this default is what renders when it does not.
  *
- * Rendered as ONE union block, identically, into every armed ecosystem's
- * `groups:` — not scoped per ecosystem. This mirrors the
- * arm-everything-unconditionally principle {@link DEPENDABOT_ECOSYSTEMS}
- * itself follows: every managed repo of an org carries the same groups.
+ * Rendered as ONE union block, identically, into every rendered
+ * ecosystem's `groups:` — not scoped per ecosystem, so every managed repo
+ * of an org carries the same groups.
  * A group whose patterns match nothing in a given ecosystem is inert
  * there (no PR, no error).
  *
@@ -910,10 +941,11 @@ const ACTIONS_MAJOR_GROUP = "github-actions-major";
 
 /**
  * Check that no `additional-dependabot-groups` name is one another
- * rendered group uses: an effective named group, any armed ecosystem's
- * `-minor-and-patch` or `-security` catch-all,
+ * rendered group uses: an effective named group, the `-minor-and-patch`
+ * or `-security` catch-all of any of {@link DEPENDABOT_ECOSYSTEMS},
  * {@link ACTIONS_MAJOR_GROUP}, or another additional group. A repeated
- * name would be a duplicate key in the `groups:` map.
+ * name would be a duplicate key in the `groups:` map. Every ecosystem
+ * counts, whichever a repo has, so a name is valid for all repos or none.
  * Both `parseOrgConfig` and {@link renderDependabotYml} run this.
  *
  * @param namedGroups the effective named groups, as in
@@ -1194,10 +1226,9 @@ function substituteBlockLine(placeholderLine: string, value: string): string {
 /**
  * Render the full `dependabot.yml` for a repo: expand
  * `__DEPENDABOT_ECOSYSTEMS__` in the outer template into one rendered
- * `ecosystem-block.yml` copy per armed ecosystem (sorted for
- * determinism), then substitute any per-repo tokens in the outer
- * template, and assert the result free of unresolved tokens (via
- * {@link assertNoUnresolvedTokens}).
+ * `ecosystem-block.yml` copy per ecosystem in `ecosystems`, then
+ * substitute any per-repo tokens in the outer template, and assert the
+ * result free of unresolved tokens (via {@link assertNoUnresolvedTokens}).
  *
  * Every registry name, field name and string value, every
  * `dependabot-ignore` and `dependabot-cooldown-exclude` pattern, and every
@@ -1212,6 +1243,8 @@ function substituteBlockLine(placeholderLine: string, value: string): string {
  * @param outerTemplate raw `dependabot.yml` payload (with comment header).
  * @param blockTemplate raw `ecosystem-block.yml` payload (with header).
  * @param ctx per-repo substitution values.
+ * @param ecosystems the ecosystems to render an entry for, in order: the
+ *   repo's {@link presentEcosystems}.
  * @param options per-org inputs; `namedDependabotGroups` defaults to
  *   {@link DEFAULT_NAMED_DEPENDABOT_GROUPS} when absent, and every other
  *   one read here to none.
@@ -1231,6 +1264,7 @@ export function renderDependabotYml(
   outerTemplate: string,
   blockTemplate: string,
   ctx: RepoContext,
+  ecosystems: readonly string[],
   options: OrgRenderOptions = {},
   npmDirectories?: readonly string[],
 ): string {
@@ -1276,7 +1310,7 @@ export function renderDependabotYml(
     .join("\n      ");
   const registries = options.dependabotRegistries ?? {};
   const blockBody = stripLeadingComments(blockTemplate);
-  const renderedBlocks = DEPENDABOT_ECOSYSTEMS.map((eco) =>
+  const renderedBlocks = ecosystems.map((eco) =>
     renderEcosystemBlock(
       blockBody,
       eco,
@@ -1292,7 +1326,7 @@ export function renderDependabotYml(
   );
   // Each block body already ends without a trailing newline; join with a
   // newline so the blocks concatenate cleanly under `updates:`.
-  const ecosystems = renderedBlocks.join("\n");
+  const updates = renderedBlocks.join("\n");
 
   // `__REGISTRIES_BLOCK__` sits alone on its line, which is dropped when
   // no registry is configured.
@@ -1306,7 +1340,7 @@ export function renderDependabotYml(
       return registriesBlock === "" ? [] : [substituteBlockLine(line, registriesBlock)];
     })
     .join("\n");
-  const withEcosystems = outerBody.split("__DEPENDABOT_ECOSYSTEMS__").join(ecosystems);
+  const withEcosystems = outerBody.split("__DEPENDABOT_ECOSYSTEMS__").join(updates);
   // The outer template may also carry the plain per-repo tokens.
   const rendered = renderTemplate(withEcosystems, ctx);
   assertNoUnresolvedTokens(rendered, ".github/dependabot.yml");

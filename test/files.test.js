@@ -116,6 +116,22 @@ test("buildDesiredFiles emits dependabot + codeql + pr-automation workflow/confi
   ]);
 });
 
+test("the repo's file paths decide the ecosystems of dependabot.yml and nothing else", () => {
+  const DEPENDABOT = ".github/dependabot.yml";
+  const ecosystemsOf = (files) =>
+    [
+      ...files
+        .find((f) => f.path === DEPENDABOT)
+        .content.matchAll(/^ {2}- package-ecosystem: "(.*)"$/gm),
+    ].map((m) => m[1]);
+  const others = (files) => files.filter((f) => f.path !== DEPENDABOT);
+  const bare = buildDesiredFiles(CTX);
+  const repo = buildDesiredFiles(CTX, { repoPaths: ["README.md", "api/go.mod", "package.json"] });
+  assert.deepEqual(ecosystemsOf(bare), ["github-actions"]);
+  assert.deepEqual(ecosystemsOf(repo), ["github-actions", "gomod", "npm"]);
+  assert.deepEqual(others(repo), others(bare));
+});
+
 test("buildDesiredFiles with no options renders the default named groups; an org registry replaces them in dependabot.yml only (issue #88)", () => {
   const dependabotOf = (files) => files.find((f) => f.path === ".github/dependabot.yml").content;
   const bare = buildDesiredFiles(CTX);
@@ -209,8 +225,11 @@ test("a registry name or value, or an ignore pattern, holding a __…__ run buil
     },
     dependabotIgnore: ["__GH_REPO__-internal", "__FOO__"],
   };
+  const repoPaths = ["package.json", "pyproject.toml"];
   const dependabotOf = (ctx) =>
-    buildDesiredFiles(ctx, options).find((f) => f.path === ".github/dependabot.yml").content;
+    buildDesiredFiles(ctx, { ...options, repoPaths }).find(
+      (f) => f.path === ".github/dependabot.yml",
+    ).content;
   const a = dependabotOf(CTX);
   assert.equal(dependabotOf({ org: "Other", repo: "else", defaultBranch: CTX.defaultBranch }), a);
   assert.match(a, /^ {4}"token": "\$\{\{secrets\.MY__NPM__TOKEN\}\}"$/m);
@@ -239,7 +258,7 @@ test("a per-repo token in a named group's name or pattern resolves per repo, as 
     ).content;
     assert.equal(
       content,
-      renderDependabotYml(readAssetText("dependabot.yml"), asTemplate, ctx, {
+      renderDependabotYml(readAssetText("dependabot.yml"), asTemplate, ctx, ["github-actions"], {
         namedDependabotGroups: {},
       }),
     );
