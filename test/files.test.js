@@ -3136,10 +3136,12 @@ test("the REST-merge pass merges the green, current Version PR, and no PR that o
 // the files `base`, or, with `late`, those and then the files `late`. PR N's
 // branch head-N, cut from `base`, has a commit of Dependabot's that writes
 // `files` and, for one with `own`, a commit of the job's that writes those.
-// A PR is `kind: "version"` for the Version PR, and `green: false` for a red
-// one. Returns the pass's stdout, main's commit, and `heads`: per PR,
-// undefined once its branch is deleted, else its commits on top of main, the
-// paths it changes against main, and its changeset file.
+// A PR is `kind: "version"` for the Version PR, whose branch is also
+// changeset-release/main, and `green: false` for a red one. Returns the pass's
+// stdout, main's commit, the `job` identity, and `heads`: per PR, undefined
+// once head-N is deleted, else `sha`, the head the pass was given, and, of
+// head-N after the pass, its tip's parent and message, its commits on top of
+// main, the paths it changes against main, and its changeset file.
 const runChangesetsOver = (prs, { base = {}, late, comment = false } = {}) => {
   const files = buildDesiredFiles(CTX);
   const rebase = files.find((f) => f.path === ".github/workflows/auto-rebase-prs.yml").content;

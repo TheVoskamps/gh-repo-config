@@ -49,9 +49,9 @@ on:
     # ONE SWEEP, SPLIT ONLY TO SAVE RUNS. Every scheduled tick runs the
     # whole job: the rebase pass, the lockfile-regen pass, and the
     # REST-merge pass, and no step reads which cron entry fired. So
-    # every tick rebases PRs that have fallen behind: human PRs in the
-    # rebase pass, and, in the REST-merge pass, Dependabot PRs that are
-    # green and that no person has taken over. It also
+    # every tick rebases PRs that have fallen behind: human PRs and the
+    # Version PR in the rebase pass, and, in the REST-merge pass,
+    # Dependabot PRs that are green and that no person has taken over. It also
     # merges whatever can merge: the REST-merge pass merges a Dependabot
     # PR that is green, current and not taken over, and a green, current
     # Version PR, and a human PR brought current merges through
@@ -298,6 +298,11 @@ on:
 #       `.changeset/config.json`, and, when private, `privatePackages`
 #       turns versioning on: it is off by default. A changeset naming a
 #       package outside the workspace makes every `changeset version` fail.
+#     - The pass reads pnpm-workspace.yaml with dasel. Where a PR that may
+#       need a changeset holds that file and no dasel is on PATH, as after a
+#       failed `Install dasel` or where the default branch tracks no Node
+#       lockfile, the pass neither pushes nor merges the PR, and one line in
+#       the log says so.
 #   No pass adds a changeset to anyone else's PR, or rejects one for having
 #   none.
 #
@@ -404,8 +409,9 @@ on:
 #   REST-merge passes still run. So they do where `Install dasel`,
 #   `Read the toolchain versions`, `Set up Node`, `Set up pnpm` or
 #   `Authenticate against CodeArtifact` fails: each continues on error,
-#   and a failure in any of the last four skips only this pass, as does
-#   a failed `Install dasel` that leaves the read no dasel. So they do
+#   and a failure in any of the last four skips only this pass. A failed
+#   `Install dasel` that leaves the read no dasel skips this pass too, and
+#   holds back the Dependabot PRs "Changesets" above names. So they do
 #   too where the default branch has no regen script, no
 #   toolchain-versions.sh or no install-dasel.sh: the job warns and skips
 #   this pass.
@@ -668,14 +674,16 @@ jobs:
 
       # toolchain-versions.sh reads version files with dasel, which the
       # runner image does not ship: both the read below and the regen
-      # script's read of each PR head's root pnpm need it on PATH. The
+      # script's read of each PR head's root pnpm need it on PATH. So does
+      # the REST-merge pass's read of a PR's pnpm-workspace.yaml. The
       # installer is the default-branch checkout's copy, run before any
       # pass checks out a PR head, and only where the read below runs;
       # where it does not, the regen script runs the copy taken above the
       # first time a PR head tracks a pnpm lockfile and no dasel is on
-      # PATH. A failure here stops no pass: where it leaves no dasel on
-      # PATH, the read below fails, which skips only the lockfile-regen
-      # pass.
+      # PATH. Where a failure here leaves no dasel on PATH, the read below
+      # fails, which skips the lockfile-regen pass, and the REST-merge pass
+      # leaves for a later run each Dependabot PR whose pnpm-workspace.yaml
+      # it has to read. The passes otherwise run.
       - name: Install dasel
         if: ${{ steps.node-lockfile.outputs.present == 'true' }}
         continue-on-error: true
@@ -1873,8 +1881,8 @@ jobs:
       # ruleset, a direct REST merge ENGAGES the bypass and waives the
       # review/code-owner requirement -- so a green Dependabot or
       # Version PR merges unattended, code-owned paths included. Native
-      # `--auto` does NOT engage bypass (it waits for the rules to be satisfied), which is why
-      # this pass uses the REST endpoint, not
+      # `--auto` does NOT engage bypass (it waits for the rules to be
+      # satisfied), which is why this pass uses the REST endpoint, not
       # enablePullRequestAutoMerge. Human PRs never reach the merge call
       # here; they go through auto-enable-automerge.yml's native
       # auto-merge path and the normal review + CODEOWNERS route.
@@ -2029,7 +2037,8 @@ jobs:
           # resolve_changeset <number> <commit>: set CHANGESET_PACKAGE to the
           # package a changeset must name on the Dependabot PR whose head
           # <commit> descends from the base, or to nothing where the PR needs
-          # none. Fails, saying so in the log, where it cannot tell.
+          # none. Fails, saying so in the log, where it cannot tell, as where
+          # <commit> holds a pnpm-workspace.yaml and no dasel is on PATH.
           resolve_changeset() {
             local number="$1" commit="$2" base="origin/$BASE_BRANCH" changed added config manifest workspace
             CHANGESET_PACKAGE=""
