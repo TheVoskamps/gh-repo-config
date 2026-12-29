@@ -53,7 +53,8 @@ on:
     # Version PR in the rebase pass, and, in the REST-merge pass,
     # Dependabot PRs that are green and that no person has taken over. It also
     # merges whatever can merge: the REST-merge pass merges a Dependabot
-    # PR that is green, current and not taken over, and a green, current
+    # PR that is green, current and not taken over, save one that
+    # "Changesets" below says it does not merge yet, and a green, current
     # Version PR, and a human PR brought current merges through
     # auto-enable-automerge.yml's native auto-merge. And it closes a PR
     # whose changes a rebase finds on the base, and a red or conflicting
@@ -294,7 +295,7 @@ on:
 #       none, one line in the log says so, and it merges without. Changesets
 #       versions it only where the package has a `name` and a `version`, is
 #       in the workspace (a pnpm-workspace.yaml with a `packages` list holds
-#       it only through a `.` entry), matches no `ignore` pattern of
+#       it only through a `.` or `./` entry), matches no `ignore` pattern of
 #       `.changeset/config.json`, and, when private, `privatePackages`
 #       turns versioning on: it is off by default. A changeset naming a
 #       package outside the workspace makes every `changeset version` fail.
