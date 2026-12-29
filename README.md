@@ -392,6 +392,137 @@ The ruleset differs from `protect-main` in these ways:
 - **No org-level ruleset stands in for it.** The sweep converges it on a
   repo whose default branch an org-level ruleset governs too.
 
+### A repo that uses changesets has its Version PR opened and merged
+
+Two pull requests that each bump a repo's version by hand pick the same
+next version and merge without a conflict on the line, so one bump is
+lost. With changesets each pull request instead adds a file of its own
+under `.changeset/`, and one later pull request, the Version PR, turns
+the pending files into the version and the changelog.
+
+A repo uses changesets when its default branch holds
+`.changeset/config.json`. Every managed repo receives the workflows
+that do the work below, and each tests for that file when it runs, so a
+repo without it does no changeset work. A repo that uses changesets
+must install with pnpm, pin pnpm in its root `package.json`, and have
+`@changesets/cli` 3 among its dependencies.
+
+What a merge does to the version depends on whose it is:
+
+| A merged change | Version bump |
+| --- | --- |
+| Only under `.github/**`, whoever made it | None. It ships with the next bump of other content |
+| Dependabot's, touching anything else | Patch, where changesets versions the top-level package |
+| A person's | The author's call: they write a changeset or they do not |
+
+No automation adds a changeset to a person's pull request, and none
+rejects one for lacking it.
+
+#### `version-pr.yml` opens the Version PR
+
+The workflow runs on a push to the default branch that changes
+something under `.changeset/`, and on a manual dispatch. A run that
+finds no `.changeset/config.json`, or no changeset pending, ends
+successfully after that check, before any toolchain is set up. The run
+a Version PR's own merge starts is one of those, since that merge
+removes the changeset files.
+
+Otherwise the job installs the repo's dependencies from the lockfile,
+without package scripts, and runs `changesets/action`. The action runs
+`changeset version`, commits the result to
+`changeset-release/<default branch>`, and opens the pull request from
+that branch or updates the one already open. It publishes nothing and
+creates no tag and no release.
+
+These choices shape the job:
+
+- **It acts as the PR-automation App.** A push or a pull request made
+  with the workflow's default `GITHUB_TOKEN` starts no other workflow,
+  so the Version PR's required checks would never run.
+- **The action pushes through the GitHub API.** It is not given
+  `push-with-git-cli`, under which git would push the commit, unsigned
+  and not as the App, and the merge below would refuse it.
+- **One run at a time, and a running one is never cancelled.** Each run
+  versions every changeset pending at its own commit, so a pending run
+  that a newer push replaces loses nothing.
+- **The checkout holds the full history,** because `changeset version`
+  looks up the commit that added each changeset.
+
+#### The REST-merge pass merges the Version PR
+
+`protect-main` requires a review, so a Version PR left to native
+auto-merge would wait for a person every time. The REST-merge pass of
+`auto-rebase-prs.yml` therefore merges the Version PR as it merges
+Dependabot's: once every required check is green and the head is
+current with the base, with the merge pinned to the head it judged.
+That merge waives the review, so the pass admits a pull request as the
+Version PR only when all of these hold:
+
+- it is not a draft and does not carry the `do-not-merge` label;
+- its author is the PR-automation App;
+- its head branch is `changeset-release/<default branch>`, in the same
+  repo;
+- every commit on it that the base lacks is the App's or the job's.
+
+A commit is the App's when its author is the App's bot user and its
+committer is GitHub, that bot user, or the git identity the rebase job
+commits as, which is the committer a rebase by that job leaves. A
+commit is the job's when its author and its committer are both that git
+identity. A pull request with more commits than the pass's query
+returns is refused, since not all of them were seen.
+
+A red or conflicting Version PR stays open for a person. Between
+changeset pushes, the rebase pass keeps the Version PR current as it
+does any pull request that is not Dependabot's.
+
+#### A Dependabot pull request is given its changeset
+
+Dependabot writes no changeset, so a dependency bump would merge
+without ever causing a version. The REST-merge pass adds one to the
+pull request itself, so the bump travels with the change it describes
+and the two merge as one unit.
+
+- **Which pull requests.** One the pass's Dependabot candidate filter
+  admits, so not a draft, not one labelled `do-not-merge` and not one
+  with a person's commit on it, that changes a file outside
+  `.github/**` and adds no `.changeset/*.md` of its own.
+- **When.** Once every required check is green on its head. A red or
+  pending pull request gets no changeset, so closing and lockfile
+  repair judge the same heads as they do in a repo without changesets.
+- **The commit.** One commit on top of Dependabot's, none of which it
+  amends or squashes, adding only `.changeset/dependabot-pr-<N>.md`: a
+  patch changeset for the package the top-level `package.json` names,
+  with the pull request's title as its summary. Its author and
+  committer are the rebase job's git identity and its message contains
+  `[dependabot skip]`, so Dependabot keeps managing the pull request
+  and the passes still count it as Dependabot's.
+- **The push.** With a lease on the head the pass judged, in one push
+  with the rebase where the pull request is behind the base. The pass
+  does not merge the pull request in that run: the checks run on the
+  new head, and a later run merges it.
+- **After a drop.** When Dependabot rebases the pull request and drops
+  the commit, the pass adds it again once the new head is green.
+
+The pass adds a changeset only where changesets versions the top-level
+package: `package.json` has a `name` and a `version`, the package is in
+the workspace, no `ignore` pattern of `.changeset/config.json` matches
+it, and, for a private package, `privatePackages` turns versioning on.
+A changeset that names a package outside the workspace makes every
+later `changeset version` fail, so one added on a guess would break the
+Version PR workflow once merged. Where changesets does not version the
+top-level package, the pass adds no changeset, writes one line to the
+log, and merges the pull request without one.
+
+The pass reads `pnpm-workspace.yaml` with dasel. Where a pull request
+that may need a changeset holds that file and no dasel is on `PATH`,
+the pass neither pushes to it nor merges it, and writes one line to the
+log.
+
+A Dependabot pull request whose rebase leaves no commit but the
+changeset commit has its changes on the base already. The pass deletes
+its branch, comments on it and closes it, as it does one whose rebase
+leaves no commit at all.
+
 ### CodeQL advanced setup, and default setup off
 
 Every managed repo gets the advanced-setup CodeQL workflow, which
@@ -507,11 +638,13 @@ own CI runs it where it needs dasel.
 Of the workflows the converger renders, those that read the toolchain
 versions call it, since that read takes dasel, and each only when it
 reads them: the pinned gate on every run, the install gate where the PR
-head has any package manager the gate checks, pip included, and the
+head has any package manager the gate checks, pip included, the
 auto-rebase lockfile regen job where the default branch tracks a Node
-lockfile. The regen also calls it on demand, when a PR head tracks a
-pnpm lockfile and no dasel is on `PATH`. The install gate of a repo
-with no package manager downloads no dasel.
+lockfile, and the Version PR workflow, `version-pr.yml`, where a
+changeset is pending. The regen also calls it on demand, when a PR head
+tracks a pnpm lockfile and no dasel is on `PATH`. The install gate of a
+repo with no package manager downloads no dasel, and neither does a
+`version-pr.yml` run that finds no changeset pending.
 
 The dasel version and the SHA-256 of each release binary are constants
 in the script, and no environment variable overrides either. The script
@@ -560,7 +693,10 @@ runs under the Python the repo pins for the same reason: pip refuses a
 package whose `Requires-Python` excludes the running version, so under
 another Python it fails a manifest that installs on the repo's own. The
 pinned gate installs none of the repo's dependencies, but its script
-runs on Python, and it sets up the repo's as the install gate does.
+runs on Python, and it sets up the repo's as the install gate does. The
+`version-pr` job of `version-pr.yml` installs the repo's dependencies
+and runs `changeset version` with them, so it runs the Node and the
+pnpm the repo pins too.
 
 All of them take those versions from
 `.github/scripts/toolchain-versions.sh`, and no workflow parses a
@@ -574,6 +710,7 @@ other tool, and no other tool's rejected pin changes it:
 | Install gate | Node where the PR head has npm, pnpm or yarn; pnpm where it has pnpm; Python where it has pip |
 | Pinned gate | Python, on every run |
 | `rebase` job of `auto-rebase-prs.yml` | Node and pnpm, where the default branch tracks a Node lockfile |
+| `version-pr` job of `version-pr.yml` | Node and pnpm, where a changeset is pending |
 
 So in a repo whose only package manager is pip the install gate sets up
 no Node and no pnpm, and a rejected Node pin does not fail it. In one
@@ -583,13 +720,13 @@ with npm or yarn and no pnpm it sets up no pnpm, even where the root
 For a tool the job needs, what the script reports decides what the job
 sets up:
 
-| Reported | Install gate and pinned gate | `rebase` job |
-| --- | --- | --- |
-| a Node version | that Node is set up | that Node is set up |
-| no Node pin | none is set up, and the runner image's Node runs | the same |
-| a Python version | that Python is set up | not a tool the job needs |
-| no Python pin | Python 3.11 is set up, with no warning | not a tool the job needs |
-| a rejected pin | the job fails with an error before any toolchain is set up and any check runs | an error is written, the rejected tool is not set up, the other tool still is where its pin is valid, and only the lockfile-regen pass is skipped |
+| Reported | Install gate and pinned gate | `rebase` job | `version-pr` job |
+| --- | --- | --- | --- |
+| a Node version | that Node is set up | that Node is set up | that Node is set up |
+| no Node pin | none is set up, and the runner image's Node runs | the same | the same |
+| a Python version | that Python is set up | not a tool the job needs | not a tool the job needs |
+| no Python pin | Python 3.11 is set up, with no warning | not a tool the job needs | not a tool the job needs |
+| a rejected pin | the job fails with an error before any toolchain is set up and any check runs | an error is written, the rejected tool is not set up, the other tool still is where its pin is valid, and only the lockfile-regen pass is skipped | the run fails with an error before any toolchain is set up and anything is installed |
 
 A gate's Python is therefore the version the script reports for the PR
 head. A gate chooses the version itself, 3.11, only when no file
@@ -602,32 +739,47 @@ A rejected pin fails a gate because the gate's own run is the check.
 The `rebase` job's rebase and REST-merge passes need none of the repo's
 toolchain, so they still run.
 
+A rejected Node or pnpm pin fails the `version-pr.yml` run as well,
+where a changeset is pending: an install and a `changeset version`
+under that toolchain are all the run does, so there is no other work
+for it to go on with.
+
 Each gate reads the PR head it checks out. The `rebase` job holds an
 App token that can push, so it reads the default branch, before any PR
 head is checked out, and no PR chooses the Node that job runs. A PR's
 own root pnpm pin still decides how its lockfiles are regenerated: the
 regen reads it from each PR head, with the default branch's copy of the
-script.
+script. The `version-pr` job reads the commit its run checks out, which
+is on the default branch for the run a push starts.
 
 The pinned gate reads the versions on every run, since its script needs
-Python for every ecosystem. The other two read them only where they
-need a tool: the install gate where the PR head has any package manager
-it checks, pip included, and the `rebase` job where the default branch
-tracks a Node lockfile. Otherwise each sets up nothing, and the
-`rebase` job's lockfile-regen pass still runs, under the runner image's
-Node.
+Python for every ecosystem. The others read them only where they need a
+tool: the install gate where the PR head has any package manager it
+checks, pip included, the `rebase` job where the default branch tracks
+a Node lockfile, and the `version-pr` job where a changeset is pending.
+Otherwise each sets up nothing, and the `rebase` job's lockfile-regen
+pass still runs, under the runner image's Node.
 
 pnpm comes from `pnpm/action-setup` where the job needs pnpm and the
-root `package.json` pins one, and no step runs Corepack for pnpm. The
-action is given no `version` input and reads the root `package.json`
-itself, since with that input it fails wherever `packageManager` names
-another version.
+root `package.json` pins one, and no step runs Corepack for pnpm.
+
+In the install gate and the `rebase` job the action is given no
+`version` input and reads the root `package.json` itself, since with
+that input it fails wherever `packageManager` names another version.
 Its read differs from the script's for two roots the script accepts: it
 skips an array `devEngines.packageManager`, and it fails on a
 `package.json` that opens with a UTF-8 byte order mark. In the `rebase`
 job the action installs into a `dest` under the runner's tool cache,
 where the regen step finds the pnpm it copies for the user the regen
 runs npm and pnpm as.
+
+In the `version-pr` job the action is given the version the script
+reports, so the pnpm it installs is the one the script read, with
+neither difference. The action would still read `package.json` beside
+that input, failing where the file is not plain JSON or its
+`packageManager` names another version, and it skips a file that does
+not exist. The job therefore names, as the action's `package_json_file`,
+a path under `.git/`, where no tracked file can be.
 
 A manifest or lockfile whose nearest `packageManager` below the repo
 root, or failing that the root's pin, names another pnpm version than

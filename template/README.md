@@ -78,7 +78,9 @@ login.
      every managed repo when they rebase and merge pull requests, tag a
      version change, or find after a rebase that every change in a pull
      request is already on its base branch: they then delete its
-     branch, say so in a comment on it, and close it.
+     branch, say so in a comment on it, and close it. In a repo that
+     uses changesets they also open the Version PR as it, and add a
+     changeset to each of Dependabot's pull requests that needs one.
 
    Then replace the placeholders in `gh-repo-config.json`, each value
    in angle brackets, with the Apps' slugs: the converger App's

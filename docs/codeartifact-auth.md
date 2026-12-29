@@ -21,6 +21,7 @@ The workflows the converger renders call it from these jobs:
 | --- | --- | --- |
 | `dependency-install-gate.yml` | `install-gate-required` | the strict install of every present package manager |
 | `auto-rebase-prs.yml` | `rebase` | the lockfile-regen pass, which regenerates and replays a gate-red PR's npm or pnpm lockfile |
+| `version-pr.yml` | `version-pr` | the pnpm install that precedes `changeset version`, where a changeset is pending |
 
 **Node package managers only.** A CodeArtifact-backed PyPI registry
 is out of scope: the endpoint is validated by host, so a `/pypi/<repo>/`
@@ -128,12 +129,14 @@ condition must name concrete repositories. A wildcard such as
 role.
 
 That matters because the rendered `dependency-install-gate.yml` grants
-`id-token: write` on its single `install-gate-required` job, and the
-rendered `auto-rebase-prs.yml` grants it on its `rebase` job, for
-**every** managed repo, including repos that do not use CodeArtifact.
-`permissions:` is static YAML and cannot be made conditional, so both
-grants are latent everywhere, and the trust policy is the control that
-keeps them inert.
+`id-token: write` on its single `install-gate-required` job, the
+rendered `auto-rebase-prs.yml` grants it on its `rebase` job, and the
+rendered `version-pr.yml` grants it on its `version-pr` job, for
+**every** managed repo, including repos that do not use CodeArtifact
+and, for `version-pr.yml`, repos that do not use changesets.
+`permissions:` is static YAML and cannot be made conditional, so each
+of these grants is latent everywhere, and the trust policy is the
+control that keeps them inert.
 
 Adding a consuming repo is an edit to this list **and** an edit to the
 `CODEARTIFACT_ROLE` variable's repository-access list (§4) — two edits
@@ -203,7 +206,7 @@ What happens when they drift:
 
 | Drift | Consequence |
 | --- | --- |
-| Repo has the **variable** but is **not** in the trust policy | The action arms, `AssumeRoleWithWebIdentity` is denied, and the role-assumption step fails. In `install-gate-required` that step has no `continue-on-error`, and the job is itself a **required check**, so that check fails. **Every PR on that repo is blocked, with no mechanism by which it could go green.** Where the default branch tracks a Node lockfile, the `rebase` job of `auto-rebase-prs.yml` shows the same step as failed and skips only its lockfile-regen pass, so that run regenerates no lockfile and still rebases and REST-merges. |
+| Repo has the **variable** but is **not** in the trust policy | The action arms, `AssumeRoleWithWebIdentity` is denied, and the role-assumption step fails. In `install-gate-required` that step has no `continue-on-error`, and the job is itself a **required check**, so that check fails. **Every PR on that repo is blocked, with no mechanism by which it could go green.** Where the default branch tracks a Node lockfile, the `rebase` job of `auto-rebase-prs.yml` shows the same step as failed and skips only its lockfile-regen pass, so that run regenerates no lockfile and still rebases and REST-merges. In the `version-pr` job of `version-pr.yml` the step has no `continue-on-error` either, so a run that finds a changeset pending fails there and opens or updates no Version PR. |
 | Repo is in the **trust policy** but does **not** have the variable | The action no-ops. Installs and lockfile regens resolve from the public registry and fail on any private package. Nothing is blocked spuriously, and nothing is granted that was not already grantable. |
 
 The first row is the failure this whole payload exists to eliminate,
@@ -372,8 +375,9 @@ credential, and cannot resolve a private package in it.
 
 ### A pnpm the regen or the gate installs resolves through CodeArtifact
 
-In both jobs the `Set up pnpm` step runs before the action, so the pnpm
-it sets up never resolves through the registry the action configures.
+In every rendered job that calls the action, the `Set up pnpm` step
+runs before it, so the pnpm that step sets up never resolves through
+the registry the action configures.
 
 The regen and the install gate each install a pnpm of their own, with
 npm, for a lockfile or manifest pinned to a pnpm version other than the
@@ -597,6 +601,34 @@ between jobs, all of it persists:
 - a `/lockfile-regen.XXXXXX` directory a failed removal or a killed
   step left behind stays, with the copy of the CodeArtifact token in
   any work directory still in it.
+
+## The Version PR job
+
+In a repo that uses changesets, the `version-pr` job of
+`version-pr.yml` installs the repo's dependencies before it runs
+`changeset version`, so in a repo whose packages come from CodeArtifact
+that install needs the credential too.
+
+The job calls the action only where it finds a changeset pending, after
+the Node and pnpm setup and before the install. It reads from the
+commit the run checked out, which is on the default branch for the run
+a push starts, so the manifests the install resolves and the code pnpm
+loads for it, a pnpmfile included, are merged code and never a PR
+head's.
+
+The install runs with `--frozen-lockfile --ignore-scripts` and starts
+without the AWS session and the OIDC request variables, as the gate and
+regen processes do. The job mints its App token after the install, so
+the install cannot read it. The install does read the CodeArtifact
+token, which it needs to resolve.
+
+The steps after the install are not started that way: the one that
+runs `changesets/action`, and through it the repo's `changeset version`,
+has the AWS session and the OIDC request variables in its environment,
+and is given the App token.
+
+A failed role assumption fails the run, since the job has no work that
+goes on without the install.
 
 ## Using the action from a repo-owned workflow
 
