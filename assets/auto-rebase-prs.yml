@@ -132,19 +132,16 @@ on:
 #     `@dependabot rebase`). Gated to PR comments from users with write
 #     access; scoped to the single commenting PR rather than sweeping.
 #
-# THIS WORKFLOW ALSO CARRIES THE REST-MERGE SWEEP (issue
-# #77). It used to live in auto-enable-automerge.yml, whose
-# `dependabot-rest-merge` job fired on the SAME workflow_run event as
-# this workflow's rebase pass and did the complementary half of the same
-# work: rebase, then merge. Two jobs on one event is two billable
-# minutes for a few seconds of work each -- 699 billable minutes for 148
-# minutes of real work in a measured 3.7-day window. They are now one
-# job here, which also removes the race where a merge sweep evaluated a
-# head the rebase sweep was mid-rewrite of: the two passes are steps in
-# a fixed order under one concurrency group instead of two workflows
-# racing.
+# THIS WORKFLOW ALSO CARRIES THE REST-MERGE SWEEP, in the same job as
+# the rebase pass rather than in auto-enable-automerge.yml. Both passes
+# run on the same workflow_run event and do complementary halves of one
+# piece of work: rebase, then merge. GitHub bills each job a whole
+# minute, rounded up, so a second job on that event would bill a second
+# minute for a few seconds of work. A separate workflow could also
+# evaluate a head the rebase pass is mid-rewrite of; steps in a fixed
+# order under one concurrency group cannot.
 #
-# The two files were NOT merged into one, deliberately:
+# The two files are NOT merged into one, deliberately:
 # auto-enable-automerge.yml keeps its `pull_request` path (enabling
 # native auto-merge on every PR), because the converger has no
 # delete-a-file path -- retiring a rendered workflow would leave an
@@ -528,11 +525,10 @@ permissions: {}
 # A single flat group: every trigger here sweeps the whole eligible PR
 # set rather than acting on one PR, so one run at a time is exactly
 # right, and no event this workflow listens for carries a
-# `pull_request` payload to key a per-PR group on anyway. Since the
-# REST-merge pass moved into this job (issue #77, see the
-# header), this group additionally serializes merging against rebasing
-# -- the two used to be separate workflows with separate groups, which
-# let a merge sweep evaluate a head the rebase sweep was mid-rewrite of.
+# `pull_request` payload to key a per-PR group on anyway. The
+# REST-merge pass runs in this job too (see the header), so this group
+# also serializes merging against rebasing: no run's merge pass
+# evaluates a head another run's rebase pass is mid-rewrite of.
 # cancel-in-progress: false so each event is processed in order; the
 # idempotency guards in every pass make a repeat run a no-op.
 concurrency:
@@ -1845,21 +1841,19 @@ jobs:
           echo "not_regenerable=$NOT_REGENERABLE" >> "$GITHUB_OUTPUT"
 
       # ---------------------------------------------------------------
-      # REST-merge pass, for Dependabot PRs and the Version PR. Moved
-      # here from auto-enable-automerge.yml's `dependabot-rest-merge` job
-      # (issue #77): it fired on the SAME workflow_run event as the rebase
-      # sweep above and did the complementary half of the same work, so
-      # two billable jobs were paying for one logical sweep. It is the
-      # last pass in the job because it must see the rebase and
-      # lockfile-regen results, not race them.
+      # REST-merge pass, for Dependabot PRs and the Version PR. It is a
+      # step of the rebase sweep's job rather than a job of its own, so
+      # one logical sweep bills as one job. It is the last pass in the
+      # job because it must see the rebase and lockfile-regen results,
+      # not race them.
       #
-      # SCOPED TO THE SWEEP TRIGGERS IT ALWAYS HAD. The `if:` below
-      # reproduces the old job's trigger set exactly (workflow_run,
-      # workflow_dispatch, schedule) rather than inheriting this
-      # workflow's wider one. `push` and `issue_comment` are excluded on
-      # purpose: `/rebase` is a request to rebase ONE PR, and letting a
-      # comment on one PR merge a repo-wide set of others would be a
-      # surprising widening of what that command does.
+      # SCOPED TO THE SWEEP TRIGGERS. The `if:` below admits
+      # workflow_run, workflow_dispatch and schedule alone rather than
+      # inheriting this workflow's wider trigger set. `push` and
+      # `issue_comment` are excluded on purpose: `/rebase` is a request to
+      # rebase ONE PR, and letting a comment on one PR merge a repo-wide
+      # set of others would be a surprising widening of what that command
+      # does.
       #
       # It also closes a red or conflicting Dependabot PR built from a
       # group, and one whose changes the base already has: the header's
