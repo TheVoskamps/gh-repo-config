@@ -3498,7 +3498,8 @@ test("the REST-merge pass leaves a Dependabot PR without a changeset, and merges
   // A repo that does not use changesets gets no changeset and no line on it.
   const without = over(versionedPackage);
   assert.deepEqual(numbersIn(without, mergeCalls), [1]);
-  assert.doesNotMatch(without, /^git push |changeset/m);
+  assert.doesNotMatch(without, /^git push /m);
+  assert.doesNotMatch(without, /changeset/);
 
   // One whose files cannot be read is neither pushed nor merged.
   const unreadable = over({ ...changesetsConfig(), "package.json": "{" });
