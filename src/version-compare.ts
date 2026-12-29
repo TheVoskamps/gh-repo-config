@@ -61,8 +61,8 @@ function parseCore(version: string | undefined | null): SemverCore | undefined {
 /**
  * Decide whether a repo's applied stamp is *behind* the converger's
  * current version and therefore due for (re-)convergence. A repo that is
- * not behind can still be due, on its stamp's config hash or on the hash of
- * its own settings file.
+ * not behind can still be due, on the other checks `./stamp/decide.ts`
+ * makes.
  *
  * @param stamp   the repo's `gh-repo-config-version` value, or
  *   `undefined`/empty when the property is unset (never converged, or
