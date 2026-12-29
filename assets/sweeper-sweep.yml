@@ -94,8 +94,9 @@ on:
     # covers 08:00 Eastern through 12:00 Pacific year-round,
     # over-covering by an hour at the seasonal edges. The
     # sweep is idempotent — a repo already stamped at the running
-    # version, config and settings file is skipped — so over-running is
-    # harmless.
+    # version, config and settings file is skipped when its
+    # `dependabot.yml` is the one the sweep would render — so
+    # over-running is harmless.
     - cron: "0 12-20 * * 1-5"
   push:
     # Every branch, because a trigger filter cannot name the repo's
