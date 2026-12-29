@@ -112,7 +112,8 @@ function stampConfigHash(stamp: string | undefined | null): string | undefined {
  *   Absent means the repo has none, so a repo stamped with one is due.
  * @param dependabotYmlCurrent whether the repo's default branch holds the
  *   `dependabot.yml` the sweep would render. `false` makes a managed repo
- *   due whatever its stamps say.
+ *   due whatever its stamps say. Absent reads as `true`, so the stamps
+ *   alone decide.
  */
 export function decideRepo(
   props: RepoProperties,

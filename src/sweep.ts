@@ -539,7 +539,8 @@ const CONVERGE_FAILED_REASON =
  * Why the merge pass leaves the PR on {@link CONVERGE_BRANCH} open on a repo
  * that was not due. Its stamps say the default branch already holds the
  * current files, so the PR, such as an obsolete one someone reopened, could
- * only replace them, and the stamps would keep later sweeps from noticing.
+ * only replace them, and the stamps would keep later sweeps from noticing
+ * any replaced file but `dependabot.yml`.
  */
 const CONVERGE_SKIPPED_REASON =
   "the repo is stamped current, so the PR may be outdated — left open until the repo is next converged";
