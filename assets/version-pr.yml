@@ -154,9 +154,10 @@ jobs:
           private-key: ${{ secrets.__APP_PRIVATE_KEY_SECRET__ }}
 
       # auto-rebase-prs.yml admits this PR by its author, its head branch and
-      # its commit's author and committer. It is given no `publish-script`,
-      # so it never publishes, and no `push-with-git-cli`, under which the
-      # commit would be pushed by git, unsigned and not as the App.
+      # its commit's author and committer. The action is given no
+      # `publish-script`, so it never publishes, and no `push-with-git-cli`,
+      # under which the commit would be pushed by git, unsigned and not as the
+      # App.
       - name: Open or update the Version PR
         if: ${{ steps.changesets.outputs.pending == 'true' }}
         uses: changesets/action@8e7ff653316c02f4d48119ea3c54515d9625d65a # v2.2.0

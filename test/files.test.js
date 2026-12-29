@@ -2533,9 +2533,11 @@ const mapfileStandIn = () =>
 
 // Runs the pass in the step `name` over `prs`, each `{ author, commits }`
 // numbered from 1, PR N's branch being head-N unless `headRefName` names
-// another, and, unless its `state` and `contexts` say otherwise, green, with a fake `git` that answers whether a head
-// is behind the base with `behind`, and returns its stdout, in which each
-// `git push` and each `gh` call that writes is logged. A PR's `totalCount`
+// another, and, unless its `state` and `contexts` say otherwise, green, with
+// a fake `git` that answers whether a head is behind the base with `behind`,
+// and returns its stdout, in which each `git push` and each `gh` call that
+// writes is logged. `authorType` is the GraphQL type of a PR's author, and
+// `isCrossRepository` whether its head is in a fork. A PR's `totalCount`
 // is its commit count on GitHub, for one with more than `commits` holds. A
 // query for a single PR gets the first. `env` is added to the step's
 // environment, and `gh` to the fake `gh`, as the first arms of its `case`.

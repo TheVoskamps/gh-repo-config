@@ -54,11 +54,11 @@ on:
     # green and that no person has taken over. It also
     # merges whatever can merge: the REST-merge pass merges a Dependabot
     # PR that is green, current and not taken over, and a green, current
-    # Version PR, and a human PR
-    # brought current merges through auto-enable-automerge.yml's native
-    # auto-merge. And it closes a PR whose rebase leaves no commit, and a
-    # red or conflicting Dependabot PR built from a group, as rule 6 and
-    # "Dependabot PRs" below say.
+    # Version PR, and a human PR brought current merges through
+    # auto-enable-automerge.yml's native auto-merge. And it closes a PR
+    # whose changes a rebase finds on the base, and a red or conflicting
+    # Dependabot PR built from a group, as rule 6 and "Dependabot PRs"
+    # below say.
     #
     # What a tick catches: work the event-driven triggers above missed.
     # mergeStateStatus is computed lazily, so right after a push to
@@ -132,7 +132,7 @@ on:
 #     `@dependabot rebase`). Gated to PR comments from users with write
 #     access; scoped to the single commenting PR rather than sweeping.
 #
-# THIS WORKFLOW ALSO CARRIES THE DEPENDABOT REST-MERGE SWEEP (issue
+# THIS WORKFLOW ALSO CARRIES THE REST-MERGE SWEEP (issue
 # #77). It used to live in auto-enable-automerge.yml, whose
 # `dependabot-rest-merge` job fired on the SAME workflow_run event as
 # this workflow's rebase pass and did the complementary half of the same
@@ -257,8 +257,9 @@ on:
 #   3. Is it GREEN AND BEHIND -- is that rollup SUCCESS, every required
 #      check green, and the head behind the base? The REST-merge pass
 #      rebases it and leaves the merge to a later run. One whose rebase
-#      conflicts it closes, if it was built from a group; one whose rebase
-#      leaves no commit it closes as rule 6 above says, grouped or not.
+#      conflicts it closes, if it was built from a group; one whose changes
+#      the rebase finds on the base it closes as rule 6 above says, grouped
+#      or not.
 #   A PR whose rollup is pending or absent is never closed for it.
 #
 #   Closing a red or conflicting PR is its retry: Dependabot opens a new
@@ -973,9 +974,10 @@ jobs:
                 [ "$(git diff --name-only "origin/$BASE_BRANCH" HEAD)" = ".changeset/dependabot-pr-$PR_NUMBER.md" ]; then
                 # The rebase left no commit of the PR's, or none but the
                 # changeset commit the REST-merge pass below adds to a
-                # Dependabot PR. Force-pushing the
-                # base's tip would make GitHub close the PR without a word
-                # and leave its branch behind as a copy of the base.
+                # Dependabot PR, at the path its changeset_path names.
+                # Force-pushing the base's tip would make GitHub close the
+                # PR without a word and leave its branch behind as a copy of
+                # the base.
                 if remote_git push --force-with-lease="$HEAD_REF:$EXPECTED_SHA" origin ":refs/heads/$HEAD_REF"; then
                   echo "PR #$PR_NUMBER: its changes are already on $BASE_BRANCH; deleted $HEAD_REF"
                   if ! gh pr comment "$PR_NUMBER" --repo "$REPO" \
@@ -1843,9 +1845,9 @@ jobs:
           echo "not_regenerable=$NOT_REGENERABLE" >> "$GITHUB_OUTPUT"
 
       # ---------------------------------------------------------------
-      # REST-merge pass, for Dependabot PRs and the Version PR. Moved here from
-      # auto-enable-automerge.yml's `dependabot-rest-merge` job (issue
-      # #77): it fired on the SAME workflow_run event as the rebase
+      # REST-merge pass, for Dependabot PRs and the Version PR. Moved
+      # here from auto-enable-automerge.yml's `dependabot-rest-merge` job
+      # (issue #77): it fired on the SAME workflow_run event as the rebase
       # sweep above and did the complementary half of the same work, so
       # two billable jobs were paying for one logical sweep. It is the
       # last pass in the job because it must see the rebase and
@@ -1873,11 +1875,11 @@ jobs:
       # whose commits pass the author gate (security boundary b below), whose
       # required status checks are ALL green, AND whose head is current with
       # the base, it merges via the REST merge endpoint directly. If the App
-      # is a `pull_request` bypass actor in the repo's branch-protection ruleset, a direct
-      # REST merge ENGAGES the bypass and waives the review/code-owner
-      # requirement -- so a green Dependabot or Version PR merges unattended,
-      # code-owned paths included. Native `--auto` does NOT engage
-      # bypass (it waits for the rules to be satisfied), which is why
+      # is a `pull_request` bypass actor in the repo's branch-protection
+      # ruleset, a direct REST merge ENGAGES the bypass and waives the
+      # review/code-owner requirement -- so a green Dependabot or
+      # Version PR merges unattended, code-owned paths included. Native
+      # `--auto` does NOT engage bypass (it waits for the rules to be satisfied), which is why
       # this pass uses the REST endpoint, not
       # enablePullRequestAutoMerge. Human PRs never reach the merge call
       # here; they go through auto-enable-automerge.yml's native
@@ -1907,8 +1909,8 @@ jobs:
       #     rebased head's checks must actually re-run and go green
       #     before it is merged. The force-push (on the App token)
       #     re-triggers those checks, and the next sweep evaluates the
-      #     rebased head on its own merits. A rebase that leaves the head
-      #     equal to the base deletes the PR's branch and closes the PR,
+      #     rebased head on its own merits. A rebase that finds the PR's
+      #     changes on the base deletes the PR's branch and closes the PR,
       #     per the header's rule on such a rebase. A conflicting rebase
       #     is aborted, and the PR closed when it was built from a group.
       #
@@ -2026,7 +2028,8 @@ jobs:
             fi
           }
           # changeset_path <number>: the file that holds the changeset this job
-          # adds to a Dependabot PR.
+          # adds to a Dependabot PR. The rebase pass above spells the same path
+          # to tell a PR its rebase leaves nothing but that changeset.
           changeset_path() { echo ".changeset/dependabot-pr-$1.md"; }
 
           # resolve_changeset <number> <commit>: set CHANGESET_PACKAGE to the
@@ -2236,8 +2239,8 @@ jobs:
           # is neither `dependabots` nor `jobs`, wherever it sits among
           # them. The committer is compared as well as the author because a
           # rebase or amend by someone else keeps the author. This job's own
-          # rebase of the PR leaves its lockfile commit `jobs` and
-          # Dependabot's commit `dependabots`, so the PR is admitted again
+          # rebase of the PR leaves its lockfile and changeset commits `jobs`
+          # and Dependabot's commit `dependabots`, so the PR is admitted again
           # once the rebased head is green. A PR with more commits than the
           # query returns is refused.
           #
@@ -2459,7 +2462,8 @@ jobs:
             # base; a bypass REST merge waives that too. Instead of SKIPPING
             # a green-but-behind PR (which would stall for a Dependabot PR,
             # because the rebase sweep above excludes those, so no other pass
-            # of a sweep brings them current), bring it current HERE -- but do NOT merge it in this same pass:
+            # of a sweep brings them current), bring it current HERE -- but do
+            # NOT merge it in this same pass:
             #   - already current -> fall through and merge HEAD_OID as-is;
             #     its checks were evaluated on exactly this head. A Dependabot
             #     PR that needs a changeset gets it instead, and STOPS there:
@@ -2480,10 +2484,10 @@ jobs:
             #     merged whose checks were not evaluated on exactly that head.
             #   - behind, rebase leaves no commit, or none but the job's
             #     changeset commit -> every change in the PR is already on the
-            #     base: delete its branch under the same lease,
-            #     comment, and close the PR if GitHub has not already. If the
-            #     branch moved during the run, log it and leave the branch and
-            #     the PR to the next run.
+            #     base: delete its branch under the same lease, comment, and
+            #     close the PR if GitHub has not already. If the branch moved
+            #     during the run, log it and leave the branch and the PR to the
+            #     next run.
             #   - behind, conflicting rebase -> abort and close the PR, under
             #     the same lease, when it was built from a group, so that
             #     Dependabot opens a new one on the current base. One built
@@ -2531,10 +2535,11 @@ jobs:
                 if [ "$(git rev-parse HEAD)" = "$(git rev-parse "origin/$BASE_BRANCH")" ] ||
                   [ "$(git diff --name-only "origin/$BASE_BRANCH" HEAD)" = "$(changeset_path "$PR_NUMBER")" ]; then
                   # The rebase left no commit of the PR's, or none but the
-                  # job's changeset commit. Force-pushing the base's tip would make GitHub close the PR without a word
-                  # and leave its branch behind as a copy of the base. The
-                  # update is on the base, so closing the PR loses none, and
-                  # one built outside a group is closed too.
+                  # job's changeset commit. Force-pushing the base's tip
+                  # would make GitHub close the PR without a word and leave its
+                  # branch behind as a copy of the base. The update is on the
+                  # base, so closing the PR loses none, and one built outside a
+                  # group is closed too.
                   close_pr "$PR_NUMBER" "$HEAD_REF" "$HEAD_OID" "its changes are already on $BASE_BRANCH" \
                     "The changes in this pull request are already on \`$BASE_BRANCH\`, so this run deleted its branch and closed it."
                 elif [ "$KIND" = dependabot ] && ! resolve_changeset "$PR_NUMBER" HEAD; then
@@ -2586,9 +2591,9 @@ jobs:
             # auto-enable-automerge.yml's native path. Title/body
             # come from this REST read (the GraphQL enumeration above
             # uses its title only for a changeset, and its body only to tell
-            # a group-built PR) and only shape the merge-commit message. Fail-safe: a transient
-            # error on this single read skips just this PR rather than
-            # aborting the whole sweep under set -e.
+            # a group-built PR) and only shape the merge-commit message.
+            # Fail-safe: a transient error on this single read skips just this
+            # PR rather than aborting the whole sweep under set -e.
             if ! PR_VIEW=$(gh api "repos/${OWNER}/${NAME}/pulls/${PR_NUMBER}"); then
               echo "PR #$PR_NUMBER: could not fetch PR view (transient API error); leaving for the next sweep."
               continue
