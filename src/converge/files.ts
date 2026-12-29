@@ -202,7 +202,12 @@ const SWEEPER_WORKFLOW_ASSET = "sweeper-sweep.yml";
  */
 export const SWEEPER_WORKFLOW_PATH = ".github/workflows/sweep.yml";
 
-/** Where {@link renderDependabotFile}'s content lands in a repo. */
+/**
+ * Where {@link renderDependabotFile}'s content lands in a repo, a path
+ * Dependabot reads its config from. `dependabotYmlIsCurrent` looks the
+ * file up here too: a check at any other path than the one the converge
+ * writes would find every repo out of date on every sweep.
+ */
 export const DEPENDABOT_YML_PATH = ".github/dependabot.yml";
 
 /**

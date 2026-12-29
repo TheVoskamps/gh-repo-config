@@ -566,7 +566,12 @@ const ECOSYSTEM_FILES: Readonly<Record<string, RegExp | null>> = {
   terraform: /\.(tf|hcl)$/,
 };
 
-/** Every Dependabot ecosystem the converger can render an entry for, sorted. */
+/**
+ * Every Dependabot ecosystem {@link presentEcosystems} can find in a repo,
+ * sorted. The list is read off the table {@link presentEcosystems} matches
+ * files against, so that {@link assertAdditionalDependabotGroups} reserves
+ * the catch-all group names of every ecosystem that can render.
+ */
 export const DEPENDABOT_ECOSYSTEMS: readonly string[] = Object.keys(ECOSYSTEM_FILES);
 
 /**
