@@ -13,10 +13,7 @@ pnpm lint
 
 A release needs no step beyond merging. A pull request that carries a
 changeset, written with `pnpm changeset`, leads to an attested GitHub
-Release once it merges: the changesets pending on `main` are turned
-into one Version PR, which merges without a person once its checks
-pass, and the merge that changes `version` is tagged and released.
-Nobody pushes a tag by hand.
+Release once it merges. Nobody pushes a tag by hand.
 
 A changeset names a bump level and cannot set a version. To get a
 specific version, edit `version` in `package.json` in a pull request.
