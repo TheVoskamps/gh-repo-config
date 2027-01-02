@@ -24,9 +24,10 @@
 # both. The script only rewrites files -- it never touches git or opens
 # a PR. This workflow owns that plumbing: it runs the script, and only
 # if it actually changed something (`git status --porcelain` is
-# non-empty) does it commit, push a branch, and open a PR whose title,
-# commit message, and body say which kinds of change the run made. No
-# SHA to move and no comment to add -> no diff -> no branch, no PR.
+# non-empty) does it add a patch changeset, commit, push a branch, and
+# open a PR whose title, commit message, and body say which kinds of
+# change the run made. No SHA to move and no comment to add -> no diff
+# -> no branch, no PR.
 #
 # Auth: this workflow MUST mint a short-lived GitHub App installation
 # token (from the AUTOMERGE_APP_CLIENT_ID / AUTOMERGE_APP_PRIVATE_KEY
@@ -295,8 +296,14 @@ jobs:
             echo "Branch ${BRANCH} does not exist yet on the remote; safe to push."
           fi
 
+          # A patch changeset, so the new pins cause a release. Its name
+          # carries the commit this bump is built from, so it never
+          # overwrites an earlier bump's changeset still pending on main.
+          CHANGESET=".changeset/assets-pin-bump-${BASE_SHA}.md"
+          printf '%s\n' '---' '"gh-repo-config": patch' '---' '' "$TITLE" > "$CHANGESET"
+
           git checkout -b "$BRANCH"
-          git add assets/
+          git add assets/ "$CHANGESET"
           git commit -m "$TITLE"
 
           # --force-with-lease=<ref>:<expected> narrows the race between
@@ -330,7 +337,7 @@ jobs:
           # resolve as a rev and this step (under set -euo pipefail)
           # would fail AFTER the branch and PR-worthy commit have
           # already been pushed.
-          CHANGED_FILES="$(git diff --name-only "$BASE_SHA".."$BRANCH" -- assets/ | sed 's/^/- `/; s/$/`/')"
+          CHANGED_FILES="$(git diff --name-only "$BASE_SHA".."$BRANCH" | sed 's/^/- `/; s/$/`/')"
 
           # Build the PR body with printf (one call per line) rather
           # than a heredoc: a heredoc's closing delimiter must start at

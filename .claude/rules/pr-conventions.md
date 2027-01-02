@@ -1,24 +1,10 @@
 # PR conventions
 
-## Every PR advances the `version` core
+## A PR that changes what ships adds a changeset
 
-Every PR bumps `version` in the root `package.json` past main's
-`MAJOR.MINOR.PATCH` core. The sweep runs a release tarball, never
-`main`'s source tree: the release the org's `version-pin` names, else
-the latest. A release is cut by pushing a `vX.Y.Z` tag that
-`release.yml` requires to equal `package.json`'s `version`, and the
-sweep can skip a repo already stamped at the version it runs.
-`release.yml` releases only from a tag on a merge commit on `main`'s
-first-parent history, and rejects every other tag. A tag is pushed
-independently of any PR, so no PR can count on `main`'s current version
-being unreleased; the bump keeps `main` above every release cut from a
-`main` merge commit before the merge, so a tag at any later one ships a
-version every stamped repo is behind. The version compare reads only
-the core, so a prerelease or build identifier delivers nothing and
-fails `pnpm test`.
-Re-check the bump after a rebase, since a concurrent merge may have
-taken the value you picked. Semver picks the component; the move to
-`1.0.0` is a human's decision, never routine work.
+A PR that changes anything outside `.github/**` adds a changeset with
+`pnpm changeset`: `patch` for a fix or a process change, `minor`
+otherwise. Never write a `major` changeset; that level is a human's.
 
 ## Acceptance criteria yield to a correct design
 
