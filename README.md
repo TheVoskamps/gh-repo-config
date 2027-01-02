@@ -11,10 +11,23 @@ pnpm test
 pnpm lint
 ```
 
-Releases are published as attested GitHub Releases from
-`.github/workflows/release.yml` on the push of a `v*` tag that points
-at a merge commit on `main`'s first-parent history; a tag on any other
-commit fails the run before it builds anything.
+A release needs no step beyond merging. A pull request that carries a
+changeset, written with `pnpm changeset`, leads to an attested GitHub
+Release once it merges: the changesets pending on `main` are turned
+into one Version PR, which merges without a person once its checks
+pass, and the merge that changes `version` is tagged and released.
+Nobody pushes a tag by hand.
+
+A changeset names a bump level and cannot set a version. To get a
+specific version, edit `version` in `package.json` in a pull request.
+Its merge is released as that version, and the next Version PR bumps
+from that value.
+
+The tag is automatic while this repo's
+`gh-repo-config-tag-on-version-merge` custom property is `true`.
+Setting it to `false` returns the repo to hand tagging: a version is
+then released only when a maintainer pushes the tag `v<version>` onto
+the merge commit on `main` that carries that version.
 
 ## Architecture decisions
 
