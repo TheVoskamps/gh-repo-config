@@ -9,11 +9,13 @@
 # one-time manual toggle under Settings > General > Releases.
 #
 # Trigger: push of a `v*` tag (e.g. `v0.1.0`) on a merge commit on
-# `main`, created and pushed by a maintainer once that merge carries the
-# bumped package.json version. Only such a tag releases: the `release`
-# job fails on a tag at any commit outside `main`'s first-parent merge
-# commits right after checkout, before it installs or builds anything,
-# and `publish-template` needs it.
+# `main`. The tagging workflow, tag-on-version-merge.yml, creates the tag
+# when a merge changes package.json's version. Only a tag on such a commit
+# that matches package.json's version releases, whoever created it: the
+# `release` job fails on a tag at any commit outside `main`'s first-parent
+# merge commits right after checkout, and on one that does not match the
+# version before it builds anything, and `publish-template` needs that
+# job.
 name: release
 
 on:

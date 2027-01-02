@@ -14,5 +14,10 @@
     // ignored — MD041 stays live there.
     ".claude/tmp",
     ".claude/worktrees",
+    // Written by changesets, in shapes the rules reject: a changeset has
+    // no top-level heading, and a changelog repeats headings such as
+    // "Patch Changes" under every release.
+    ".changeset",
+    "CHANGELOG.md",
   ],
 }
